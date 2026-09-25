@@ -1,0 +1,70 @@
+INFO:     Will watch for changes in these directories: ['C:\\Users\\dell\\trip-planner-ai']
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+INFO:     Started reloader process [6588] using WatchFiles
+<claude-code-hint v="1" type="plugin" value="stripe@claude-plugins-official" />
+2026-09-24 22:43:18,377 INFO fastapi_mcp.server: No auth config provided, skipping auth setup
+2026-09-24 22:43:18,380 INFO fastapi_mcp.server: MCP SSE server listening at /mcp
+INFO:     Started server process [6628]
+INFO:     Waiting for application startup.
+2026-09-24 22:43:18,653 INFO trip_planner.db: postgres pool ready, schema verified
+2026-09-24 22:43:18,777 INFO trip_planner.graph: trip-planning graph compiled with Postgres checkpointer
+2026-09-24 22:43:18,778 INFO trip_planner: trip planner ready (environment=development, llm_provider=groq)
+INFO:     Application startup complete.
+WARNING:  WatchFiles detected changes in 'app\platform\schemas.py'. Reloading...
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [6628]
+WARNING:  WatchFiles detected changes in 'app\platform\routers\agency.py'. Reloading...
+<claude-code-hint v="1" type="plugin" value="stripe@claude-plugins-official" />
+2026-09-24 22:48:19,188 INFO fastapi_mcp.server: No auth config provided, skipping auth setup
+2026-09-24 22:48:19,189 INFO fastapi_mcp.server: MCP SSE server listening at /mcp
+INFO:     Started server process [16360]
+INFO:     Waiting for application startup.
+2026-09-24 22:48:19,423 INFO trip_planner.db: postgres pool ready, schema verified
+2026-09-24 22:48:19,518 INFO trip_planner.graph: trip-planning graph compiled with Postgres checkpointer
+2026-09-24 22:48:19,519 INFO trip_planner: trip planner ready (environment=development, llm_provider=groq)
+INFO:     Application startup complete.
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [16360]
+<claude-code-hint v="1" type="plugin" value="stripe@claude-plugins-official" />
+2026-09-24 22:48:24,815 INFO fastapi_mcp.server: No auth config provided, skipping auth setup
+2026-09-24 22:48:24,816 INFO fastapi_mcp.server: MCP SSE server listening at /mcp
+INFO:     Started server process [31972]
+INFO:     Waiting for application startup.
+2026-09-24 22:48:25,021 INFO trip_planner.db: postgres pool ready, schema verified
+2026-09-24 22:48:25,113 INFO trip_planner.graph: trip-planning graph compiled with Postgres checkpointer
+2026-09-24 22:48:25,114 INFO trip_planner: trip planner ready (environment=development, llm_provider=groq)
+INFO:     Application startup complete.
+WARNING:  WatchFiles detected changes in 'app\platform\schemas.py'. Reloading...
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [31972]
+<claude-code-hint v="1" type="plugin" value="stripe@claude-plugins-official" />
+2026-09-24 22:53:18,420 INFO fastapi_mcp.server: No auth config provided, skipping auth setup
+2026-09-24 22:53:18,421 INFO fastapi_mcp.server: MCP SSE server listening at /mcp
+INFO:     Started server process [33140]
+INFO:     Waiting for application startup.
+2026-09-24 22:53:18,721 INFO trip_planner.db: postgres pool ready, schema verified
+2026-09-24 22:53:18,809 INFO trip_planner.graph: trip-planning graph compiled with Postgres checkpointer
+2026-09-24 22:53:18,809 INFO trip_planner: trip planner ready (environment=development, llm_provider=groq)
+INFO:     Application startup complete.
+WARNING:  WatchFiles detected changes in 'tests\test_platform.py'. Reloading...
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [33140]
+<claude-code-hint v="1" type="plugin" value="stripe@claude-plugins-official" />
+2026-09-25 13:47:38,284 INFO fastapi_mcp.server: No auth config provided, skipping auth setup
+2026-09-25 13:47:38,285 INFO fastapi_mcp.server: MCP SSE server listening at /mcp
+INFO:     Started server process [33000]
+INFO:     Waiting for application startup.
+2026-09-25 13:47:38,721 INFO trip_planner.db: postgres pool ready, schema verified
+2026-09-25 13:47:38,924 INFO trip_planner.graph: trip-planning graph compiled with Postgres checkpointer
+2026-09-25 13:47:38,925 INFO trip_planner: trip planner ready (environment=development, llm_provider=groq)
+INFO:     Application startup complete.
+2026-09-25 13:51:35,195 INFO stripe: message='Request to Stripe api' method=post url=https://api.stripe.com/v1/checkout/sessions
+2026-09-25 13:51:37,957 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions response_code=200

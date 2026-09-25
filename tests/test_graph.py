@@ -1,0 +1,593 @@
+"""End-to-end tests of the compiled LangGraph state machine (Command
+routing between supervisor/workers/itinerary/guardrail/approval, the
+clarify and approval human-in-the-loop interrupts, and thread_id-scoped
+resumability) using a fake LLM and stubbed travel-API tools — no network,
+no Postgres, no API key required.
+"""
+import pytest
+from langchain_core.messages import HumanMessage
+from langgraph.types import Command
+
+from app.agents.state import new_state
+from tests.conftest import FlightsOverride, HotelsOverride, StructuredFake
+
+_MULTI_FLIGHTS = {
+    "origin": "JFK",
+    "destination": "NRT",
+    "offers": [
+        {"price": "600.00", "currency": "USD", "itineraries": [{"duration": "PT14H0M", "segments": []}]},
+        {"price": "450.00", "currency": "USD", "itineraries": [{"duration": "PT20H0M", "segments": []}]},
+        {"price": "900.00", "currency": "USD", "itineraries": [{"duration": "PT9H0M", "segments": []}]},
+    ],
+}
+_MULTI_HOTELS = {
+    "city": "Tokyo",
+    "hotels": [
+        {"name": "Budget Tokyo", "hotel_id": "H1", "price": "80.00", "currency": "USD", "room_type": "STANDARD", "rating": "3"},
+        {"name": "Mid Tokyo", "hotel_id": "H2", "price": "150.00", "currency": "USD", "room_type": "DELUXE", "rating": "4.5"},
+        {"name": "Lux Tokyo", "hotel_id": "H3", "price": "300.00", "currency": "USD", "room_type": "SUITE", "rating": "4.9"},
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_happy_path_gathers_data_then_waits_for_approval(compiled_graph):
+    config = {"configurable": {"thread_id": "t-happy"}}
+    seed = new_state("t-happy")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+
+    steps = []
+    async for event in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        steps.extend(event.keys())
+
+    snapshot = await compiled_graph.aget_state(config)
+
+    # Every data-gathering agent ran exactly once, in a sensible order,
+    # before the itinerary was drafted.
+    assert steps.index("weather_agent") < steps.index("itinerary_agent")
+    assert steps.index("flights_agent") < steps.index("itinerary_agent")
+    assert steps.index("hotels_agent") < steps.index("itinerary_agent")
+    assert steps.count("weather_agent") == 1
+    assert steps.count("flights_agent") == 1
+    assert steps.count("hotels_agent") == 1
+
+    assert snapshot.next == ("approval",)
+    assert len(snapshot.interrupts) == 1
+    assert snapshot.interrupts[0].value["type"] == "approval"
+    assert snapshot.values["itinerary_draft"]
+    assert snapshot.values["weather_result"] and snapshot.values["flights_result"] and snapshot.values["hotels_result"]
+    assert snapshot.values["trip_request"]["destination"] == "Japan"
+    assert snapshot.values["trip_request"]["dates_assumed"] is True
+
+
+@pytest.mark.asyncio
+async def test_revise_reuses_gathered_data_without_rerunning_workers(compiled_graph):
+    config = {"configurable": {"thread_id": "t-revise"}}
+    seed = new_state("t-revise")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    steps = []
+    async for event in compiled_graph.astream(
+        Command(resume={"decision": "revise", "feedback": "make it cheaper"}),
+        config=config,
+        stream_mode="updates",
+    ):
+        steps.extend(event.keys())
+
+    # A revision should go straight back to drafting, not re-run the
+    # (already-completed) data-gathering agents.
+    assert "weather_agent" not in steps
+    assert "flights_agent" not in steps
+    assert "hotels_agent" not in steps
+    assert "itinerary_agent" in steps
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.next == ("approval",)
+    assert snapshot.interrupts[0].value["type"] == "approval"
+
+
+@pytest.mark.asyncio
+async def test_approve_terminates_with_final_response(compiled_graph):
+    config = {"configurable": {"thread_id": "t-approve"}}
+    seed = new_state("t-approve")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    async for _ in compiled_graph.astream(
+        Command(resume={"decision": "approve"}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.next == ()
+    assert not snapshot.interrupts
+    assert snapshot.values["final_response"]
+
+
+@pytest.mark.asyncio
+async def test_missing_destination_triggers_clarification_interrupt(compiled_graph):
+    StructuredFake.trip_details_override = {}  # simulate the extractor finding nothing
+
+    config = {"configurable": {"thread_id": "t-clarify"}}
+    seed = new_state("t-clarify")
+    seed["messages"] = [HumanMessage(content="hi, can you help me travel somewhere")]
+    seed["trip_search_id"] = 1
+
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.next == ("clarify",)
+    assert len(snapshot.interrupts) == 1
+    payload = snapshot.interrupts[0].value
+    assert payload["type"] == "clarification"
+    assert "destination" in payload["missing_fields"]
+
+
+@pytest.mark.asyncio
+async def test_clarify_answer_resumes_into_extraction(compiled_graph):
+    StructuredFake.trip_details_override = {}
+    config = {"configurable": {"thread_id": "t-clarify-resume"}}
+    seed = new_state("t-clarify-resume")
+    seed["messages"] = [HumanMessage(content="hi")]
+    seed["trip_search_id"] = 1
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    # Now let the (fake) extractor "understand" the follow-up answer.
+    StructuredFake.trip_details_override = {"destination": "Japan", "duration_days": 7, "adults": 1}
+    async for _ in compiled_graph.astream(
+        Command(resume={"answer": "Tokyo, for a week"}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.values["trip_request"]["destination"] == "Japan"
+    # Should have proceeded past clarification into data-gathering/approval.
+    assert snapshot.next in (("approval",), ())
+
+
+@pytest.mark.asyncio
+async def test_continuation_message_preserves_prior_state(compiled_graph):
+    """Regression test for a state-wiping bug: runner.py's continuation
+    path (an existing thread's non-resume follow-up message) must send
+    only `{"messages": [...], ...per-turn bookkeeping}` — never a full
+    new_state() — or the checkpoint's trip_request/gathered data gets
+    silently reset to blank on every message after the first."""
+    config = {"configurable": {"thread_id": "t-continue"}}
+    seed = new_state("t-continue")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+    async for _ in compiled_graph.astream(
+        Command(resume={"decision": "approve"}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.values["final_response"]
+    assert snapshot.values["trip_request"]["destination"] == "Japan"
+
+    # This mirrors exactly what app/agents/runner.py sends for a plain
+    # follow-up message on an existing thread (see astream_turn's
+    # non-resume, non-new-thread branch) — NOT a fresh new_state().
+    continuation_input = {
+        "messages": [HumanMessage(content="Also check hotels near the airport")],
+        "trip_search_id": 2,
+        "final_response": None,
+        "supervisor_hops": 0,
+        "output_retries": 0,
+        "guardrail_notes": [],
+    }
+    async for _ in compiled_graph.astream(continuation_input, config=config, stream_mode="updates"):
+        pass
+
+    snapshot2 = await compiled_graph.aget_state(config)
+    assert snapshot2.values["trip_request"]["destination"] == "Japan"
+    assert snapshot2.values["weather_result"] is not None
+    assert snapshot2.values["flights_result"] is not None
+    assert snapshot2.values["hotels_result"] is not None
+    assert "weather_agent" in snapshot2.values["completed_agents"]
+
+
+@pytest.mark.asyncio
+async def test_destination_pivot_resets_gathered_data(compiled_graph):
+    """A genuine pivot to a different destination mid-thread should reset
+    the gathering/drafting cycle (old destination's data would otherwise
+    be silently reused for the new one) while still preserving thread
+    continuity (no wholesale new_state() reseed)."""
+    config = {"configurable": {"thread_id": "t-pivot"}}
+    seed = new_state("t-pivot")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.values["trip_request"]["destination"] == "Japan"
+
+    StructuredFake.trip_details_override = {"destination": "Italy", "duration_days": 5, "adults": 1}
+    continuation_input = {
+        "messages": [HumanMessage(content="Actually, plan me a trip to Italy instead")],
+        "trip_search_id": 2,
+        "final_response": None,
+        "supervisor_hops": 0,
+        "output_retries": 0,
+        "guardrail_notes": [],
+    }
+    async for _ in compiled_graph.astream(continuation_input, config=config, stream_mode="updates"):
+        pass
+
+    snapshot2 = await compiled_graph.aget_state(config)
+    assert snapshot2.values["trip_request"]["destination"] == "Italy"
+    # Full re-gather cycle ran again (fresh approval interrupt), not a
+    # stale reuse of Japan's data.
+    assert snapshot2.next == ("approval",)
+
+
+@pytest.mark.asyncio
+async def test_approval_rejects_invalid_decision_and_reprompts(compiled_graph):
+    """Regression test: a malformed/stale resume payload at the approval
+    interrupt (e.g. a clarification-shaped answer landing on a thread
+    that's actually paused at approval — the "two tabs" scenario) must
+    never be silently treated as approval."""
+    config = {"configurable": {"thread_id": "t-invalid-approval"}}
+    seed = new_state("t-invalid-approval")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.interrupts[0].value["type"] == "approval"
+
+    async for _ in compiled_graph.astream(
+        Command(resume={"answer": "Tokyo"}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot2 = await compiled_graph.aget_state(config)
+    # NB: LangGraph's `.next` can report `()` even with a pending interrupt
+    # when a node re-interrupts itself mid-execution (a langgraph quirk
+    # confirmed via a minimal repro) — `.interrupts`/`.tasks` are the
+    # reliable signal here, and resuming again below proves the graph is
+    # genuinely still paused, not actually finished.
+    assert snapshot2.interrupts[0].value["type"] == "approval"
+    assert snapshot2.interrupts[0].value.get("error")
+    assert not snapshot2.values.get("final_response")
+
+    async for _ in compiled_graph.astream(
+        Command(resume={"decision": "approve"}), config=config, stream_mode="updates"
+    ):
+        pass
+    snapshot3 = await compiled_graph.aget_state(config)
+    assert snapshot3.values["final_response"]
+
+
+@pytest.mark.asyncio
+async def test_supervisor_hop_limit_forces_termination(compiled_graph, monkeypatch):
+    """Even if the routing model somehow never wants to stop, the graph
+    must still converge to an answer within a bounded number of hops."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_supervisor_hops", 2)
+
+    config = {"configurable": {"thread_id": "t-hop-limit"}}
+    seed = new_state("t-hop-limit")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    # Forced straight to itinerary/approval well before all 3 workers ran.
+    assert snapshot.next == ("approval",)
+
+
+@pytest.mark.asyncio
+async def test_single_offer_auto_selected_without_interrupt(compiled_graph):
+    """The default fake flights/hotels tools each return exactly one offer —
+    select_flight/select_hotel must auto-pick it and continue straight
+    through, not interrupt to ask the user to choose from a list of one."""
+    config = {"configurable": {"thread_id": "t-auto-select"}}
+    seed = new_state("t-auto-select")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+
+    steps = []
+    async for event in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        steps.extend(event.keys())
+
+    assert "select_flight" in steps
+    assert "select_hotel" in steps
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert len(snapshot.interrupts) == 1
+    assert snapshot.interrupts[0].value["type"] == "approval"
+    assert snapshot.values["selected_flight"]["option_id"] == "0"
+    assert snapshot.values["selected_hotel"]["option_id"] == "0"
+
+
+@pytest.mark.asyncio
+async def test_flight_and_hotel_selection_flow(compiled_graph):
+    """With multiple offers, the graph should interrupt once for a flight
+    pick and once for a hotel pick — in that order — before drafting the
+    itinerary, and the itinerary should be grounded in what was picked."""
+    FlightsOverride.value = dict(_MULTI_FLIGHTS)
+    HotelsOverride.value = dict(_MULTI_HOTELS)
+
+    config = {"configurable": {"thread_id": "t-select"}}
+    seed = new_state("t-select")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.interrupts[0].value["type"] == "flight_selection"
+    flight_options = snapshot.interrupts[0].value["options"]
+    assert len(flight_options) == 3
+    labels = {label for opt in flight_options for label in opt["labels"]}
+    assert labels == {"Cheapest", "Fastest"}
+    cheapest = next(o for o in flight_options if "Cheapest" in o["labels"])
+    assert cheapest["price"] == "450.00"
+    fastest = next(o for o in flight_options if "Fastest" in o["labels"])
+    assert fastest["price"] == "900.00"
+
+    async for _ in compiled_graph.astream(
+        Command(resume={"option_id": fastest["option_id"]}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot2 = await compiled_graph.aget_state(config)
+    assert snapshot2.values["selected_flight"]["price"] == "900.00"
+    assert snapshot2.interrupts[0].value["type"] == "hotel_selection"
+    hotel_options = snapshot2.interrupts[0].value["options"]
+    assert len(hotel_options) == 3
+    hotel_labels = {label for opt in hotel_options for label in opt["labels"]}
+    assert hotel_labels == {"Cheapest", "Top rated"}
+    top_rated = next(o for o in hotel_options if "Top rated" in o["labels"])
+    assert top_rated["name"] == "Lux Tokyo"
+
+    async for _ in compiled_graph.astream(
+        Command(resume={"option_id": top_rated["option_id"]}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot3 = await compiled_graph.aget_state(config)
+    assert snapshot3.values["selected_hotel"]["name"] == "Lux Tokyo"
+    assert snapshot3.interrupts[0].value["type"] == "approval"
+    assert snapshot3.values["itinerary_draft"]
+
+
+@pytest.mark.asyncio
+async def test_flight_selection_rejects_invalid_option_and_reprompts(compiled_graph):
+    FlightsOverride.value = dict(_MULTI_FLIGHTS)
+
+    config = {"configurable": {"thread_id": "t-select-invalid"}}
+    seed = new_state("t-select-invalid")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.interrupts[0].value["type"] == "flight_selection"
+
+    async for _ in compiled_graph.astream(
+        Command(resume={"option_id": "not-a-real-id"}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot2 = await compiled_graph.aget_state(config)
+    assert snapshot2.interrupts[0].value["type"] == "flight_selection"
+    assert snapshot2.interrupts[0].value.get("error")
+    assert not snapshot2.values.get("selected_flight")
+
+
+@pytest.mark.asyncio
+async def test_revise_with_cheaper_hotel_request_reselects_hotel_only(compiled_graph):
+    """Regression test: 'the hotel is too expensive, find something
+    cheaper' during revise must actually re-search hotels and offer a new
+    pick — not silently rewrite the itinerary text around the same stale
+    hotel, which is what routing revise straight to supervisor (bypassing
+    extract_details) used to do, since supervisor.py's hard guard blocks
+    ever re-selecting an already-completed worker."""
+    HotelsOverride.value = dict(_MULTI_HOTELS)
+
+    config = {"configurable": {"thread_id": "t-revise-hotel"}}
+    seed = new_state("t-revise-hotel")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.interrupts[0].value["type"] == "hotel_selection"
+    mid_option_id = next(
+        o["option_id"] for o in snapshot.interrupts[0].value["options"] if o["name"] == "Mid Tokyo"
+    )
+    async for _ in compiled_graph.astream(
+        Command(resume={"option_id": mid_option_id}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot2 = await compiled_graph.aget_state(config)
+    assert snapshot2.interrupts[0].value["type"] == "approval"
+    original_flight = snapshot2.values["selected_flight"]
+    assert snapshot2.values["selected_hotel"]["name"] == "Mid Tokyo"
+
+    steps = []
+    async for event in compiled_graph.astream(
+        Command(resume={"decision": "revise", "feedback": "the hotel is too expensive, find something cheaper"}),
+        config=config,
+        stream_mode="updates",
+    ):
+        steps.extend(event.keys())
+
+    # Only the hotel side re-ran — weather/flights were never mentioned and
+    # must stay untouched.
+    assert "weather_agent" not in steps
+    assert "flights_agent" not in steps
+    assert "hotels_agent" in steps
+
+    snapshot3 = await compiled_graph.aget_state(config)
+    assert snapshot3.interrupts[0].value["type"] == "hotel_selection"
+    budget_option_id = next(
+        o["option_id"] for o in snapshot3.interrupts[0].value["options"] if o["name"] == "Budget Tokyo"
+    )
+
+    async for _ in compiled_graph.astream(
+        Command(resume={"option_id": budget_option_id}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot4 = await compiled_graph.aget_state(config)
+    assert snapshot4.interrupts[0].value["type"] == "approval"
+    assert snapshot4.values["selected_hotel"]["name"] == "Budget Tokyo"
+    # The flight was never in question — unchanged from before the revise.
+    assert snapshot4.values["selected_flight"] == original_flight
+
+
+@pytest.mark.asyncio
+async def test_revise_with_date_change_resets_all_gathered_data(compiled_graph):
+    """Regression test: a revise that changes the dates ('let's do
+    December instead, for 10 days') must re-parse trip_request (previously
+    impossible — revise skipped extract_details entirely) and invalidate
+    the now-stale weather/flights/hotels, since all three are date-
+    dependent searches."""
+    config = {"configurable": {"thread_id": "t-revise-dates"}}
+    seed = new_state("t-revise-dates")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.interrupts[0].value["type"] == "approval"
+    original_start_date = snapshot.values["trip_request"]["start_date"]
+
+    StructuredFake.trip_details_override = {
+        "destination": "Japan",
+        "start_date": "2026-12-01",
+        "duration_days": 10,
+        "adults": 1,
+    }
+
+    steps = []
+    async for event in compiled_graph.astream(
+        Command(resume={"decision": "revise", "feedback": "actually let's do December instead, for 10 days"}),
+        config=config,
+        stream_mode="updates",
+    ):
+        steps.extend(event.keys())
+
+    assert "weather_agent" in steps
+    assert "flights_agent" in steps
+    assert "hotels_agent" in steps
+
+    snapshot2 = await compiled_graph.aget_state(config)
+    assert snapshot2.values["trip_request"]["start_date"] == "2026-12-01"
+    assert snapshot2.values["trip_request"]["start_date"] != original_start_date
+    assert snapshot2.interrupts[0].value["type"] == "approval"
+    assert snapshot2.values["itinerary_draft"]
+
+
+@pytest.mark.asyncio
+async def test_approval_reselect_swaps_hotel_without_resatching(compiled_graph):
+    """Regression test: the 'Edit' pencil on an already-selected hotel
+    should let the traveler pick a different one already fetched — no
+    re-run of hotels_agent/select_hotel at all, just an itinerary redraft
+    grounded in the new pick."""
+    HotelsOverride.value = dict(_MULTI_HOTELS)
+
+    config = {"configurable": {"thread_id": "t-reselect-hotel"}}
+    seed = new_state("t-reselect-hotel")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.interrupts[0].value["type"] == "hotel_selection"
+    budget_option_id = next(
+        o["option_id"] for o in snapshot.interrupts[0].value["options"] if o["name"] == "Budget Tokyo"
+    )
+    async for _ in compiled_graph.astream(
+        Command(resume={"option_id": budget_option_id}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot2 = await compiled_graph.aget_state(config)
+    assert snapshot2.interrupts[0].value["type"] == "approval"
+    original_flight = snapshot2.values["selected_flight"]
+    assert snapshot2.values["selected_hotel"]["name"] == "Budget Tokyo"
+
+    all_hotel_options = snapshot2.interrupts[0].value["data"]["all_hotel_options"]
+    assert [o["name"] for o in all_hotel_options] == ["Budget Tokyo", "Mid Tokyo", "Lux Tokyo"]
+    lux_index = next(i for i, o in enumerate(all_hotel_options) if o["name"] == "Lux Tokyo")
+
+    steps = []
+    async for event in compiled_graph.astream(
+        Command(resume={"decision": "reselect", "domain": "hotel", "index": lux_index}),
+        config=config,
+        stream_mode="updates",
+    ):
+        steps.extend(event.keys())
+
+    assert "hotels_agent" not in steps
+    assert "select_hotel" not in steps
+    assert "weather_agent" not in steps
+    assert "flights_agent" not in steps
+    assert "itinerary_agent" in steps
+
+    snapshot3 = await compiled_graph.aget_state(config)
+    assert snapshot3.interrupts[0].value["type"] == "approval"
+    assert snapshot3.values["selected_hotel"]["name"] == "Lux Tokyo"
+    assert snapshot3.values["selected_flight"] == original_flight
+
+
+@pytest.mark.asyncio
+async def test_approval_reselect_rejects_out_of_range_index(compiled_graph):
+    HotelsOverride.value = dict(_MULTI_HOTELS)
+
+    config = {"configurable": {"thread_id": "t-reselect-invalid"}}
+    seed = new_state("t-reselect-invalid")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+    async for _ in compiled_graph.astream(
+        Command(resume={"option_id": "0"}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.interrupts[0].value["type"] == "approval"
+    original_hotel = snapshot.values["selected_hotel"]
+
+    async for _ in compiled_graph.astream(
+        Command(resume={"decision": "reselect", "domain": "hotel", "index": 99}),
+        config=config,
+        stream_mode="updates",
+    ):
+        pass
+
+    snapshot2 = await compiled_graph.aget_state(config)
+    assert snapshot2.interrupts[0].value["type"] == "approval"
+    assert snapshot2.interrupts[0].value.get("error")
+    assert snapshot2.values["selected_hotel"] == original_hotel

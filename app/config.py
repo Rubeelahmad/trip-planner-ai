@@ -1,0 +1,165 @@
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    environment: str = "development"
+
+    # --- Legacy single-shot planner (kept for backward compat / MCP) ---
+    anthropic_api_key: str = ""
+    amadeus_api_key: str = ""
+    amadeus_api_secret: str = ""
+    amadeus_base_url: str = "https://test.api.amadeus.com"
+
+    # --- LangGraph multi-agent chat planner ---
+    # "groq" (free, fast — Llama 3.3 70B) or "openai". Groq is the default
+    # because it has a genuinely free tier suitable for a demo/production
+    # hobby deployment; swap to openai by setting LLM_PROVIDER=openai.
+    llm_provider: str = "groq"
+    llm_model: str = ""  # override; defaults per-provider if empty
+    llm_temperature: float = 0.2
+
+    groq_api_key: str = ""
+    openai_api_key: str = ""
+
+    # --- PostgreSQL (chat/session persistence + LangGraph checkpointer) ---
+    database_url: str = ""
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_db: str = "trip_planner"
+    postgres_user: str = "postgres"
+    postgres_password: str = ""
+
+    # --- CORS ---
+    cors_allow_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    # --- Graph safety limits ---
+    max_supervisor_hops: int = 8
+    max_tool_iterations: int = 3
+    max_guardrail_retries: int = 2
+
+    # --- B2B platform: auth ---
+    # HS256 signing key for dashboard login tokens. Required in production;
+    # in development an ephemeral key is generated at startup if unset (so
+    # every restart logs everyone out — set it in .env to avoid that).
+    jwt_secret: str = ""
+    jwt_ttl_hours: int = 12
+    # Bootstraps the first super admin on startup if no user with this
+    # email exists yet. Leave blank to skip.
+    super_admin_email: str = ""
+    super_admin_password: str = ""
+
+    # --- B2B platform: credits charged per billable action on an agency's
+    # widget. 0 disables charging for that action (it's still tracked).
+    credit_cost_trip_search: int = 1
+    credit_cost_plan_download: int = 1
+    credit_cost_flight_search: int = 0
+    credit_cost_hotel_search: int = 0
+    # Granted automatically when a super admin approves a new agency that
+    # has no credits yet, so it can try the widget before buying a plan.
+    trial_credits: int = 25
+
+    # --- B2B platform: Stripe (plan/credit-pack checkout) ---
+    # Get a free TEST secret key at https://dashboard.stripe.com/test/apikeys
+    # — no real payment gateway is required to run the rest of the app;
+    # leaving it blank keeps the pre-Stripe "checkout creates a pending
+    # invoice, the platform team marks it paid" flow working exactly as
+    # before. Setting just this key is enough to turn on real Checkout: the
+    # billing page confirms payment itself the moment the buyer is
+    # redirected back (see stripe_gateway.sync_invoice_status), by asking
+    # Stripe directly with this key — no webhook required for that path.
+    stripe_secret_key: str = ""
+    stripe_publishable_key: str = ""
+    # Optional, and only needed for the belt-and-suspenders case: a buyer
+    # who pays but never returns to the success page (closes the tab, the
+    # browser crashes) — the webhook is what still confirms that payment
+    # without them ever coming back. From the Stripe CLI
+    # (`stripe listen --forward-to ...`) in dev, or the dashboard's webhook
+    # endpoint settings in production. An unverified webhook body is never
+    # trusted, so /api/stripe/webhook simply stays off until this is set —
+    # nothing else about the payment flow depends on it.
+    stripe_webhook_secret: str = ""
+    # Used to build the Checkout Session's success/cancel redirect URLs.
+    frontend_base_url: str = "http://localhost:3000"
+
+    # --- B2B platform: cloud file storage (package photos, itinerary PDFs) ---
+    # "s3" targets any S3-compatible bucket — Cloudflare R2, Backblaze B2,
+    # AWS S3, DigitalOcean Spaces, MinIO all work via the same boto3 client.
+    # Leave as "local" (the default) to store uploads on this server's own
+    # disk instead — fine for development, not for a multi-instance or
+    # ephemeral-filesystem deployment. See README.md's "File storage"
+    # section for how to get a free bucket.
+    storage_provider: str = "local"
+    storage_local_dir: str = "uploads"
+    # Base URL this server's own /uploads static mount is reachable at,
+    # used only when storage_provider="local".
+    storage_local_base_url: str = "http://127.0.0.1:8000/uploads"
+    s3_endpoint_url: str = ""
+    s3_region: str = "auto"
+    s3_access_key_id: str = ""
+    s3_secret_access_key: str = ""
+    s3_bucket: str = ""
+    # Public base URL files are reachable at once uploaded — a bucket's own
+    # public dev URL (R2), a custom domain mapped to the bucket, or a CDN in
+    # front of it. Required for storage_provider="s3".
+    s3_public_base_url: str = ""
+    max_upload_mb: int = 15
+
+    @property
+    def resolved_database_url(self) -> str:
+        if self.database_url:
+            return self.database_url
+        auth = self.postgres_user
+        if self.postgres_password:
+            auth = f"{self.postgres_user}:{self.postgres_password}"
+        return (
+            f"postgresql://{auth}@{self.postgres_host}:{self.postgres_port}"
+            f"/{self.postgres_db}"
+        )
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_allow_origins.split(",") if o.strip()]
+
+    @property
+    def stripe_enabled(self) -> bool:
+        """The secret key alone is enough for real Checkout + the
+        sync-on-return confirmation path — see the comment on
+        stripe_webhook_secret above for why the webhook is a separate,
+        optional concern."""
+        return bool(self.stripe_secret_key)
+
+    @property
+    def stripe_webhooks_enabled(self) -> bool:
+        return bool(self.stripe_secret_key and self.stripe_webhook_secret)
+
+    @property
+    def storage_enabled(self) -> bool:
+        """True once cloud storage is actually configured; storage.py falls
+        back to local disk otherwise so upload endpoints always work."""
+        return self.storage_provider == "s3" and bool(
+            self.s3_endpoint_url and self.s3_access_key_id and self.s3_secret_access_key
+            and self.s3_bucket and self.s3_public_base_url
+        )
+
+    @property
+    def resolved_llm_model(self) -> str:
+        if self.llm_model:
+            return self.llm_model
+        # Groq's free-tier model lineup changes over time — this is
+        # whatever's currently the strongest free general-purpose model
+        # with real structured-output support (verified against the live
+        # API; see HISTORY.md). Override via LLM_MODEL if Groq's catalog
+        # has moved on again.
+        return "openai/gpt-oss-120b" if self.llm_provider == "groq" else "gpt-4o-mini"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

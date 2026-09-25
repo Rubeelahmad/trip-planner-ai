@@ -1,0 +1,323 @@
+"""Request bodies for the platform API. Responses are plain dicts from the
+repo layer (FastAPI serializes datetimes/Decimals), so only inputs — the
+part that needs validation — are modeled here."""
+import re
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _email(value: str) -> str:
+    value = value.strip().lower()
+    if not _EMAIL_RE.match(value) or len(value) > 254:
+        raise ValueError("Enter a valid email address.")
+    return value
+
+
+def _optional_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    if not re.match(r"^https?://", value, re.IGNORECASE):
+        value = "https://" + value
+    if len(value) > 500 or " " in value:
+        raise ValueError("Enter a valid URL.")
+    return value
+
+
+def _password(value: str) -> str:
+    if len(value) < 8:
+        raise ValueError("Password must be at least 8 characters.")
+    if len(value) > 200:
+        raise ValueError("Password is too long.")
+    return value
+
+
+# --- auth ---------------------------------------------------------------------
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+    @field_validator("email")
+    @classmethod
+    def _v_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class SignupRequest(BaseModel):
+    agency_name: str = Field(min_length=2, max_length=120)
+    website: str = Field(min_length=3, max_length=500)
+    contact_phone: str = Field(min_length=5, max_length=40)
+    full_name: str = Field(min_length=2, max_length=120)
+    email: str
+    password: str
+
+    _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
+    _v_password = field_validator("password")(classmethod(lambda cls, v: _password(v)))
+
+    @field_validator("website")
+    @classmethod
+    def _v_website(cls, v: str) -> str:
+        url = _optional_url(v)
+        if not url:
+            raise ValueError("Enter your agency website.")
+        return url
+
+    @field_validator("contact_phone")
+    @classmethod
+    def _v_phone(cls, v: str) -> str:
+        v = v.strip()
+        if len(v) < 5:
+            raise ValueError("Enter a valid phone number.")
+        return v
+
+
+# --- agency dashboard -----------------------------------------------------------
+
+LeadStatus = Literal["new", "contacted", "quoted", "booked", "lost"]
+
+
+class LeadUpdate(BaseModel):
+    status: LeadStatus | None = None
+    notes: str | None = Field(default=None, max_length=5000)
+
+
+def _v_gallery(v: list[str]) -> list[str]:
+    # Entries are our own storage.save_bytes() URLs (from the upload
+    # endpoint), not user-typed text, so no URL normalization is needed —
+    # just bound the count and drop anything blank/duplicate.
+    seen: list[str] = []
+    for u in v:
+        u = (u or "").strip()
+        if u and u not in seen:
+            seen.append(u)
+    return seen[:10]
+
+
+class PackageCreate(BaseModel):
+    title: str = Field(min_length=3, max_length=140)
+    destination: str = Field(min_length=2, max_length=120)
+    duration_days: int = Field(ge=1, le=90)
+    price: float = Field(ge=0, le=10_000_000)
+    currency: str = Field(default="USD", min_length=3, max_length=3)
+    summary: str = Field(min_length=10, max_length=2000)
+    highlights: list[str] = Field(default_factory=list, max_length=12)
+    image_url: str | None = None
+    gallery_urls: list[str] = Field(default_factory=list, max_length=10)
+
+    _v_image = field_validator("image_url")(classmethod(lambda cls, v: _optional_url(v)))
+    _v_gallery_urls = field_validator("gallery_urls")(classmethod(lambda cls, v: _v_gallery(v)))
+
+    @field_validator("currency")
+    @classmethod
+    def _v_currency(cls, v: str) -> str:
+        return v.upper()
+
+    @field_validator("highlights")
+    @classmethod
+    def _v_highlights(cls, v: list[str]) -> list[str]:
+        return [h.strip()[:160] for h in v if h and h.strip()]
+
+
+class PackageUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=3, max_length=140)
+    destination: str | None = Field(default=None, min_length=2, max_length=120)
+    duration_days: int | None = Field(default=None, ge=1, le=90)
+    price: float | None = Field(default=None, ge=0, le=10_000_000)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    summary: str | None = Field(default=None, min_length=10, max_length=2000)
+    highlights: list[str] | None = Field(default=None, max_length=12)
+    image_url: str | None = None
+    gallery_urls: list[str] | None = Field(default=None, max_length=10)
+
+    _v_image = field_validator("image_url")(classmethod(lambda cls, v: _optional_url(v)))
+    _v_gallery_urls = field_validator("gallery_urls")(classmethod(lambda cls, v: None if v is None else _v_gallery(v)))
+
+    @field_validator("currency")
+    @classmethod
+    def _v_currency(cls, v: str | None) -> str | None:
+        return v.upper() if v else v
+
+    @field_validator("highlights")
+    @classmethod
+    def _v_highlights(cls, v: list[str] | None) -> list[str] | None:
+        return None if v is None else [h.strip()[:160] for h in v if h and h.strip()]
+
+
+class PackageAiCopyRequest(BaseModel):
+    """Generates a summary + highlights from what the agency has already
+    typed (used by the package form's "Generate with AI" action) — never
+    invents facts like price/duration on its own; those come from the form."""
+    title: str = Field(min_length=2, max_length=140)
+    destination: str = Field(min_length=2, max_length=120)
+    duration_days: int = Field(ge=1, le=90)
+    notes: str | None = Field(default=None, max_length=500, description="Rough notes/keywords to steer the copy")
+
+
+class CheckoutRequest(BaseModel):
+    plan_id: int
+
+
+class AgencySettingsUpdate(BaseModel):
+    """Contact email is deliberately absent — it's the agency's login
+    identity (and how the platform team reaches them), so it can't be
+    self-changed here; only the super admin can change it, via
+    AdminAgencyUpdate, as a deliberate account-recovery/verification
+    control."""
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    contact_phone: str | None = Field(default=None, max_length=40)
+    website: str | None = None
+    brand_color: str | None = None
+    logo_url: str | None = None
+
+    @field_validator("brand_color")
+    @classmethod
+    def _v_color(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if not _HEX_COLOR_RE.match(v):
+            raise ValueError("Brand colour must be a hex colour like #d6136c.")
+        return v.lower()
+
+    _v_website = field_validator("website")(classmethod(lambda cls, v: _optional_url(v)))
+    _v_logo = field_validator("logo_url")(classmethod(lambda cls, v: _optional_url(v)))
+
+
+class TeamMemberCreate(BaseModel):
+    full_name: str = Field(min_length=2, max_length=120)
+    email: str
+    password: str
+    role: Literal["agency_admin", "agency_agent"] = "agency_agent"
+
+    _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
+    _v_password = field_validator("password")(classmethod(lambda cls, v: _password(v)))
+
+
+class ActiveToggle(BaseModel):
+    is_active: bool
+
+
+# --- super admin ----------------------------------------------------------------
+
+class AdminAgencyCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    contact_email: str
+    contact_phone: str | None = Field(default=None, max_length=40)
+    website: str | None = None
+    owner_full_name: str = Field(min_length=2, max_length=120)
+    owner_email: str
+    owner_password: str
+    activate: bool = True
+
+    _v_contact = field_validator("contact_email")(classmethod(lambda cls, v: _email(v)))
+    _v_owner = field_validator("owner_email")(classmethod(lambda cls, v: _email(v)))
+    _v_password = field_validator("owner_password")(classmethod(lambda cls, v: _password(v)))
+    _v_website = field_validator("website")(classmethod(lambda cls, v: _optional_url(v)))
+
+
+class AdminAgencyUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    contact_email: str | None = None
+    contact_phone: str | None = Field(default=None, max_length=40)
+    website: str | None = None
+    status: Literal["pending", "active", "suspended"] | None = None
+    plan_id: int | None = None
+    clear_plan: bool = False
+
+    @field_validator("contact_email")
+    @classmethod
+    def _v_email(cls, v: str | None) -> str | None:
+        return _email(v) if v else None
+
+    _v_website = field_validator("website")(classmethod(lambda cls, v: _optional_url(v)))
+
+
+class CreditAdjust(BaseModel):
+    delta: int = Field(ge=-1_000_000, le=1_000_000)
+    reason: str = Field(min_length=3, max_length=200)
+
+    @field_validator("delta")
+    @classmethod
+    def _v_delta(cls, v: int) -> int:
+        if v == 0:
+            raise ValueError("Adjustment can't be zero.")
+        return v
+
+
+class PasswordReset(BaseModel):
+    new_password: str
+
+    _v_password = field_validator("new_password")(classmethod(lambda cls, v: _password(v)))
+
+
+class PackageReview(BaseModel):
+    action: Literal["approve", "reject", "remove"]
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    note: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def _v_window(self):
+        if self.starts_at and self.ends_at and self.ends_at <= self.starts_at:
+            raise ValueError("The promotion end must be after its start.")
+        return self
+
+
+class PlanCreate(BaseModel):
+    code: str = Field(min_length=2, max_length=60, pattern=r"^[a-z0-9-]+$")
+    name: str = Field(min_length=2, max_length=80)
+    billing_type: Literal["monthly", "annual", "credits"]
+    price_cents: int = Field(ge=0, le=100_000_000)
+    currency: str = Field(default="USD", min_length=3, max_length=3)
+    included_credits: int = Field(ge=0, le=10_000_000)
+    description: str = Field(default="", max_length=500)
+    features: list[str] = Field(default_factory=list, max_length=20)
+    is_active: bool = True
+    sort_order: int = 0
+
+
+class PlanUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=80)
+    billing_type: Literal["monthly", "annual", "credits"] | None = None
+    price_cents: int | None = Field(default=None, ge=0, le=100_000_000)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    included_credits: int | None = Field(default=None, ge=0, le=10_000_000)
+    description: str | None = Field(default=None, max_length=500)
+    features: list[str] | None = Field(default=None, max_length=20)
+    is_active: bool | None = None
+    sort_order: int | None = None
+
+
+class InvoiceCreate(BaseModel):
+    agency_id: int
+    plan_id: int | None = None
+    description: str | None = Field(default=None, max_length=300)
+    amount_cents: int | None = Field(default=None, ge=0, le=100_000_000)
+    credits: int | None = Field(default=None, ge=0, le=10_000_000)
+    currency: str = Field(default="USD", min_length=3, max_length=3)
+
+    @model_validator(mode="after")
+    def _v_custom(self):
+        if self.plan_id is None and (self.amount_cents is None or not self.description):
+            raise ValueError("A custom invoice needs a description and an amount.")
+        return self
+
+
+# --- public / widget ------------------------------------------------------------
+
+class EnquiryRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    email: str
+    phone: str = Field(min_length=5, max_length=40)
+    travelers: int | None = Field(default=None, ge=1, le=50)
+    travel_date: str | None = Field(default=None, max_length=40)
+    message: str | None = Field(default=None, max_length=2000)
+
+    _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))

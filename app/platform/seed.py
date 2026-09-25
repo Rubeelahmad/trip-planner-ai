@@ -1,0 +1,121 @@
+"""Startup bootstrap: default pricing plans (only when the plans table is
+empty, so a super admin's edits are never overwritten) and the first super
+admin account from SUPER_ADMIN_EMAIL / SUPER_ADMIN_PASSWORD."""
+import logging
+
+import asyncpg
+
+from app.config import settings
+from app.platform import repo
+from app.platform.security import hash_password
+
+logger = logging.getLogger("trip_planner.platform.seed")
+
+# Feature bullets describe only what the product actually does today —
+# every plan gets every feature; plans differ only in credit volume and
+# billing cycle (no per-plan feature gating exists, so none is advertised).
+_CORE = [
+    "AI trip planner on your website, in your brand colour",
+    "Flight, hotel & package search tabs",
+    "Itinerary PDFs with lead capture",
+    "Visitor journeys, leads CRM & CSV export",
+    "Promote your packages on the marketplace",
+    "Team member logins",
+]
+
+DEFAULT_PLANS = [
+    {
+        "code": "starter-monthly",
+        "name": "Starter",
+        "billing_type": "monthly",
+        "price_cents": 4900,
+        "included_credits": 300,
+        "description": "For independent agents getting started with AI trip planning.",
+        "features": ["300 credits every month", *_CORE],
+        "sort_order": 10,
+    },
+    {
+        "code": "growth-monthly",
+        "name": "Growth",
+        "billing_type": "monthly",
+        "price_cents": 14900,
+        "included_credits": 1500,
+        "description": "For growing agencies converting website traffic into bookings.",
+        "features": ["1,500 credits every month", "Lower cost per credit than Starter", *_CORE],
+        "sort_order": 20,
+    },
+    {
+        "code": "scale-annual",
+        "name": "Scale (Annual)",
+        "billing_type": "annual",
+        "price_cents": 149000,
+        "included_credits": 20000,
+        "description": "Billed yearly — the lowest subscription price per credit, for high-traffic agencies.",
+        "features": ["20,000 credits per year", "Lowest subscription cost per credit", *_CORE],
+        "sort_order": 30,
+    },
+    {
+        "code": "credits-500",
+        "name": "500 credit pack",
+        "billing_type": "credits",
+        "price_cents": 3900,
+        "included_credits": 500,
+        "description": "Pay as you go — credits never expire.",
+        "features": ["One-time top-up", "Use across all planner features"],
+        "sort_order": 40,
+    },
+    {
+        "code": "credits-2000",
+        "name": "2,000 credit pack",
+        "billing_type": "credits",
+        "price_cents": 12900,
+        "included_credits": 2000,
+        "description": "Best-value top-up for busy seasons.",
+        "features": ["One-time top-up", "Use across all planner features", "Lowest per-credit price"],
+        "sort_order": 50,
+    },
+]
+
+
+async def seed_plans() -> None:
+    if await repo.count_plans() > 0:
+        return
+    for plan in DEFAULT_PLANS:
+        try:
+            await repo.create_plan(**plan)
+        except asyncpg.UniqueViolationError:
+            pass  # another worker seeded it concurrently
+    logger.info("seeded %d default pricing plans", len(DEFAULT_PLANS))
+
+
+async def seed_super_admin() -> None:
+    email = settings.super_admin_email.strip().lower()
+    password = settings.super_admin_password
+    if not email or not password:
+        if await repo.count_super_admins() == 0:
+            logger.warning(
+                "No super admin exists and SUPER_ADMIN_EMAIL/SUPER_ADMIN_PASSWORD are not set — "
+                "the admin dashboard is unreachable until they are."
+            )
+        return
+    if await repo.get_user_by_email(email) is not None:
+        return
+    if len(password) < 10:
+        logger.error("SUPER_ADMIN_PASSWORD must be at least 10 characters; super admin not created.")
+        return
+    try:
+        await repo.create_user(
+            email=email,
+            password_hash=await hash_password(password),
+            full_name="Platform Admin",
+            role="super_admin",
+            agency_id=None,
+        )
+        logger.info("created super admin account for %s", email)
+    except asyncpg.UniqueViolationError:
+        pass
+
+
+async def run_seed() -> None:
+    await seed_plans()
+    await seed_super_admin()

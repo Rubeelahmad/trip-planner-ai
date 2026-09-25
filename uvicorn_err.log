@@ -1,0 +1,33 @@
+INFO:     Will watch for changes in these directories: ['C:\\Users\\dell\\trip-planner-ai']
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+INFO:     Started reloader process [28300] using WatchFiles
+<claude-code-hint v="1" type="plugin" value="stripe@claude-plugins-official" />
+2026-09-24 22:05:26,771 INFO fastapi_mcp.server: No auth config provided, skipping auth setup
+2026-09-24 22:05:26,772 INFO fastapi_mcp.server: MCP SSE server listening at /mcp
+INFO:     Started server process [28888]
+INFO:     Waiting for application startup.
+2026-09-24 22:05:27,093 INFO trip_planner.db: postgres pool ready, schema verified
+2026-09-24 22:05:27,253 INFO trip_planner.graph: trip-planning graph compiled with Postgres checkpointer
+2026-09-24 22:05:27,253 INFO trip_planner: trip planner ready (environment=development, llm_provider=groq)
+INFO:     Application startup complete.
+2026-09-24 22:05:49,148 INFO trip_planner.platform.auth: new agency signup pending approval: Stripe Verify 79302e
+2026-09-24 22:05:49,637 INFO stripe: message='Request to Stripe api' method=post url=https://api.stripe.com/v1/checkout/sessions
+2026-09-24 22:05:51,425 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions response_code=200
+2026-09-24 22:05:51,439 INFO stripe: message='Request to Stripe api' method=get url=https://api.stripe.com/v1/checkout/sessions/cs_test_a1eVoCjIVvoONjTn8RjdPnDulvo41c0eIRnQvKTpKwh3um3HS6dVl8quQ5
+2026-09-24 22:05:51,776 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions/cs_test_a1eVoCjIVvoONjTn8RjdPnDulvo41c0eIRnQvKTpKwh3um3HS6dVl8quQ5 response_code=200
+WARNING:  WatchFiles detected changes in 'app\platform\routers\agency.py'. Reloading...
+2026-09-24 22:06:32,791 INFO trip_planner.platform.auth: new agency signup pending approval: Stripe Verify b8eea0
+2026-09-24 22:06:32,823 INFO stripe: message='Request to Stripe api' method=post url=https://api.stripe.com/v1/checkout/sessions
+2026-09-24 22:06:33,318 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions response_code=200
+2026-09-24 22:06:33,337 INFO stripe: message='Request to Stripe api' method=get url=https://api.stripe.com/v1/checkout/sessions/cs_test_a11AWDIrT8zqnFXtiKf4tLRkoytbihKM8NTMA19sDOBISzHkmfxXZ2BeST
+2026-09-24 22:06:33,684 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions/cs_test_a11AWDIrT8zqnFXtiKf4tLRkoytbihKM8NTMA19sDOBISzHkmfxXZ2BeST response_code=200
+2026-09-24 22:06:33,701 INFO stripe: message='Request to Stripe api' method=get url=https://api.stripe.com/v1/checkout/sessions/cs_test_a11AWDIrT8zqnFXtiKf4tLRkoytbihKM8NTMA19sDOBISzHkmfxXZ2BeST
+2026-09-24 22:06:34,011 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions/cs_test_a11AWDIrT8zqnFXtiKf4tLRkoytbihKM8NTMA19sDOBISzHkmfxXZ2BeST response_code=200
+2026-09-24 22:06:47,080 INFO trip_planner.platform.auth: new agency signup pending approval: Stripe Verify c06c9b
+2026-09-24 22:06:47,113 INFO stripe: message='Request to Stripe api' method=post url=https://api.stripe.com/v1/checkout/sessions
+2026-09-24 22:06:47,583 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions response_code=200
+2026-09-24 22:07:05,675 INFO trip_planner.platform.auth: new agency signup pending approval: Stripe Verify 74020c
+2026-09-24 22:07:05,702 INFO stripe: message='Request to Stripe api' method=post url=https://api.stripe.com/v1/checkout/sessions
+2026-09-24 22:07:06,215 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions response_code=200
+2026-09-24 22:07:06,223 INFO stripe: message='Request to Stripe api' method=get url=https://api.stripe.com/v1/checkout/sessions/cs_test_a1wubEQfACgM6LMweJeFllNCAHZGGUkk9R7D7amjRrkQbTp86SCtQZOzXf
+2026-09-24 22:07:06,557 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions/cs_test_a1wubEQfACgM6LMweJeFllNCAHZGGUkk9R7D7amjRrkQbTp86SCtQZOzXf response_code=200

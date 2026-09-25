@@ -1,0 +1,54 @@
+INFO:     Will watch for changes in these directories: ['C:\\Users\\dell\\trip-planner-ai']
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+INFO:     Started reloader process [24008] using WatchFiles
+<claude-code-hint v="1" type="plugin" value="stripe@claude-plugins-official" />
+2026-09-24 22:08:21,562 INFO fastapi_mcp.server: No auth config provided, skipping auth setup
+2026-09-24 22:08:21,565 INFO fastapi_mcp.server: MCP SSE server listening at /mcp
+INFO:     Started server process [15428]
+INFO:     Waiting for application startup.
+2026-09-24 22:08:21,785 INFO trip_planner.db: postgres pool ready, schema verified
+2026-09-24 22:08:21,885 INFO trip_planner.graph: trip-planning graph compiled with Postgres checkpointer
+2026-09-24 22:08:21,886 INFO trip_planner: trip planner ready (environment=development, llm_provider=groq)
+INFO:     Application startup complete.
+2026-09-24 22:08:33,366 INFO trip_planner.platform.auth: new agency signup pending approval: Stripe Verify 533b59
+2026-09-24 22:08:33,838 INFO stripe: message='Request to Stripe api' method=post url=https://api.stripe.com/v1/checkout/sessions
+2026-09-24 22:08:34,863 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions response_code=200
+2026-09-24 22:08:34,879 INFO stripe: message='Request to Stripe api' method=get url=https://api.stripe.com/v1/checkout/sessions/cs_test_a1gb7MEoHb8R6UKcBg1ODJoNHuKYkJE0hfaZWua5VKY3TELxHrDLWxS2XK
+2026-09-24 22:08:35,221 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions/cs_test_a1gb7MEoHb8R6UKcBg1ODJoNHuKYkJE0hfaZWua5VKY3TELxHrDLWxS2XK response_code=200
+2026-09-24 22:10:32,036 INFO stripe: message='Request to Stripe api' method=post url=https://api.stripe.com/v1/checkout/sessions
+2026-09-24 22:10:33,230 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions response_code=200
+2026-09-24 22:12:45,012 INFO stripe: message='Request to Stripe api' method=get url=https://api.stripe.com/v1/checkout/sessions/cs_test_a1MK4TTCdirabop702UfdZHy1PqV0feGfP0Pzv3eSQ10kNPLElHdYm7FYB
+2026-09-24 22:12:45,114 INFO stripe: message='Request to Stripe api' method=get url=https://api.stripe.com/v1/checkout/sessions/cs_test_a1MK4TTCdirabop702UfdZHy1PqV0feGfP0Pzv3eSQ10kNPLElHdYm7FYB
+2026-09-24 22:12:46,557 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions/cs_test_a1MK4TTCdirabop702UfdZHy1PqV0feGfP0Pzv3eSQ10kNPLElHdYm7FYB response_code=200
+2026-09-24 22:12:46,614 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions/cs_test_a1MK4TTCdirabop702UfdZHy1PqV0feGfP0Pzv3eSQ10kNPLElHdYm7FYB response_code=200
+2026-09-24 22:13:08,102 INFO stripe: message='Request to Stripe api' method=post url=https://api.stripe.com/v1/checkout/sessions
+2026-09-24 22:13:08,701 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions response_code=200
+2026-09-24 22:13:20,146 INFO stripe: message='Request to Stripe api' method=post url=https://api.stripe.com/v1/checkout/sessions
+2026-09-24 22:13:20,770 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions response_code=200
+2026-09-24 22:13:53,216 INFO stripe: message='Request to Stripe api' method=get url=https://api.stripe.com/v1/checkout/sessions/cs_test_a1NUtfAqrj0Wy7z8jStoUC4IDSgw6BiHcJYidZLe8GnDkYI856wKN0Pty2
+2026-09-24 22:13:53,230 INFO stripe: message='Request to Stripe api' method=get url=https://api.stripe.com/v1/checkout/sessions/cs_test_a1NUtfAqrj0Wy7z8jStoUC4IDSgw6BiHcJYidZLe8GnDkYI856wKN0Pty2
+2026-09-24 22:13:53,571 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions/cs_test_a1NUtfAqrj0Wy7z8jStoUC4IDSgw6BiHcJYidZLe8GnDkYI856wKN0Pty2 response_code=200
+2026-09-24 22:13:53,585 INFO stripe: message='Stripe API response' path=https://api.stripe.com/v1/checkout/sessions/cs_test_a1NUtfAqrj0Wy7z8jStoUC4IDSgw6BiHcJYidZLe8GnDkYI856wKN0Pty2 response_code=200
+2026-09-24 22:23:03,778 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:23:05,609 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:24:08,974 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:24:09,885 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:24:09,891 INFO trip_planner.supervisor: supervisor -> weather_agent (We need the weather forecast for Tunisia during the travel dates before creating an itinerary.)
+2026-09-24 22:24:10,454 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:24:12,100 INFO httpx: HTTP Request: GET https://nominatim.openstreetmap.org/search?q=Tunisia&format=json&limit=1&addressdetails=1 "HTTP/1.1 200 OK"
+2026-09-24 22:24:12,631 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:24:14,848 INFO httpx: HTTP Request: GET https://api.open-meteo.com/v1/forecast?latitude=33.8439408&longitude=9.400138&start_date=2026-10-01&end_date=2026-10-05&daily=temperature_2m_max%2Ctemperature_2m_min%2Cprecipitation_sum%2Cweathercode&timezone=auto "HTTP/1.1 200 OK"
+2026-09-24 22:24:15,615 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:24:16,444 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:24:16,448 INFO trip_planner.supervisor: supervisor -> flights_agent (We have weather data but still need flight options; gathering flights next will provide essential travel info before creating an itinerary.)
+2026-09-24 22:24:17,625 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:24:18,296 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:26:33,085 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:26:33,089 INFO trip_planner.supervisor: supervisor -> hotels_agent (We have gathered weather and flight information, but hotel options for the destination are still missing; obtaining hotel data is the next required step before creating an itinerary.)
+2026-09-24 22:26:33,693 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:26:34,226 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:27:28,437 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:27:28,441 INFO trip_planner.supervisor: supervisor -> itinerary_agent (Weather, flight, and hotel data have already been gathered, so the next step is to create the day-by-day itinerary.)
+2026-09-24 22:27:31,044 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+2026-09-24 22:38:32,117 INFO httpx: HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+WARNING:  WatchFiles detected changes in 'app\tools\ip_geolocation.py'. Reloading...
