@@ -1,0 +1,103 @@
+"use client";
+
+import type { ReactNode } from "react";
+import { Building2, Check, Clock, MapPin, Tag } from "lucide-react";
+import type { PublicPackage } from "@/lib/b2bApi";
+import { Button, Modal } from "@/components/ui";
+import { formatPrice } from "@/lib/format";
+import { DurationChip, PackageImage } from "@/components/portal/search/PackageCard";
+import { plural } from "@/components/portal/search/utils";
+
+function Fact({ icon: Icon, label, children }: { icon: typeof Clock; label: string; children: ReactNode }) {
+  return (
+    <div className="rounded-xl border border-border bg-background px-3 py-2.5">
+      <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">
+        <Icon className="h-3.5 w-3.5 text-brand" />
+        {label}
+      </p>
+      <p className="mt-0.5 truncate text-sm font-semibold tabular-nums">{children}</p>
+    </div>
+  );
+}
+
+export default function PackageDetailModal({
+  pkg,
+  onClose,
+  onEnquire,
+}: {
+  pkg: PublicPackage;
+  onClose: () => void;
+  onEnquire: () => void;
+}) {
+  const highlights = pkg.highlights.filter((h) => h.trim());
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="lg"
+      title={pkg.title}
+      description={
+        <span className="inline-flex items-center gap-1">
+          <MapPin className="h-3.5 w-3.5" />
+          {pkg.destination} · {plural(pkg.duration_days, "day")}
+        </span>
+      }
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+          <Button onClick={onEnquire}>Enquire now</Button>
+        </>
+      }
+    >
+      <div className="space-y-5">
+        <div className="relative aspect-video overflow-hidden rounded-2xl bg-foreground/5">
+          <PackageImage key={pkg.image_url ?? "none"} pkg={pkg} large />
+          <span className="absolute left-3 top-3">
+            <DurationChip days={pkg.duration_days} />
+          </span>
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-3">
+          <Fact icon={Clock} label="Duration">
+            {plural(pkg.duration_days, "day")}
+          </Fact>
+          <Fact icon={Tag} label="Price from">
+            {formatPrice(pkg.price, pkg.currency)}
+          </Fact>
+          <Fact icon={Building2} label="Offered by">
+            {pkg.agency_name}
+          </Fact>
+        </div>
+
+        {pkg.summary && (
+          <section>
+            <h3 className="text-sm font-semibold">About this trip</h3>
+            <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-foreground/80">{pkg.summary}</p>
+          </section>
+        )}
+
+        {highlights.length > 0 && (
+          <section>
+            <h3 className="text-sm font-semibold">Highlights</h3>
+            <ul className="mt-2 grid gap-2 sm:grid-cols-2">
+              {highlights.map((h, i) => (
+                <li key={`${i}-${h}`} className="flex items-start gap-2 text-sm text-foreground/80">
+                  <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-success/12 text-success">
+                    <Check className="h-3 w-3" strokeWidth={3} />
+                  </span>
+                  <span>{h}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        <p className="rounded-xl bg-brand/6 px-3.5 py-3 text-xs leading-relaxed text-foreground/75">
+          Send an enquiry and {pkg.agency_name} will get back to you to confirm availability, dates and the final price.
+        </p>
+      </div>
+    </Modal>
+  );
+}

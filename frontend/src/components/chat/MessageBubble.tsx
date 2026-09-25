@@ -1,0 +1,151 @@
+"use client";
+
+import { useState } from "react";
+import { Bot, Download, User } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import type { ChatMessage } from "@/lib/chatApi";
+import { submitLead } from "@/lib/chatApi";
+import { publicApi } from "@/lib/b2bApi";
+import ItineraryView, { type EditDayHandler } from "@/components/chat/ItineraryView";
+import LeadCaptureModal from "@/components/chat/LeadCaptureModal";
+import RecommendationsPanel from "@/components/chat/RecommendationsPanel";
+import { SelectedFlightCard, SelectedHotelCard } from "@/components/ResultCards";
+import { downloadTripPdf } from "@/lib/pdf";
+import { getStoredLeadInfo, setStoredLeadInfo, type LeadInfo } from "@/lib/leadInfo";
+
+// The backend only ever includes `data` on the assistant message that
+// carries the finalized (approved) itinerary — blocked/interrupted replies
+// never set it (see app/agents/runner.py). That's a reliable signal to
+// render the professional day-by-day template instead of a plain bubble.
+function isFinalItinerary(message: ChatMessage): boolean {
+  return message.role === "assistant" && !message.metadata?.interrupt && message.metadata?.data !== undefined;
+}
+
+export default function MessageBubble({
+  message,
+  onEditDay,
+  onDownloaded,
+  onPlanRecommendation,
+}: {
+  message: ChatMessage;
+  /** Lets the traveler request a change to a specific day of an
+   * already-finalized itinerary — forwarded to ItineraryView, only used
+   * on the final-itinerary render path below. */
+  onEditDay?: EditDayHandler;
+  /** Fired once a PDF download actually completes for this message, so
+   * the caller can fetch and show "you might also like" recommendations. */
+  onDownloaded?: (destination: string) => void;
+  /** "Plan this trip" on a recommendation card. */
+  onPlanRecommendation?: (place: string) => void;
+}) {
+  const isUser = message.role === "user";
+  const [showLeadCapture, setShowLeadCapture] = useState(false);
+
+  if (message.metadata?.recommendations) {
+    return (
+      <RecommendationsPanel
+        recommendations={message.metadata.recommendations}
+        onPlan={(place) => onPlanRecommendation?.(place)}
+      />
+    );
+  }
+
+  if (message.metadata?.selectedFlight || message.metadata?.selectedHotel) {
+    return (
+      <div className="flex flex-row-reverse gap-3">
+        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand text-brand-foreground">
+          <User className="h-4 w-4" />
+        </div>
+        <div className="min-w-0 max-w-[85%] sm:max-w-[75%]">
+          <p className="mb-1.5 text-right text-xs font-medium text-muted">You selected</p>
+          {message.metadata.selectedFlight && <SelectedFlightCard flight={message.metadata.selectedFlight} />}
+          {message.metadata.selectedHotel && <SelectedHotelCard hotel={message.metadata.selectedHotel} />}
+        </div>
+      </div>
+    );
+  }
+
+  if (isFinalItinerary(message)) {
+    const destination = message.metadata?.trip_request?.destination;
+
+    const handleLeadSubmit = async (lead: LeadInfo) => {
+      setStoredLeadInfo(lead);
+      setShowLeadCapture(false);
+      const pdfBlob = downloadTripPdf({
+        tripRequest: message.metadata?.trip_request,
+        data: message.metadata?.data,
+        itinerary: message.content,
+        travelerName: lead.name,
+      });
+      const tripSearchId = message.metadata?.trip_search_id;
+      if (tripSearchId != null) {
+        // Best-effort: link the same PDF in file storage to this trip so
+        // it can be reopened later without regenerating it.
+        void publicApi.uploadItineraryPdf(tripSearchId, pdfBlob).catch(() => undefined);
+      }
+      try {
+        await submitLead({ ...lead, trip_search_id: tripSearchId });
+      } catch {
+        // Non-critical: the PDF already downloaded either way.
+      }
+      if (destination) onDownloaded?.(destination);
+    };
+
+    return (
+      <div className="flex gap-3">
+        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent">
+          <Bot className="h-4 w-4" />
+        </div>
+        <div className="min-w-0 flex-1 space-y-2.5">
+          <ItineraryView
+            markdown={message.content}
+            tripRequest={message.metadata?.trip_request}
+            onEditDay={onEditDay}
+          />
+          <button
+            onClick={() => setShowLeadCapture(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted transition hover:border-brand/50 hover:text-brand"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download PDF
+          </button>
+          {showLeadCapture && (
+            <LeadCaptureModal
+              initial={getStoredLeadInfo()}
+              onCancel={() => setShowLeadCapture(false)}
+              onSubmit={handleLeadSubmit}
+            />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`flex gap-3 ${isUser ? "flex-row-reverse" : ""}`}>
+      <div
+        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
+          isUser ? "bg-brand text-brand-foreground" : "bg-accent/10 text-accent"
+        }`}
+      >
+        {isUser ? <User className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
+      </div>
+      <div
+        className={`max-w-[85%] rounded-2xl px-4 py-3 text-[13.5px] leading-relaxed shadow-sm sm:max-w-[75%] ${
+          isUser
+            ? "bg-brand text-brand-foreground"
+            : "border border-border bg-surface text-foreground"
+        }`}
+      >
+        {isUser ? (
+          <p className="whitespace-pre-wrap">{message.content}</p>
+        ) : (
+          <div className="prose prose-sm max-w-none prose-p:my-2 prose-headings:my-2 prose-ul:my-2 prose-li:my-0.5 [&_*]:text-inherit">
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

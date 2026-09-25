@@ -1,0 +1,354 @@
+"use client";
+
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import clsx from "clsx";
+import {
+  Building2,
+  Code2,
+  Coins,
+  CreditCard,
+  ExternalLink,
+  LayoutDashboard,
+  LogOut,
+  Megaphone,
+  Menu,
+  Package,
+  Receipt,
+  ShieldCheck,
+  Tags,
+  UserRoundCheck,
+  Users,
+  UsersRound,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import Logo from "@/components/Logo";
+import ThemeToggle from "@/components/ThemeToggle";
+import { Avatar, Notice, Spinner } from "@/components/ui";
+import { Toaster } from "@/components/ui/toast";
+import {
+  clearSession,
+  getMe,
+  getToken,
+  homeForRole,
+  type Agency,
+  type SessionUser,
+} from "@/lib/b2bApi";
+import { formatNumber } from "@/lib/format";
+
+type Area = "agency" | "admin";
+
+interface DashboardContextValue {
+  user: SessionUser;
+  agency: Agency | null;
+  /** Re-fetches the signed-in user + agency (e.g. after credits change). */
+  refresh: () => Promise<void>;
+  /** Optimistically replace the cached agency after a mutation returns it. */
+  setAgency: (agency: Agency) => void;
+  isAgencyAdmin: boolean;
+}
+
+const DashboardContext = createContext<DashboardContextValue | null>(null);
+
+export function useDashboard(): DashboardContextValue {
+  const ctx = useContext(DashboardContext);
+  if (!ctx) throw new Error("useDashboard must be used inside <DashboardShell>");
+  return ctx;
+}
+
+interface NavItem {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+}
+
+const NAV: Record<Area, NavItem[]> = {
+  agency: [
+    { href: "/agency", label: "Overview", icon: LayoutDashboard },
+    { href: "/agency/visitors", label: "Visitors", icon: Users },
+    { href: "/agency/leads", label: "Leads", icon: UserRoundCheck },
+    { href: "/agency/packages", label: "Packages", icon: Package },
+    { href: "/agency/billing", label: "Billing & credits", icon: CreditCard },
+    { href: "/agency/settings", label: "Embed & branding", icon: Code2 },
+    { href: "/agency/team", label: "Team", icon: UsersRound },
+  ],
+  admin: [
+    { href: "/admin", label: "Overview", icon: LayoutDashboard },
+    { href: "/admin/agencies", label: "Agencies", icon: Building2 },
+    { href: "/admin/packages", label: "Package requests", icon: Megaphone },
+    { href: "/admin/invoices", label: "Sales & invoices", icon: Receipt },
+    { href: "/admin/plans", label: "Plans & pricing", icon: Tags },
+  ],
+};
+
+const ROLE_LABELS: Record<SessionUser["role"], string> = {
+  super_admin: "Super admin",
+  agency_admin: "Agency admin",
+  agency_agent: "Agent",
+};
+
+function isActive(pathname: string, href: string, area: Area) {
+  const root = `/${area}`;
+  return href === root ? pathname === root : pathname === href || pathname.startsWith(`${href}/`);
+}
+
+function Sidebar({
+  area,
+  user,
+  agency,
+  onNavigate,
+  onSignOut,
+}: {
+  area: Area;
+  user: SessionUser;
+  agency: Agency | null;
+  onNavigate?: () => void;
+  onSignOut: () => void;
+}) {
+  const pathname = usePathname();
+  const lowCredits = agency && agency.status === "active" && agency.credits_balance < 20;
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="px-5 pb-4 pt-5">
+        <Link href={`/${area}`} onClick={onNavigate}>
+          <Logo />
+        </Link>
+        <div className="mt-4 flex items-center gap-2 rounded-xl border border-border bg-background px-3 py-2">
+          {area === "admin" ? (
+            <ShieldCheck className="h-4 w-4 shrink-0 text-brand" />
+          ) : (
+            <Building2 className="h-4 w-4 shrink-0 text-brand" />
+          )}
+          <div className="min-w-0">
+            <p className="truncate text-xs font-semibold">{area === "admin" ? "Platform admin" : agency?.name}</p>
+            <p className="truncate text-[10px] text-muted">
+              {area === "admin" ? "Plan To Travel HQ" : agency?.plan_name ?? "No plan yet"}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <nav className="flex-1 space-y-0.5 overflow-y-auto px-3" aria-label="Dashboard">
+        {NAV[area].map((item) => {
+          const active = isActive(pathname, item.href, area);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              onClick={onNavigate}
+              className={clsx(
+                "flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition",
+                active
+                  ? "bg-brand text-brand-foreground shadow-sm"
+                  : "text-foreground/70 hover:bg-foreground/5 hover:text-foreground"
+              )}
+            >
+              <item.icon className="h-4 w-4 shrink-0" />
+              {item.label}
+            </Link>
+          );
+        })}
+      </nav>
+
+      {area === "agency" && agency && (
+        <div className="px-3 pb-3">
+          <Link
+            href="/agency/billing"
+            onClick={onNavigate}
+            className={clsx(
+              "block rounded-2xl border p-3.5 transition hover:border-brand/40",
+              lowCredits ? "border-warning/40 bg-warning/7" : "border-border bg-linear-to-br from-brand/8 to-accent/6"
+            )}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-muted">Credits balance</span>
+              <Coins className={clsx("h-4 w-4", lowCredits ? "text-warning" : "text-brand")} />
+            </div>
+            <p className="mt-1 text-xl font-bold tabular-nums">{formatNumber(agency.credits_balance)}</p>
+            <p className={clsx("mt-0.5 text-[11px] font-medium", lowCredits ? "text-warning" : "text-brand")}>
+              {lowCredits ? "Running low — top up →" : "Buy more credits →"}
+            </p>
+          </Link>
+          <a
+            href={`/?agency=${encodeURIComponent(agency.public_key)}`}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-2 flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-muted transition hover:text-brand"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            Open my AI planner
+          </a>
+        </div>
+      )}
+
+      <div className="border-t border-border px-3 py-3">
+        <div className="flex items-center gap-2.5 rounded-xl px-2 py-1.5">
+          <Avatar name={user.full_name || user.email} />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs font-semibold">{user.full_name || user.email}</p>
+            <p className="truncate text-[10px] text-muted">{ROLE_LABELS[user.role]}</p>
+          </div>
+          <ThemeToggle />
+        </div>
+        <button
+          onClick={onSignOut}
+          className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-muted transition hover:bg-danger/10 hover:text-danger"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          Sign out
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function AgencyStatusBanner({ agency }: { agency: Agency }) {
+  if (agency.status === "pending") {
+    return (
+      <div className="mb-6">
+        <Notice tone="warning" icon={ShieldCheck} title="Your agency is awaiting approval">
+          Our team reviews every new agency (usually within one business day). You can set up branding,
+          packages and your team now — your AI planner goes live, with{" "}
+          <strong>free trial credits</strong>, as soon as you&apos;re approved.
+        </Notice>
+      </div>
+    );
+  }
+  if (agency.status === "suspended") {
+    return (
+      <div className="mb-6">
+        <Notice tone="danger" icon={ShieldCheck} title="Your agency is suspended">
+          Your AI planner is currently offline for travellers. Please contact Plan To Travel support to
+          reactivate your account.
+        </Notice>
+      </div>
+    );
+  }
+  return null;
+}
+
+export default function DashboardShell({ area, children }: { area: Area; children: ReactNode }) {
+  const router = useRouter();
+  const [user, setUser] = useState<SessionUser | null>(null);
+  const [agency, setAgencyState] = useState<Agency | null>(null);
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  const apply = useCallback(
+    (me: { user: SessionUser; agency: Agency | null }) => {
+      const allowed = area === "admin" ? me.user.role === "super_admin" : me.user.role !== "super_admin";
+      if (!allowed) {
+        router.replace(homeForRole(me.user.role));
+        return;
+      }
+      setUser(me.user);
+      setAgencyState(me.agency);
+    },
+    [area, router]
+  );
+
+  useEffect(() => {
+    const next = `/login?next=${encodeURIComponent(window.location.pathname)}`;
+    if (!getToken()) {
+      router.replace(next);
+      return;
+    }
+    getMe()
+      .then(apply)
+      .catch(() => {
+        // 401s already redirect inside the API client; anything else (API
+        // down) falls back to the sign-in page rather than a blank screen.
+        router.replace(next);
+      });
+  }, [apply, router]);
+
+  const refresh = useCallback(async () => {
+    try {
+      apply(await getMe());
+    } catch {
+      // keep the current view; the next action will surface any error
+    }
+  }, [apply]);
+
+  function signOut() {
+    clearSession();
+    router.replace("/login");
+  }
+
+  if (!user) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center">
+        <Spinner />
+      </div>
+    );
+  }
+
+  const ctx: DashboardContextValue = {
+    user,
+    agency,
+    refresh,
+    setAgency: setAgencyState,
+    isAgencyAdmin: user.role === "agency_admin",
+  };
+
+  return (
+    <DashboardContext.Provider value={ctx}>
+      <div className="flex min-h-dvh">
+        <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r border-border bg-surface lg:block">
+          <Sidebar area={area} user={user} agency={agency} onSignOut={signOut} />
+        </aside>
+
+        {mobileOpen && (
+          <div className="fixed inset-0 z-40 bg-black/40 lg:hidden" onClick={() => setMobileOpen(false)}>
+            <aside
+              className="h-full w-72 max-w-[85vw] border-r border-border bg-surface shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex justify-end px-3 pt-3">
+                <button
+                  onClick={() => setMobileOpen(false)}
+                  aria-label="Close menu"
+                  className="rounded-lg p-1.5 text-muted hover:text-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="h-[calc(100%-44px)]">
+                <Sidebar
+                  area={area}
+                  user={user}
+                  agency={agency}
+                  onNavigate={() => setMobileOpen(false)}
+                  onSignOut={signOut}
+                />
+              </div>
+            </aside>
+          </div>
+        )}
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="sticky top-0 z-30 flex items-center justify-between border-b border-border bg-surface/90 px-4 py-3 backdrop-blur lg:hidden">
+            <button
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open menu"
+              className="rounded-lg border border-border p-1.5 text-muted hover:text-foreground"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <Logo />
+            <ThemeToggle />
+          </div>
+          <main className="flex-1 px-4 py-6 sm:px-8 sm:py-8">
+            <div className="mx-auto max-w-6xl">
+              {area === "agency" && agency && <AgencyStatusBanner agency={agency} />}
+              {children}
+            </div>
+          </main>
+        </div>
+      </div>
+      <Toaster />
+    </DashboardContext.Provider>
+  );
+}

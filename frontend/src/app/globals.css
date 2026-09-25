@@ -1,0 +1,107 @@
+@import "tailwindcss";
+
+/* `dark:` follows the app's own theme toggle (data-theme on <html>, set
+   before paint by THEME_INIT_SCRIPT) rather than only the OS preference. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  --background: #faf7f8;
+  --surface: #ffffff;
+  --foreground: #1a1220;
+  --muted: #6b5d68;
+  --border: #efe3e9;
+  --brand: #d6136c;
+  --brand-hover: #b00e58;
+  --brand-foreground: #ffffff;
+  --accent: #ff8a3d;
+  --success: #16a34a;
+  --danger: #dc2626;
+  --warning: #d97706;
+}
+
+:root[data-theme="dark"] {
+  --background: #150f17;
+  --surface: #211823;
+  --foreground: #f3e9ef;
+  --muted: #b49cae;
+  --border: #34202e;
+  --brand: #ff2e88;
+  --brand-hover: #ff579e;
+  --brand-foreground: #1a0410;
+  --accent: #ffa45c;
+  --success: #4ade80;
+  --danger: #f87171;
+  --warning: #fbbf24;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --background: #150f17;
+    --surface: #211823;
+    --foreground: #f3e9ef;
+    --muted: #b49cae;
+    --border: #34202e;
+    --brand: #ff2e88;
+    --brand-hover: #ff579e;
+    --brand-foreground: #1a0410;
+    --accent: #ffa45c;
+    --success: #4ade80;
+    --danger: #f87171;
+    --warning: #fbbf24;
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-brand: var(--brand);
+  --color-brand-hover: var(--brand-hover);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-accent: var(--accent);
+  --color-success: var(--success);
+  --color-danger: var(--danger);
+  --color-warning: var(--warning);
+  --font-sans: var(--font-inter);
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+* {
+  border-color: var(--border);
+}
+
+::selection {
+  background: var(--brand);
+  color: var(--brand-foreground);
+}
+
+/* A visibly-styled horizontal scrollbar (default OS scrollbars are often
+   thin-to-invisible, especially on macOS) — used wherever a row of cards
+   can overflow sideways, e.g. the weather forecast strip, so it's clear
+   at a glance that there's more to scroll to rather than the row just
+   looking cut off. */
+.h-scroll-visible {
+  scrollbar-width: thin;
+  scrollbar-color: var(--brand) var(--border);
+}
+
+.h-scroll-visible::-webkit-scrollbar {
+  height: 7px;
+}
+
+.h-scroll-visible::-webkit-scrollbar-track {
+  background: var(--border);
+  border-radius: 9999px;
+}
+
+.h-scroll-visible::-webkit-scrollbar-thumb {
+  background: var(--brand);
+  border-radius: 9999px;
+}
