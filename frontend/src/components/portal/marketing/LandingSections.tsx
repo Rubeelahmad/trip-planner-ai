@@ -1,11 +1,12 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   ArrowDown,
   ArrowRight,
   Bot,
+  CalendarClock,
   ChartLine,
   CircleCheck,
   Clock,
@@ -14,9 +15,11 @@ import {
   DoorOpen,
   EyeOff,
   FileDown,
+  FileSignature,
   Inbox,
   Link2,
   Megaphone,
+  MessageCircle,
   Package,
   Palette,
   PhoneOff,
@@ -24,6 +27,7 @@ import {
   ShieldCheck,
   Sparkles,
   SquareKanban,
+  Target,
   UserPlus,
   Users,
   UsersRound,
@@ -31,9 +35,13 @@ import {
 } from "lucide-react";
 import type { PublicPlans } from "@/lib/b2bApi";
 import { formatNumber } from "@/lib/format";
+import { Button } from "@/components/ui";
 import ButtonLink from "./ButtonLink";
+import DemoRequestModal from "./DemoRequestModal";
 import EmbedSnippet, { EMBED_OPTIONS } from "./EmbedSnippet";
 import { useOrigin } from "./hooks";
+import Reveal from "./Reveal";
+import WhatsAppMock from "./WhatsAppMock";
 
 // --- shared -----------------------------------------------------------------------
 
@@ -69,17 +77,17 @@ export function SectionHeading({
   align?: "center" | "left";
 }) {
   return (
-    <div className={clsx("max-w-2xl", align === "center" ? "mx-auto text-center" : "")}>
+    <Reveal className={clsx("max-w-2xl", align === "center" ? "mx-auto text-center" : "")}>
       <p className="text-xs font-semibold uppercase tracking-[0.18em] text-brand">{eyebrow}</p>
       <h2 id={id} className="mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
         {title}
       </h2>
       {description && <p className="mt-4 text-base leading-relaxed text-muted">{description}</p>}
-    </div>
+    </Reveal>
   );
 }
 
-function IconTile({ icon: Icon, tone = "brand", className }: { icon: LucideIcon; tone?: "brand" | "danger" | "success" | "accent"; className?: string }) {
+export function IconTile({ icon: Icon, tone = "brand", className }: { icon: LucideIcon; tone?: "brand" | "danger" | "success" | "accent"; className?: string }) {
   return (
     <span
       className={clsx(
@@ -152,55 +160,166 @@ const PROBLEMS: {
     problemBody:
       "Enquiries arrive scattered across inboxes and spreadsheets with no context, so follow-ups are slow and leads go cold.",
     solutionIcon: SquareKanban,
-    solution: "A leads CRM with a status pipeline",
+    solution: "An AI sales CRM with a status pipeline",
     solutionBody:
-      "Every lead lands in one place with the trip they planned. Move them from New to Contacted, Quoted and Booked, add notes, and export to CSV.",
+      "Every lead lands in one place, scored by real intent, with the trip they planned. Move them from New to Contacted, Quoted and Booked, add notes, and export to CSV.",
+  },
+  {
+    problemIcon: MessageCircle,
+    problem: "Your WhatsApp is an unmanaged, 24/7 inbox",
+    problemBody:
+      "Travellers message your business number asking about trips, but replying manually means slow responses, missed messages overnight, and zero record of what was said.",
+    solutionIcon: Bot,
+    solution: "The same AI planner, automated on your own WhatsApp",
+    solutionBody:
+      "Connect your existing WhatsApp Business number — the AI qualifies every traveller, plans their trip and captures them as a lead automatically. Jump into any chat yourself whenever you want, and hand it back with one click.",
   },
 ];
 
+/** Interactive pain-point explorer: a rail of clickable problems that
+ * auto-advances (paused on hover/focus, and skipped entirely for
+ * prefers-reduced-motion) so an agency lands here and immediately sees
+ * problem → solution pairs cycle past, but can click any one of the six
+ * to stop and read it. Replaces a previous static stacked list — same
+ * content, far more attention-grabbing for a page whose whole job is to
+ * make an agency recognize its own pain points at a glance. */
+const PROBLEMS_INTERVAL_MS = 4000;
+
 export function ProblemsSection() {
+  const [active, setActive] = useState(0);
+  const [paused, setPaused] = useState(false);
+
+  useEffect(() => {
+    if (paused || typeof window === "undefined") return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const id = setInterval(() => setActive((i) => (i + 1) % PROBLEMS.length), PROBLEMS_INTERVAL_MS);
+    return () => clearInterval(id);
+  }, [paused]);
+
+  const current = PROBLEMS[active];
+
   return (
-    <Section id="problems" labelledBy="problems-heading" className="bg-surface/50">
+    <Section id="problems" labelledBy="problems-heading" className="relative overflow-hidden bg-surface/50">
+      <div
+        aria-hidden
+        className="animate-blob pointer-events-none absolute -left-32 top-1/3 -z-10 h-96 w-96 rounded-full bg-danger/10 blur-3xl"
+      />
+      <div
+        aria-hidden
+        className="animate-blob pointer-events-none absolute -right-32 bottom-0 -z-10 h-96 w-96 rounded-full bg-success/10 blur-3xl"
+        style={{ animationDelay: "-8s" }}
+      />
+
       <SectionHeading
         id="problems-heading"
         eyebrow="The problems we solve"
         title="Built around the ways agencies lose bookings"
-        description="Each of these quietly costs you bookings. Here's how Plan To Travel turns them around."
+        description="Each of these quietly costs you bookings. Pick one — here's how Plan To Travel turns it around."
       />
-      <ol className="mt-14 space-y-5">
+
+      <div
+        className="mt-14 grid items-start gap-3 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-6"
+        onMouseEnter={() => setPaused(true)}
+        onMouseLeave={() => setPaused(false)}
+      >
+        {/* Tab rail */}
+        <ol className="flex gap-2 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
+          {PROBLEMS.map((p, i) => {
+            const isActive = i === active;
+            return (
+              <Reveal as="li" key={p.problem} delay={i * 60} className="shrink-0 lg:shrink">
+                <button
+                  onClick={() => setActive(i)}
+                  aria-pressed={isActive}
+                  className={clsx(
+                    "group relative w-full overflow-hidden rounded-2xl border px-4 py-3 text-left transition-all duration-300",
+                    isActive
+                      ? "scale-[1.02] border-brand/40 bg-linear-to-r from-danger/8 via-surface to-success/8 shadow-md"
+                      : "border-border bg-surface hover:-translate-y-0.5 hover:border-brand/25 hover:shadow-sm"
+                  )}
+                >
+                  <span className="flex items-center gap-3">
+                    <IconTile
+                      icon={p.problemIcon}
+                      tone={isActive ? "brand" : "danger"}
+                      className={clsx("shrink-0 transition-transform duration-300", isActive && "pulse-ring scale-110")}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-muted">
+                        {String(i + 1).padStart(2, "0")}
+                      </span>
+                      <span className="block max-w-55 truncate text-sm font-semibold lg:whitespace-normal">
+                        {p.problem}
+                      </span>
+                    </span>
+                  </span>
+                  {/* Story-style progress fill — only the active tab has one,
+                      recreated (via `key`) each time it becomes active so
+                      the fill always restarts from empty. Paused with the
+                      autoplay itself on hover/focus. */}
+                  {isActive && (
+                    <span className="absolute inset-x-0 bottom-0 h-0.5 bg-border/60">
+                      <span
+                        key={`${active}-${paused}`}
+                        className="progress-fill block h-full bg-linear-to-r from-brand to-accent"
+                        style={{
+                          animationDuration: `${PROBLEMS_INTERVAL_MS}ms`,
+                          animationPlayState: paused ? "paused" : "running",
+                        }}
+                      />
+                    </span>
+                  )}
+                </button>
+              </Reveal>
+            );
+          })}
+        </ol>
+
+        {/* Detail panel — key on `active` so each swap replays the slide-in. */}
+        <div
+          key={active}
+          className="slide-in-x grid overflow-hidden rounded-2xl border border-border bg-surface shadow-sm sm:grid-cols-2"
+        >
+          <div className="flex gap-4 bg-danger/4 p-6 sm:p-7">
+            <IconTile icon={current.problemIcon} tone="danger" className="pulse-ring" />
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">Problem</p>
+              <h3 className="mt-1 text-base font-semibold">{current.problem}</h3>
+              <p className="mt-1.5 text-sm leading-relaxed text-muted">{current.problemBody}</p>
+            </div>
+          </div>
+          <div className="relative flex gap-4 border-t border-border bg-success/5 p-6 sm:border-l sm:border-t-0 sm:p-7">
+            <span
+              aria-hidden
+              className="absolute left-1/2 top-0 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 animate-bounce items-center justify-center rounded-full border border-border bg-surface text-brand shadow-sm sm:left-0 sm:top-1/2 sm:animate-none sm:motion-safe:animate-pulse"
+            >
+              <ArrowDown className="h-4 w-4 sm:hidden" />
+              <ArrowRight className="hidden h-4 w-4 sm:block" />
+            </span>
+            <IconTile icon={current.solutionIcon} tone="success" />
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-success">How we solve it</p>
+              <h3 className="mt-1 text-base font-semibold">{current.solution}</h3>
+              <p className="mt-1.5 text-sm leading-relaxed text-muted">{current.solutionBody}</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Progress dots — also directly clickable, mirroring the tab rail. */}
+      <div className="mt-5 flex justify-center gap-1.5 lg:hidden">
         {PROBLEMS.map((p, i) => (
-          <li
+          <button
             key={p.problem}
-            className="grid overflow-hidden rounded-2xl border border-border bg-surface shadow-sm md:grid-cols-2"
-          >
-            <div className="flex gap-4 p-6 sm:p-7">
-              <IconTile icon={p.problemIcon} tone="danger" />
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                  Problem {String(i + 1).padStart(2, "0")}
-                </p>
-                <h3 className="mt-1 text-base font-semibold">{p.problem}</h3>
-                <p className="mt-1.5 text-sm leading-relaxed text-muted">{p.problemBody}</p>
-              </div>
-            </div>
-            <div className="relative flex gap-4 border-t border-border bg-brand/3 p-6 sm:p-7 md:border-l md:border-t-0">
-              <span
-                aria-hidden
-                className="absolute left-1/2 top-0 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-surface text-brand shadow-sm md:left-0 md:top-1/2"
-              >
-                <ArrowDown className="h-4 w-4 md:hidden" />
-                <ArrowRight className="hidden h-4 w-4 md:block" />
-              </span>
-              <IconTile icon={p.solutionIcon} tone="success" />
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-brand">How we solve it</p>
-                <h3 className="mt-1 text-base font-semibold">{p.solution}</h3>
-                <p className="mt-1.5 text-sm leading-relaxed text-muted">{p.solutionBody}</p>
-              </div>
-            </div>
-          </li>
+            onClick={() => setActive(i)}
+            aria-label={`Show problem ${i + 1}: ${p.problem}`}
+            className={clsx(
+              "h-1.5 rounded-full transition-all",
+              i === active ? "w-6 bg-brand" : "w-1.5 bg-border"
+            )}
+          />
         ))}
-      </ol>
+      </div>
     </Section>
   );
 }
@@ -251,7 +370,7 @@ export function HowItWorksSection({ trialCredits }: { trialCredits: number | nul
           className="absolute left-[16.66%] right-[16.66%] top-7 hidden border-t-2 border-dashed border-brand/25 md:block"
         />
         {steps.map((step, i) => (
-          <li key={step.title} className="relative flex flex-col items-center text-center">
+          <Reveal as="li" key={step.title} delay={i * 120} className="relative flex flex-col items-center text-center">
             <span className="relative flex h-14 w-14 items-center justify-center rounded-2xl bg-brand text-brand-foreground shadow-lg shadow-brand/25">
               <step.icon className="h-6 w-6" aria-hidden />
               <span className="absolute -right-2 -top-2 flex h-6 w-6 items-center justify-center rounded-full border-2 border-background bg-foreground text-[11px] font-bold text-background">
@@ -260,7 +379,7 @@ export function HowItWorksSection({ trialCredits }: { trialCredits: number | nul
             </span>
             <h3 className="mt-5 text-lg font-semibold">{step.title}</h3>
             <p className="mt-2 max-w-xs text-sm leading-relaxed text-muted">{step.body}</p>
-          </li>
+          </Reveal>
         ))}
       </ol>
     </Section>
@@ -295,14 +414,29 @@ export function FeaturesSection({ costs }: { costs: PublicPlans["credit_costs"] 
       body: "Travellers download their trip as a PDF after sharing their name, email and phone — every download becomes a lead.",
     },
     {
+      icon: MessageCircle,
+      title: "WhatsApp AI automation",
+      body: "Connect your agency's own WhatsApp Business number — the AI planner chats, qualifies and captures leads there natively, with a one-click handoff to your team any time.",
+    },
+    {
+      icon: Target,
+      title: "AI lead scoring & stale-lead alerts",
+      body: "Every lead is scored by real engagement and intent, and you're nudged the moment a conversation or pipeline stage goes quiet — nothing slips through.",
+    },
+    {
+      icon: FileSignature,
+      title: "AI-drafted trip proposals",
+      body: "Generate 2-3 priced proposals — budget, comfort, premium — from real flights and hotels already found, and send the one you pick straight to the traveller.",
+    },
+    {
       icon: ChartLine,
       title: "Visitor journeys & analytics",
       body: "A dashboard of visitors, AI searches, downloads, conversion funnel and top destinations, plus every visitor's full timeline.",
     },
     {
       icon: Users,
-      title: "Leads CRM",
-      body: "A status pipeline from New to Booked, notes, the trips each lead planned, and one-click CSV export.",
+      title: "Authentic, verified leads",
+      body: "Every lead comes from a real interaction — a WhatsApp number, a plan download or a package enquiry — never a scraped list or a bought contact.",
     },
     {
       icon: UsersRound,
@@ -334,17 +468,75 @@ export function FeaturesSection({ costs }: { costs: PublicPlans["credit_costs"] 
         description="One widget for your travellers, one dashboard for your team."
       />
       <ul className="mt-14 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-        {features.map((f) => (
-          <li
+        {features.map((f, i) => (
+          <Reveal
+            as="li"
             key={f.title}
+            delay={(i % 3) * 90}
             className="group rounded-2xl border border-border bg-surface p-6 shadow-sm transition hover:-translate-y-0.5 hover:border-brand/30 hover:shadow-md"
           >
             <IconTile icon={f.icon} className="transition group-hover:bg-brand group-hover:text-brand-foreground" />
             <h3 className="mt-4 text-base font-semibold">{f.title}</h3>
             <p className="mt-1.5 text-sm leading-relaxed text-muted">{f.body}</p>
-          </li>
+          </Reveal>
         ))}
       </ul>
+    </Section>
+  );
+}
+
+// --- WhatsApp automation ---------------------------------------------------------------------
+
+export function WhatsAppAutomationSection() {
+  const points = [
+    {
+      icon: Bot,
+      title: "It's the same AI, not a separate bot",
+      body: "Whatever a traveller asks on WhatsApp runs through the exact planner that powers your website widget — real flights, real hotels, real weather-aware itineraries.",
+    },
+    {
+      icon: Target,
+      title: "Every conversation becomes a scored lead",
+      body: "Name and phone come straight from WhatsApp, no form needed — and every chat is captured, scored and visible in your CRM the moment it starts.",
+    },
+    {
+      icon: FileSignature,
+      title: "Draft and send AI proposals in one tap",
+      body: "Once the AI has found flights and hotels, generate 2-3 priced proposals and send the one you like straight back over WhatsApp.",
+    },
+    {
+      icon: UsersRound,
+      title: "Take over any chat, any time",
+      body: "Jump into a conversation yourself whenever you want — the AI steps aside instantly, and hands back with one click when you're done.",
+    },
+  ];
+  return (
+    <Section id="whatsapp" labelledBy="whatsapp-heading" className="bg-surface/50">
+      <div className="grid items-center gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.95fr)] lg:gap-16">
+        <div>
+          <SectionHeading
+            id="whatsapp-heading"
+            align="left"
+            eyebrow="New — WhatsApp AI automation"
+            title="Your agency's WhatsApp, now an AI sales channel"
+            description="Connect your existing WhatsApp Business number — travellers get instant, branded trip planning wherever they already are, and every message becomes a qualified lead."
+          />
+          <ul className="mt-8 space-y-5">
+            {points.map((p, i) => (
+              <Reveal as="li" key={p.title} delay={i * 90} className="flex gap-3.5">
+                <IconTile icon={p.icon} tone="success" className="mt-0.5" />
+                <div>
+                  <h3 className="text-sm font-semibold">{p.title}</h3>
+                  <p className="mt-1 text-sm leading-relaxed text-muted">{p.body}</p>
+                </div>
+              </Reveal>
+            ))}
+          </ul>
+        </div>
+        <Reveal delay={150}>
+          <WhatsAppMock />
+        </Reveal>
+      </div>
     </Section>
   );
 }
@@ -369,11 +561,11 @@ export function InstallSection() {
               "Works on any website where you can add a custom HTML snippet.",
               "Your public key only identifies your agency — it's safe to publish.",
               "Your own key is in your dashboard — the planner goes live once your agency is approved.",
-            ].map((line) => (
-              <li key={line} className="flex items-start gap-2.5">
+            ].map((line, i) => (
+              <Reveal as="li" key={line} delay={i * 80} className="flex items-start gap-2.5">
                 <CircleCheck className="mt-0.5 h-4.5 w-4.5 shrink-0 text-success" aria-hidden />
                 <span>{line}</span>
-              </li>
+              </Reveal>
             ))}
             <li className="flex items-start gap-2.5">
               <Link2 className="mt-0.5 h-4.5 w-4.5 shrink-0 text-brand" aria-hidden />
@@ -388,7 +580,7 @@ export function InstallSection() {
           </ul>
         </div>
 
-        <div>
+        <Reveal delay={150}>
           <EmbedSnippet />
           <div className="mt-5 rounded-2xl border border-border bg-surface p-5">
             <p className="text-xs font-semibold uppercase tracking-wider text-muted">Optional attributes</p>
@@ -408,7 +600,7 @@ export function InstallSection() {
               ))}
             </dl>
           </div>
-        </div>
+        </Reveal>
       </div>
     </Section>
   );
@@ -436,16 +628,19 @@ export function PartnersSection() {
         title="Trusted by agencies and platforms we work with"
         description="Placeholder logos — swap in your real partner and client agencies here."
       />
-      <ul className="mt-12 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-        {PLACEHOLDER_PARTNERS.map((name) => (
-          <li
-            key={name}
-            className="flex h-20 items-center justify-center rounded-2xl border border-dashed border-border bg-surface/50 px-3 text-center text-xs font-medium text-muted"
-          >
-            {name}
-          </li>
-        ))}
-      </ul>
+      <Reveal className="mt-12 overflow-hidden mask-[linear-gradient(to_right,transparent,black_8%,black_92%,transparent)]">
+        <ul className="marquee-track flex w-max gap-4">
+          {[...PLACEHOLDER_PARTNERS, ...PLACEHOLDER_PARTNERS].map((name, i) => (
+            <li
+              key={`${name}-${i}`}
+              aria-hidden={i >= PLACEHOLDER_PARTNERS.length || undefined}
+              className="flex h-20 w-44 shrink-0 items-center justify-center rounded-2xl border border-dashed border-border bg-surface/50 px-3 text-center text-xs font-medium text-muted"
+            >
+              {name}
+            </li>
+          ))}
+        </ul>
+      </Reveal>
     </Section>
   );
 }
@@ -453,6 +648,7 @@ export function PartnersSection() {
 // --- final CTA ------------------------------------------------------------------------------
 
 export function FinalCta({ trialCredits }: { trialCredits: number | null }) {
+  const [demoOpen, setDemoOpen] = useState(false);
   return (
     <section aria-labelledby="final-cta-heading" className="px-4 pb-24 pt-4 sm:px-6">
       <div className="relative isolate mx-auto max-w-6xl overflow-hidden rounded-3xl bg-linear-to-br from-brand via-brand to-brand-hover px-6 py-14 text-center text-brand-foreground shadow-2xl shadow-brand/20 sm:px-12 sm:py-16">
@@ -480,7 +676,16 @@ export function FinalCta({ trialCredits }: { trialCredits: number | null }) {
             I already have an account
           </ButtonLink>
         </div>
+        <Button
+          variant="ghost"
+          icon={CalendarClock}
+          onClick={() => setDemoOpen(true)}
+          className="mx-auto mt-5 text-brand-foreground/85 hover:bg-brand-foreground/10 hover:text-brand-foreground"
+        >
+          Not ready yet? Request a live demo instead
+        </Button>
       </div>
+      {demoOpen && <DemoRequestModal onClose={() => setDemoOpen(false)} />}
     </section>
   );
 }

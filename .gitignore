@@ -25,3 +25,8 @@ frontend/next-env.d.ts
 .idea/
 .DS_Store
 Thumbs.db
+
+# --- Local dev runtime artifacts (never source) ---
+*.log
+uploads/
+cloudflared.exe

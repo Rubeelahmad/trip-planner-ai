@@ -16,6 +16,7 @@ from app.platform.routers.agency import router as agency_router
 from app.platform.routers.auth import router as auth_router
 from app.platform.routers.public import router as public_router
 from app.platform.routers.stripe_webhook import router as stripe_webhook_router
+from app.platform.routers.whatsapp import router as whatsapp_router
 from app.platform.security import resolve_jwt_secret
 from app.platform.seed import run_seed
 from app.routers.chat import router as chat_router
@@ -89,6 +90,7 @@ app.include_router(agency_router)
 app.include_router(admin_router)
 app.include_router(public_router)
 app.include_router(stripe_webhook_router)
+app.include_router(whatsapp_router)
 
 
 @app.get("/health", operation_id="health_check")
@@ -150,6 +152,6 @@ mcp = FastApiMCP(
     app,
     name="ai-trip-planner",
     description="Agentic AI trip planner tools",
-    exclude_tags=["auth", "agency", "admin", "public", "stripe"],
+    exclude_tags=["auth", "agency", "admin", "public", "stripe", "whatsapp"],
 )
 mcp.mount()

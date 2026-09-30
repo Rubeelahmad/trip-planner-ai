@@ -179,7 +179,11 @@ async def list_visitors(agency_id: int, *, days: int = 30, limit: int = 50, offs
         SELECT v.visitor_ref AS visitor_id, v.first_seen, v.last_seen, v.trips, v.searches,
                v.plans_generated, v.downloads, v.tool_searches, v.enquiries,
                lead.id AS lead_id, lead.name AS lead_name, lead.email AS lead_email,
-               lead.phone AS lead_phone, lead.status AS lead_status, dest.destinations
+               lead.phone AS lead_phone, lead.status AS lead_status, dest.destinations,
+               -- Same per-lead "new message" signal as the Leads list (see
+               -- repo._LEAD_SELECT) — a visitor who's since messaged the
+               -- agency on WhatsApp gets flagged here too.
+               COALESCE(wc.last_inbound_at > wc.last_read_at, FALSE) AS whatsapp_unread
         FROM v
         LEFT JOIN LATERAL (
             SELECT l.id, l.name, l.email, l.phone, l.status
@@ -194,7 +198,12 @@ async def list_visitors(agency_id: int, *, days: int = 30, limit: int = 50, offs
             FROM trip_searches ts JOIN threads t ON t.id = ts.thread_id
             WHERE t.visitor_ref = v.visitor_ref AND t.agency_id = $1
         ) dest ON TRUE
-        ORDER BY v.last_seen DESC
+        LEFT JOIN whatsapp_conversations wc ON wc.lead_id = lead.id
+        -- A WhatsApp reply doesn't always create a fresh activity_event
+        -- (a mid-flow selection answer resumes the graph turn without
+        -- recording a new "trip_search" event — see runner.py), so
+        -- v.last_seen alone can lag behind real WhatsApp activity.
+        ORDER BY GREATEST(v.last_seen, wc.last_inbound_at) DESC
         LIMIT $3 OFFSET $4
         """,
         agency_id, start, limit, offset,

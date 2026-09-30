@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, Download, Loader2, PenLine } from "lucide-react";
-import { submitLead, type ApprovalInterrupt } from "@/lib/chatApi";
+import { AlertTriangle, Calendar, Download, Hotel, Loader2, MessageCircle, PenLine, Plane, ScrollText, Sparkles, UserRoundCheck } from "lucide-react";
+import { submitLead, type ApprovalInterrupt, type RecommendationContext } from "@/lib/chatApi";
 import { publicApi } from "@/lib/b2bApi";
 import type { FlightOfferOption, HotelOfferOption } from "@/lib/api";
 import {
@@ -16,8 +16,9 @@ import { FlightOptionsGrid } from "@/components/chat/FlightSelectionCard";
 import { HotelOptionsGrid } from "@/components/chat/HotelSelectionCard";
 import ItineraryView from "@/components/chat/ItineraryView";
 import LeadCaptureModal from "@/components/chat/LeadCaptureModal";
+import { useTenant } from "@/components/portal/TenantProvider";
 import { downloadTripPdf } from "@/lib/pdf";
-import { getStoredLeadInfo, setStoredLeadInfo, type LeadInfo } from "@/lib/leadInfo";
+import { getStoredLeadInfo, hasCompleteLeadInfo, setStoredLeadInfo, type LeadInfo } from "@/lib/leadInfo";
 
 export type ApprovalDecision =
   | { decision: "approve" }
@@ -34,15 +35,54 @@ export default function ApprovalCard({
   onDecision: (decision: ApprovalDecision) => void;
   /** Fired once a PDF download actually completes, so the caller can show
    * "you might also like" recommendations. */
-  onDownloaded?: (destination: string) => void;
+  onDownloaded?: (trip: RecommendationContext) => void;
   sending: boolean;
 }) {
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [downloading, setDownloading] = useState(false);
-  const [showLeadCapture, setShowLeadCapture] = useState(false);
   const [editingDomain, setEditingDomain] = useState<"flight" | "hotel" | null>(null);
+  // Collapsed by default: lead with a short "ready" summary and three
+  // options (view the full plan, book, or talk to a person) instead of
+  // immediately dropping the whole day-by-day itinerary into the chat.
+  const [showItinerary, setShowItinerary] = useState(false);
+  // Which flow the lead-capture modal is currently serving — "book" downloads
+  // the PDF and links it to this search; "enquire" just hands the agency
+  // the traveler's contact details (no PDF), for whoever would rather have
+  // a human follow up than self-serve a download. Both bill the same
+  // credit_cost_plan_download (same /api/leads endpoint either way) — the
+  // agency gets a lead out of this regardless of which one the traveler picks.
+  const [captureMode, setCaptureMode] = useState<"book" | "enquire" | null>(null);
+  const [enquirySent, setEnquirySent] = useState(false);
+  const [enquireError, setEnquireError] = useState(false);
   const { data } = interrupt;
+  const { agency } = useTenant();
+
+  const destination = interrupt.trip_request.destination;
+  const totalPrice =
+    data?.selected_flight && data?.selected_hotel
+      ? (Number(data.selected_flight.price) || 0) + (Number(data.selected_hotel.price) || 0)
+      : null;
+  const currency = data?.selected_flight?.currency || data?.selected_hotel?.currency || "";
+
+  // This trip was scoped to just one domain from how it was first asked
+  // for (see extractor.py's wants_flights/wants_hotels) — offer to widen
+  // it to a full trip instead of silently leaving the other domain out.
+  const missingDomain: "flight" | "hotel" | null =
+    interrupt.trip_request.wants_flights === false && interrupt.trip_request.wants_hotels !== false
+      ? "flight"
+      : interrupt.trip_request.wants_hotels === false && interrupt.trip_request.wants_flights !== false
+      ? "hotel"
+      : null;
+
+  function handleAddMissingDomain() {
+    if (!missingDomain || sending) return;
+    const feedback =
+      missingDomain === "flight"
+        ? "Yes, please also find flight options for this trip."
+        : "Yes, please also find hotel options for this trip.";
+    onDecision({ decision: "revise", feedback });
+  }
 
   function submitRevision(e: React.FormEvent) {
     e.preventDefault();
@@ -76,23 +116,75 @@ export default function ApprovalCard({
     onDecision({ decision: "approve" });
   }
 
+  // Once we already have a complete, valid name/email/phone from earlier
+  // in this browser (any prior download/enquiry, on any trip), every
+  // later action reuses it silently instead of asking again — the modal
+  // only ever appears the first time. See lib/leadInfo.ts.
   function handleDownloadClick() {
-    setShowLeadCapture(true);
+    const stored = getStoredLeadInfo();
+    if (hasCompleteLeadInfo(stored)) {
+      void handleLeadSubmit(stored, "book");
+      return;
+    }
+    setCaptureMode("book");
   }
 
-  async function handleLeadSubmit(lead: LeadInfo) {
+  function handleEnquireClick() {
+    setEnquirySent(false);
+    setEnquireError(false);
+    const stored = getStoredLeadInfo();
+    if (hasCompleteLeadInfo(stored)) {
+      void handleLeadSubmit(stored, "enquire");
+      return;
+    }
+    setCaptureMode("enquire");
+  }
+
+  function handleTalkToAgent() {
+    if (agency?.whatsapp_number) {
+      const trip = interrupt.trip_request;
+      const dates = trip.start_date && trip.end_date ? ` (${trip.start_date} to ${trip.end_date})` : "";
+      const text = `Hi! I'd like to talk about my trip to ${trip.destination || "my destination"}${dates}.`;
+      window.open(`https://wa.me/${agency.whatsapp_number}?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
+      return;
+    }
+    // No WhatsApp connected for this agency — fall back to the same
+    // contact-details capture used for "Enquire" instead of a dead end.
+    handleEnquireClick();
+  }
+
+  async function handleLeadSubmit(lead: LeadInfo, mode: "book" | "enquire" | null = captureMode) {
     setStoredLeadInfo(lead);
-    setShowLeadCapture(false);
-    runDownload(lead);
+    setCaptureMode(null);
+
+    if (mode === "book") {
+      runDownload(lead);
+      try {
+        await submitLead({ ...lead, trip_search_id: interrupt.trip_search_id });
+      } catch {
+        // Non-critical: the PDF already downloaded and the trip is approved
+        // either way — a lead-persistence hiccup shouldn't look like a
+        // failure to the user.
+      }
+      if (interrupt.trip_request.destination) {
+        onDownloaded?.({
+          destination: interrupt.trip_request.destination,
+          start_date: interrupt.trip_request.start_date,
+          end_date: interrupt.trip_request.end_date,
+          adults: interrupt.trip_request.adults,
+        });
+      }
+      return;
+    }
+
+    // "enquire" — just hands the agency the traveler's contact details, no
+    // PDF and no implicit approval of the itinerary (they may still want
+    // to change something once a human gets back to them).
     try {
       await submitLead({ ...lead, trip_search_id: interrupt.trip_search_id });
+      setEnquirySent(true);
     } catch {
-      // Non-critical: the PDF already downloaded and the trip is approved
-      // either way — a lead-persistence hiccup shouldn't look like a
-      // failure to the user.
-    }
-    if (interrupt.trip_request.destination) {
-      onDownloaded?.(interrupt.trip_request.destination);
+      setEnquireError(true);
     }
   }
 
@@ -125,14 +217,90 @@ export default function ApprovalCard({
         </div>
       )}
 
-      <ItineraryView
-        markdown={interrupt.itinerary}
-        tripRequest={interrupt.trip_request}
-        onEditDay={sending ? undefined : handleEditDay}
-        extraInfoCard={data?.weather ? <WeatherSection result={data.weather} /> : undefined}
-      />
+      <div className="space-y-1.5 rounded-xl bg-brand/10 p-3.5">
+        <p className="flex items-center gap-1.5 text-sm font-semibold text-brand">
+          <Sparkles className="h-4 w-4" />
+          Your {destination ? `trip to ${destination}` : "itinerary"} is ready
+        </p>
+        {(interrupt.trip_request.start_date || interrupt.trip_request.duration_days) && (
+          <p className="flex items-center gap-1.5 text-xs text-muted">
+            <Calendar className="h-3.5 w-3.5" />
+            {interrupt.trip_request.start_date && interrupt.trip_request.end_date
+              ? `${interrupt.trip_request.start_date} to ${interrupt.trip_request.end_date}`
+              : `${interrupt.trip_request.duration_days} day${interrupt.trip_request.duration_days === 1 ? "" : "s"}`}
+            {totalPrice != null && (
+              <span className="font-medium text-foreground">
+                · {currency} {totalPrice.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            )}
+          </p>
+        )}
 
-      {(data?.flights || data?.hotels) && (
+        {missingDomain && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-brand/30 bg-surface px-3 py-2 text-xs">
+            <span>
+              This trip only looked at {missingDomain === "flight" ? "hotels" : "flights"} so far — want me to also
+              find {missingDomain === "flight" ? "a flight" : "a hotel"}?
+            </span>
+            <button
+              onClick={handleAddMissingDomain}
+              disabled={sending}
+              className="ml-auto flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1 text-xs font-semibold text-brand-foreground shadow-sm transition hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {missingDomain === "flight" ? <Plane className="h-3.5 w-3.5" /> : <Hotel className="h-3.5 w-3.5" />}
+              Yes, add it
+            </button>
+          </div>
+        )}
+
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button
+            onClick={() => setShowItinerary((v) => !v)}
+            className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3.5 py-1.5 text-xs font-semibold transition hover:border-brand/50"
+          >
+            <ScrollText className="h-3.5 w-3.5" />
+            {showItinerary ? "Hide itinerary" : "View full itinerary"}
+          </button>
+          <button
+            onClick={handleDownloadClick}
+            disabled={sending || downloading}
+            className="flex items-center gap-1.5 rounded-lg bg-success px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {sending || downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+            Book now
+          </button>
+          <button
+            onClick={handleTalkToAgent}
+            className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3.5 py-1.5 text-xs font-semibold transition hover:border-brand/50"
+          >
+            <MessageCircle className="h-3.5 w-3.5" />
+            {agency?.whatsapp_number ? "Chat on WhatsApp" : "Talk to an agent"}
+          </button>
+        </div>
+
+        {enquirySent && (
+          <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-success">
+            <UserRoundCheck className="h-3.5 w-3.5" />
+            Thanks! {agency?.name || "The team"} has your details and will be in touch shortly.
+          </p>
+        )}
+        {enquireError && (
+          <p className="mt-2 text-xs font-medium text-danger">
+            Something went wrong sending your details — please try again.
+          </p>
+        )}
+      </div>
+
+      {showItinerary && (
+        <ItineraryView
+          markdown={interrupt.itinerary}
+          tripRequest={interrupt.trip_request}
+          onEditDay={sending ? undefined : handleEditDay}
+          extraInfoCard={data?.weather ? <WeatherSection result={data.weather} /> : undefined}
+        />
+      )}
+
+      {showItinerary && (data?.flights || data?.hotels) && (
         <div className="space-y-3">
           {(data?.selected_flight || data?.flights || data?.selected_hotel || data?.hotels) && (
             <div className="grid gap-3 sm:grid-cols-2">
@@ -188,9 +356,9 @@ export default function ApprovalCard({
         </div>
       )}
 
-      <p className="text-sm font-medium">Does this itinerary look good?</p>
+      {showItinerary && <p className="text-sm font-medium">Does this itinerary look good?</p>}
 
-      {!revising ? (
+      {showItinerary && !revising && (
         <div className="flex flex-wrap gap-2">
           <button
             onClick={handleDownloadClick}
@@ -213,7 +381,8 @@ export default function ApprovalCard({
             Change / Edit
           </button>
         </div>
-      ) : (
+      )}
+      {showItinerary && revising && (
         <form onSubmit={submitRevision} className="flex flex-col gap-2 sm:flex-row">
           <input
             autoFocus
@@ -241,11 +410,18 @@ export default function ApprovalCard({
         </form>
       )}
 
-      {showLeadCapture && (
+      {captureMode && (
         <LeadCaptureModal
           initial={getStoredLeadInfo()}
-          onCancel={() => setShowLeadCapture(false)}
+          onCancel={() => setCaptureMode(null)}
           onSubmit={handleLeadSubmit}
+          title={captureMode === "book" ? "Before you download" : "Have an agent contact you"}
+          description={
+            captureMode === "book"
+              ? "Tell us who this trip is for — we'll personalize the PDF and can follow up if anything changes."
+              : "Leave your details and a travel agent will reach out to help with this trip."
+          }
+          submitLabel={captureMode === "book" ? "Continue to download" : "Send my details"}
         />
       )}
     </div>

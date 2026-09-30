@@ -9,6 +9,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+# E.164: leading +, then a non-zero digit, then up to 14 more digits — a
+# bare local number with no country code (e.g. "0545440637") never matches,
+# which is exactly the shape that used to silently break WhatsApp sends
+# downstream (see app/platform/whatsapp_gateway.py, which requires Meta's
+# international `wa_id` format).
+_PHONE_RE = re.compile(r"^\+[1-9]\d{6,14}$")
 
 
 def _email(value: str) -> str:
@@ -16,6 +22,25 @@ def _email(value: str) -> str:
     if not _EMAIL_RE.match(value) or len(value) > 254:
         raise ValueError("Enter a valid email address.")
     return value
+
+
+def _phone(value: str) -> str:
+    # Strip human formatting (spaces, dashes, dots, parens) — the PhoneInput
+    # component on the frontend already sends clean E.164, but this also
+    # accepts a manually-typed "+1 555 010 0000"-style number.
+    value = re.sub(r"[\s.\-()]", "", value.strip())
+    if not _PHONE_RE.match(value):
+        raise ValueError("Enter a valid phone number, including the country code (e.g. +971501234567).")
+    return value
+
+
+def _optional_phone(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    return _phone(value)
 
 
 def _optional_url(value: str | None) -> str | None:
@@ -73,10 +98,7 @@ class SignupRequest(BaseModel):
     @field_validator("contact_phone")
     @classmethod
     def _v_phone(cls, v: str) -> str:
-        v = v.strip()
-        if len(v) < 5:
-            raise ValueError("Enter a valid phone number.")
-        return v
+        return _phone(v)
 
 
 # --- agency dashboard -----------------------------------------------------------
@@ -87,6 +109,50 @@ LeadStatus = Literal["new", "contacted", "quoted", "booked", "lost"]
 class LeadUpdate(BaseModel):
     status: LeadStatus | None = None
     notes: str | None = Field(default=None, max_length=5000)
+    # Lets an agency fix a lead's phone number after the fact — e.g. one
+    # captured without a country code (see PhoneInput.tsx), which would
+    # otherwise permanently fail WhatsApp sends with no way to recover.
+    phone: str | None = Field(default=None, max_length=40)
+    # Set alongside status="booked" to record the deal value and trigger a
+    # one-off platform commission invoice (see repo.update_agency_lead) —
+    # optional, so marking a lead booked without a value still works and
+    # simply charges no commission.
+    booking_value_cents: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    booking_currency: str = Field(default="USD", min_length=3, max_length=3)
+
+    _v_phone = field_validator("phone")(classmethod(lambda cls, v: _optional_phone(v)))
+
+    @field_validator("booking_currency")
+    @classmethod
+    def _v_booking_currency(cls, v: str) -> str:
+        return v.upper()
+
+
+DemoRequestStatus = Literal["new", "contacted", "scheduled", "completed", "dismissed"]
+
+
+class DemoRequestUpdate(BaseModel):
+    status: DemoRequestStatus
+
+
+class WhatsAppReplySend(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class ProposalSend(BaseModel):
+    """The frontend already holds the full proposal object returned by
+    POST /leads/{id}/proposals (nothing is persisted server-side between
+    generating proposals and sending one) — this just carries it back so
+    the PDF can be built without regenerating or re-fetching anything."""
+    destination: str = Field(min_length=1, max_length=200)
+    label: str = Field(min_length=1, max_length=40)
+    title: str = Field(min_length=1, max_length=200)
+    pitch: str = Field(default="", max_length=2000)
+    total_price: float = Field(ge=0)
+    currency: str = Field(min_length=3, max_length=3)
+    flight: dict | None = None
+    hotel: dict | None = None
+    itinerary_text: str = Field(default="", max_length=20000)
 
 
 def _v_gallery(v: list[str]) -> list[str]:
@@ -177,6 +243,8 @@ class AgencySettingsUpdate(BaseModel):
     brand_color: str | None = None
     logo_url: str | None = None
 
+    _v_phone = field_validator("contact_phone")(classmethod(lambda cls, v: _optional_phone(v)))
+
     @field_validator("brand_color")
     @classmethod
     def _v_color(cls, v: str | None) -> str | None:
@@ -188,6 +256,22 @@ class AgencySettingsUpdate(BaseModel):
 
     _v_website = field_validator("website")(classmethod(lambda cls, v: _optional_url(v)))
     _v_logo = field_validator("logo_url")(classmethod(lambda cls, v: _optional_url(v)))
+
+
+class WhatsAppChannelConnect(BaseModel):
+    """Self-service "connect your WhatsApp number" — the agency gets these
+    values from their own Meta Business/App dashboard (see the setup guide
+    linked in the settings UI) and pastes them in here. access_token is
+    encrypted before it's ever written to Postgres (app/platform/crypto.py)."""
+    phone_number_id: str = Field(min_length=5, max_length=40)
+    access_token: str = Field(min_length=10, max_length=4000)
+    waba_id: str | None = Field(default=None, max_length=40)
+    display_phone_number: str | None = Field(default=None, max_length=40)
+    app_secret: str | None = Field(default=None, max_length=200)
+
+
+class WhatsAppRequestCreate(BaseModel):
+    note: str | None = Field(default=None, max_length=1000)
 
 
 class TeamMemberCreate(BaseModel):
@@ -220,6 +304,7 @@ class AdminAgencyCreate(BaseModel):
     _v_owner = field_validator("owner_email")(classmethod(lambda cls, v: _email(v)))
     _v_password = field_validator("owner_password")(classmethod(lambda cls, v: _password(v)))
     _v_website = field_validator("website")(classmethod(lambda cls, v: _optional_url(v)))
+    _v_phone = field_validator("contact_phone")(classmethod(lambda cls, v: _optional_phone(v)))
 
 
 class AdminAgencyUpdate(BaseModel):
@@ -237,6 +322,7 @@ class AdminAgencyUpdate(BaseModel):
         return _email(v) if v else None
 
     _v_website = field_validator("website")(classmethod(lambda cls, v: _optional_url(v)))
+    _v_phone = field_validator("contact_phone")(classmethod(lambda cls, v: _optional_phone(v)))
 
 
 class CreditAdjust(BaseModel):
@@ -321,3 +407,27 @@ class EnquiryRequest(BaseModel):
     message: str | None = Field(default=None, max_length=2000)
 
     _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
+    _v_phone = field_validator("phone")(classmethod(lambda cls, v: _phone(v)))
+
+
+class DemoRequestCreate(BaseModel):
+    """The "Request a demo" form on /for-agencies — not tied to any
+    agencies row, since whoever submits it doesn't have an account yet."""
+    name: str = Field(min_length=2, max_length=120)
+    email: str
+    phone: str = Field(min_length=5, max_length=40)
+    agency_name: str | None = Field(default=None, max_length=120)
+    # Checkbox labels chosen client-side (e.g. "Mon–Fri mornings") — a
+    # fixed, small set enforced here so this can't become an arbitrary
+    # unbounded array.
+    preferred_slots: list[str] = Field(default_factory=list, max_length=10)
+    timezone: str | None = Field(default=None, max_length=60)
+    notes: str | None = Field(default=None, max_length=1000)
+
+    _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
+    _v_phone = field_validator("phone")(classmethod(lambda cls, v: _phone(v)))
+
+    @field_validator("preferred_slots")
+    @classmethod
+    def _v_slots(cls, v: list[str]) -> list[str]:
+        return [s.strip()[:60] for s in v if s.strip()]

@@ -105,3 +105,194 @@ body {
   background: var(--brand);
   border-radius: 9999px;
 }
+
+/* react-phone-number-input theming — matches the app's CSS-variable
+   palette instead of the library's default light-only styling. */
+.phone-input {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.phone-input .PhoneInputCountry {
+  margin-right: 0.25rem;
+}
+
+.phone-input .PhoneInputCountrySelect {
+  color: var(--foreground);
+  background-color: var(--surface);
+  /* Lets the browser render the native <option> list's own contrast
+     (background + text) to match the app's theme — without this, Chromium
+     and Firefox both fall back to a plain white popup regardless of the
+     colors set above, since those only affect the closed control. */
+  color-scheme: light;
+}
+
+.phone-input .PhoneInputCountrySelect option {
+  color: var(--foreground);
+  background-color: var(--surface);
+}
+
+:root[data-theme="dark"] .phone-input .PhoneInputCountrySelect {
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .phone-input .PhoneInputCountrySelect {
+    color-scheme: dark;
+  }
+}
+
+.phone-input .PhoneInputCountrySelectArrow {
+  opacity: 0.6;
+  color: var(--foreground);
+}
+
+.phone-input .PhoneInputInput {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  color: var(--foreground);
+  border: none;
+  outline: none;
+}
+
+.phone-input .PhoneInputInput::placeholder {
+  color: var(--muted);
+}
+
+/* --- Landing page motion -------------------------------------------------- */
+
+@keyframes marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+/* The track renders its logo list twice back to back and scrolls exactly
+   one copy's width, so the loop point is invisible. Paused on hover so a
+   name can actually be read, and skipped for reduced-motion users (the
+   fallback wraps instead — see PartnersSection). */
+.marquee-track {
+  animation: marquee 32s linear infinite;
+}
+
+.marquee-track:hover {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marquee-track {
+    animation: none;
+    flex-wrap: wrap;
+    justify-content: center;
+    width: auto;
+  }
+
+  /* The track duplicates its list for a seamless loop — with the
+     animation off, hide the duplicate copy instead of wrapping twice. */
+  .marquee-track [aria-hidden="true"] {
+    display: none;
+  }
+}
+
+@keyframes blob-float {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  33% {
+    transform: translate(18px, -14px) scale(1.05);
+  }
+  66% {
+    transform: translate(-14px, 16px) scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .animate-blob {
+    animation: blob-float 16s ease-in-out infinite;
+  }
+}
+
+@keyframes fade-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .fade-slide-in {
+    animation: fade-slide-in 0.4s ease-out;
+  }
+}
+
+@keyframes slide-in-x {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.slide-in-x {
+  animation: slide-in-x 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slide-in-x {
+    animation: none;
+  }
+}
+
+/* Story-style progress fill under the active tab of an auto-advancing
+   rail — animation-duration is set inline per use so it always matches
+   the JS autoplay interval exactly. */
+@keyframes progress-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.progress-fill {
+  transform-origin: left;
+  animation-name: progress-fill;
+  animation-timing-function: linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-fill {
+    animation: none;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes pulse-ring {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--brand) 35%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in oklab, var(--brand) 0%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pulse-ring {
+    animation: pulse-ring 2.2s ease-out infinite;
+  }
+}

@@ -2,9 +2,11 @@
 
 import { useId, useRef, useState } from "react";
 import clsx from "clsx";
-import { AlertTriangle, Camera, Check, Globe, Image as ImageIcon, Lock, Mail, Palette, Phone, RotateCcw, Save } from "lucide-react";
+import { AlertTriangle, Camera, Check, Globe, Image as ImageIcon, Lock, Mail, Palette, RotateCcw, Save } from "lucide-react";
+import { isValidPhoneNumber } from "react-phone-number-input";
 import { ApiError } from "@/lib/api";
 import { Button, Card, CardHeader, ErrorNotice, Field, Input } from "@/components/ui";
+import PhoneInput from "@/components/ui/PhoneInput";
 import { useMutation } from "@/lib/useApi";
 import { agencyApi, type Agency } from "@/lib/b2bApi";
 import {
@@ -68,7 +70,7 @@ function validate(v: Values) {
   if (website.error) errors.website = "Enter a valid website address, e.g. youragency.com.";
 
   const phone = v.phone.trim();
-  if (phone.length > 40) errors.phone = "Keep the phone number to 40 characters or fewer.";
+  if (phone && !isValidPhoneNumber(phone)) errors.phone = "Enter a valid phone number, including the country code.";
 
   return {
     errors,
@@ -119,6 +121,7 @@ export default function BrandingSection({
   const blur = (f: FieldName) => () => setTouched((t) => ({ ...t, [f]: true }));
   const set = (k: keyof Values) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setValues((v) => ({ ...v, [k]: e.target.value }));
+  const setValue = (k: keyof Values) => (value: string) => setValues((v) => ({ ...v, [k]: value }));
 
   const previewColor = HEX_COLOR_RE.test(next.brand_color) ? next.brand_color : agency.brand_color;
   const contrast = contrastWithWhite(previewColor);
@@ -339,17 +342,12 @@ export default function BrandingSection({
                 htmlFor={id("phone")}
                 error={show("phone")}
               >
-                <Input
+                <PhoneInput
                   id={id("phone")}
-                  icon={Phone}
-                  type="tel"
                   value={values.phone}
-                  onChange={set("phone")}
+                  onChange={setValue("phone")}
                   onBlur={blur("phone")}
-                  autoComplete="tel"
-                  maxLength={48}
-                  placeholder="+971 4 000 0000"
-                  error={show("phone")}
+                  error={Boolean(show("phone"))}
                 />
               </Field>
             </div>

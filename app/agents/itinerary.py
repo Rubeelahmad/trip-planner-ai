@@ -15,11 +15,7 @@ concrete like prices, flight numbers, hotel names, or temperatures — never \
 invent numbers that aren't here):
 
 Weather: {weather}
-The traveler already picked this flight — write "Getting there" around it, \
-not a list of alternatives: {flight}
-The traveler already picked this hotel — write "Where to stay" around it, \
-not a list of alternatives: {hotel}
-
+{flight_hotel_data}
 Output EXACTLY this Markdown structure — it's parsed by code afterward, so \
 follow it precisely:
 
@@ -30,23 +26,67 @@ inviting the user to correct it.
 ...), each followed by a short paragraph or a few `- ` bullet points \
 describing that day, weather-appropriate (use the real forecast where \
 available, otherwise general seasonal advice).
-- A `## Getting there` section citing the traveler's selected flight above \
-(or noting none was selected/found).
-- A `## Where to stay` section citing the traveler's selected hotel above \
-(or noting none was selected/found).
-- A `## Budget` section with a rough total based on the selected flight/hotel \
-prices, converted to the traveler's home currency if that data is present.
+{flight_hotel_sections}- A `## Budget` section with a rough total based on whichever of the \
+selected flight/hotel prices are available, converted to the traveler's \
+home currency if that data is present.
 
 Hard rules:
 - Every day gets its OWN `## Day N: ...` heading — never combine multiple \
 days into a single table, list, or paragraph block.
-- Plain prose and `- ` bullets only. NEVER use a Markdown table (no `|` \
+{flight_hotel_rule}- Plain prose and `- ` bullets only. NEVER use a Markdown table (no `|` \
 pipe-delimited rows) and NEVER use HTML tags like `<br>` — use a real line \
 break or a new bullet instead.
 - Plain ASCII/Latin punctuation only — no emoji, no decorative symbols, no \
 smart quotes/dashes (use a plain `-` or `to`, and straight `'`/`"` quotes).
 - Be concrete and cite the real data above. Keep it well under 1200 words.
 {revision_note}{guardrail_note}"""
+
+
+def _flight_hotel_data(flight: dict | None, hotel: dict | None) -> str:
+    """The "here's what was actually picked" facts fed to the prompt —
+    only mentions whichever of flight/hotel genuinely exists (a hotels-
+    only trip, per extractor.py's wants_flights/wants_hotels, has no
+    flight data at all, not a placeholder "none found" dict)."""
+    lines = []
+    if flight:
+        lines.append(
+            f"The traveler already picked this flight — write \"Getting there\" "
+            f"around it, not a list of alternatives: {json.dumps(flight, default=str)}"
+        )
+    if hotel:
+        lines.append(
+            f"The traveler already picked this hotel — write \"Where to stay\" "
+            f"around it, not a list of alternatives: {json.dumps(hotel, default=str)}"
+        )
+    return "\n".join(lines)
+
+
+def _flight_hotel_sections(flight: dict | None, hotel: dict | None) -> str:
+    """Only ask for the sections that have real data to write about — the
+    old prompt asked for both unconditionally with an "or noting none was
+    selected/found" fallback, which is exactly what produced a "Getting
+    there / No flight details were provided..." section on trips that
+    never searched for a flight in the first place (see
+    supervisor.py's wants_flights/wants_hotels gating)."""
+    lines = []
+    if flight:
+        lines.append("- A `## Getting there` section citing the traveler's selected flight above.")
+    if hotel:
+        lines.append("- A `## Where to stay` section citing the traveler's selected hotel above.")
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
+def _flight_hotel_rule(flight: dict | None, hotel: dict | None) -> str:
+    missing = [name for name, present in (("flight", flight), ("hotel", hotel)) if not present]
+    if not missing:
+        return ""
+    which = " or ".join(missing)
+    them = "it" if len(missing) == 1 else "them"
+    return (
+        f"- This trip has no {which} selected — never write a \"Getting there\"/"
+        f"\"Where to stay\" section, or any sentence claiming no {which} was "
+        f"found or provided; simply don't mention {them} at all.\n"
+    )
 
 
 def _find_last_revision_feedback(messages) -> str | None:
@@ -90,9 +130,37 @@ def _fallback_draft(state: AgentState) -> str:
     return "\n".join(lines)
 
 
-async def itinerary_agent(state: AgentState) -> Command:
+async def draft_itinerary_text(
+    *, trip_request: dict, weather_result: dict | None, flight: dict | None, hotel: dict | None,
+    revision_note: str = "", guardrail_note: str = "",
+) -> str:
+    """The reusable core of itinerary_agent — writes a day-by-day itinerary
+    from already-gathered trip data, without needing a full graph
+    AgentState. Used both by the graph node below and by
+    proposals.generate_proposals (which drafts one itinerary per priced
+    tier, outside any graph run). `flight`/`hotel` being None means
+    genuinely not in scope for this trip (never searched), not "searched
+    but nothing found" — the itinerary simply won't mention that domain
+    at all rather than noting its absence. Raises on an LLM failure —
+    callers that need graceful degradation (like itinerary_agent,
+    mid-graph-run) catch it and fall back to _fallback_draft themselves."""
     from app.llm import get_llm
 
+    prompt = _SYSTEM_TEMPLATE.format(
+        trip_request=json.dumps(trip_request, default=str),
+        weather=json.dumps(weather_result or {"note": "not gathered"}, default=str),
+        flight_hotel_data=_flight_hotel_data(flight, hotel),
+        flight_hotel_sections=_flight_hotel_sections(flight, hotel),
+        flight_hotel_rule=_flight_hotel_rule(flight, hotel),
+        revision_note=revision_note,
+        guardrail_note=guardrail_note,
+    )
+    llm = get_llm()
+    response = await llm.ainvoke([SystemMessage(content=prompt), HumanMessage(content="Write it now.")])
+    return response.content if isinstance(response.content, str) else str(response.content)
+
+
+async def itinerary_agent(state: AgentState) -> Command:
     revision_feedback = _find_last_revision_feedback(state["messages"])
     revision_note = (
         f"\nThe user asked for a revision: {revision_feedback}. Adjust the "
@@ -109,24 +177,16 @@ async def itinerary_agent(state: AgentState) -> Command:
         else ""
     )
 
-    flight = state.get("selected_flight") or state.get("flights_result") or {"note": "not gathered"}
-    hotel = state.get("selected_hotel") or state.get("hotels_result") or {"note": "not gathered"}
+    flight = state.get("selected_flight") or state.get("flights_result") or None
+    hotel = state.get("selected_hotel") or state.get("hotels_result") or None
 
-    prompt = _SYSTEM_TEMPLATE.format(
-        trip_request=json.dumps(state.get("trip_request", {}), default=str),
-        weather=json.dumps(state.get("weather_result") or {"note": "not gathered"}, default=str),
-        flight=json.dumps(flight, default=str),
-        hotel=json.dumps(hotel, default=str),
-        revision_note=revision_note,
-        guardrail_note=guardrail_note,
-    )
-
-    llm = get_llm()
     try:
-        response = await llm.ainvoke(
-            [SystemMessage(content=prompt), HumanMessage(content="Write it now.")]
+        draft = await draft_itinerary_text(
+            trip_request=state.get("trip_request", {}),
+            weather_result=state.get("weather_result"),
+            flight=flight, hotel=hotel,
+            revision_note=revision_note, guardrail_note=guardrail_note,
         )
-        draft = response.content if isinstance(response.content, str) else str(response.content)
     except Exception:  # noqa: BLE001 - degrade gracefully, don't lose gathered data
         draft = _fallback_draft(state)
 

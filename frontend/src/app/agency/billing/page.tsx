@@ -69,6 +69,7 @@ export default function AgencyBillingPage() {
   const [choosing, setChoosing] = useState<Plan | null>(null);
   const [cancelling, setCancelling] = useState<Invoice | null>(null);
   const checkout = useMutation(agencyApi.checkout);
+  const payInvoice = useMutation(agencyApi.payInvoice);
   const cancel = useMutation(agencyApi.cancelInvoice);
   const stripeEnabled = pricing.data?.stripe_enabled ?? false;
   // Tracks which specific pending invoice's "Pay now" button is mid-request
@@ -172,13 +173,12 @@ export default function AgencyBillingPage() {
   }
 
   async function resumeCheckout(invoice: Invoice) {
-    if (invoice.plan_id === null) return;
-    checkout.setError(null);
+    payInvoice.setError(null);
     setPayingInvoiceId(invoice.id);
     try {
-      const updated = await checkout.run(invoice.plan_id);
+      const updated = await payInvoice.run(invoice.id);
       if (updated?.checkout_url) window.location.assign(updated.checkout_url);
-      else if (updated) toast.error("Couldn't reopen the Stripe checkout — please try again.");
+      else toast.error("Couldn't start checkout — please try again.");
     } finally {
       setPayingInvoiceId(null);
     }
@@ -280,7 +280,7 @@ export default function AgencyBillingPage() {
               action={
                 isAgencyAdmin ? (
                   <div className="flex gap-2">
-                    {stripeEnabled && inv.plan_id !== null && (
+                    {stripeEnabled && (
                       <Button
                         size="sm"
                         loading={payingInvoiceId === inv.id}
@@ -290,15 +290,17 @@ export default function AgencyBillingPage() {
                         Pay now
                       </Button>
                     )}
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      icon={XCircle}
-                      disabled={payingInvoiceId === inv.id}
-                      onClick={() => openCancel(inv)}
-                    >
-                      Cancel
-                    </Button>
+                    {inv.source === "agency" && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={XCircle}
+                        disabled={payingInvoiceId === inv.id}
+                        onClick={() => openCancel(inv)}
+                      >
+                        Cancel
+                      </Button>
+                    )}
                   </div>
                 ) : undefined
               }

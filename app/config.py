@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     # Granted automatically when a super admin approves a new agency that
     # has no credits yet, so it can try the widget before buying a plan.
     trial_credits: int = 25
+    # --- B2B platform: booking commission ---
+    # Charged as a one-off invoice the first time an agency records a
+    # booking value against a lead (see repo.update_agency_lead) — this is
+    # the platform's cut of the actual sale, on top of search credits.
+    # Basis points: 500 = 5%. 0 disables commission invoicing entirely.
+    booking_commission_bps: int = 500
 
     # --- B2B platform: Stripe (plan/credit-pack checkout) ---
     # Get a free TEST secret key at https://dashboard.stripe.com/test/apikeys
@@ -107,6 +113,67 @@ class Settings(BaseSettings):
     # front of it. Required for storage_provider="s3".
     s3_public_base_url: str = ""
     max_upload_mb: int = 15
+
+    # --- B2B platform: WhatsApp (Cloud API) lead channel ---
+    # Each agency connects its own WhatsApp Business phone number (see
+    # agency_whatsapp_channels) — these settings are platform-level, not
+    # per-agency: the shared webhook endpoint every agency's Meta App
+    # points its callback at, and the key that encrypts each agency's own
+    # access token at rest (a real bearer credential, unlike the other
+    # per-tenant fields already in Postgres). Generate one with
+    # `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+    whatsapp_webhook_verify_token: str = ""
+    whatsapp_token_encryption_key: str = ""
+    whatsapp_api_version: str = "v21.0"
+
+    # --- B2B platform: demo-request notifications ---
+    # Fires when an agency submits "Request a demo" on the landing page.
+    # Email is plain SMTP (no third-party API account needed — any real
+    # mailbox works, e.g. Gmail with an app password). WhatsApp reuses the
+    # same Cloud API as agency channels (whatsapp_gateway.send_text_message)
+    # but needs its own phone_number_id + access_token: there's no agency to
+    # look one up from for a platform-level notification. Both independently
+    # optional — blank disables just that channel, same "blank = disabled"
+    # convention as Stripe/WhatsApp above; a demo request is still saved and
+    # visible in /admin either way.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    # Defaults to super_admin_email if left blank (see resolved_demo_notify_email).
+    demo_request_notify_email: str = ""
+    # E.164, e.g. +971501234567 — the admin's own WhatsApp number to notify.
+    demo_request_notify_whatsapp: str = ""
+    platform_whatsapp_phone_number_id: str = ""
+    platform_whatsapp_access_token: str = ""
+
+    @property
+    def smtp_enabled(self) -> bool:
+        return bool(self.smtp_host and self.smtp_from_email)
+
+    @property
+    def resolved_demo_notify_email(self) -> str:
+        return self.demo_request_notify_email or self.super_admin_email
+
+    @property
+    def platform_whatsapp_enabled(self) -> bool:
+        return bool(
+            self.platform_whatsapp_phone_number_id
+            and self.platform_whatsapp_access_token
+            and self.demo_request_notify_whatsapp
+        )
+
+    @property
+    def whatsapp_webhook_enabled(self) -> bool:
+        """False leaves the webhook returning 404 to Meta's verification
+        challenge — the endpoint stays inert until the platform team sets
+        this up, same "blank = disabled" convention as Stripe."""
+        return bool(self.whatsapp_webhook_verify_token)
+
+    @property
+    def whatsapp_encryption_configured(self) -> bool:
+        return bool(self.whatsapp_token_encryption_key)
 
     @property
     def resolved_database_url(self) -> str:

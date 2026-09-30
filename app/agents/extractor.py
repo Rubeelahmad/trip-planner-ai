@@ -107,6 +107,41 @@ def _latest_human_text(messages) -> str:
     return ""
 
 
+def _all_human_text(messages) -> str:
+    return " ".join(
+        msg.content for msg in messages if isinstance(msg, HumanMessage) and isinstance(msg.content, str)
+    )
+
+
+def _domain_scope_from_text(text: str) -> tuple[bool, bool]:
+    has_flight = bool(_FLIGHT_WORDS.search(text))
+    has_hotel = bool(_HOTEL_WORDS.search(text))
+    if has_hotel and not has_flight:
+        return False, True
+    if has_flight and not has_hotel:
+        return True, False
+    return True, True
+
+
+def _domain_scope(messages) -> tuple[bool, bool]:
+    """(wants_flights, wants_hotels) — recomputed from the conversation's
+    own wording every turn (see TripDetails.wants_flights' docstring).
+    Mentioning both, or neither, means a full trip (both True); mentioning
+    only one domain's words narrows to just that one — e.g. "find me
+    hotels in rome" never says "flight", so flights aren't forced. If the
+    traveler later also mentions the other domain (asking for flights
+    too), this widens back to both True on the very next turn.
+
+    Scans the WHOLE thread's human messages, not just the latest one —
+    deliberately, so "show me hotels" then later "what about flights"
+    (same trip, two turns) correctly widens to both. The caller resets
+    this to just the newest message on a genuine destination/date pivot
+    (see extract_details) so an earlier, unrelated trip's wording in the
+    same thread ("find me hotels in rome") doesn't leak into and narrow a
+    completely different later trip ("plan a trip to Muscat, Oman")."""
+    return _domain_scope_from_text(_all_human_text(messages))
+
+
 def _wants_fresh_worker(text: str, domain_re: re.Pattern) -> bool:
     return bool(domain_re.search(text) and _CHANGE_WORDS.search(text))
 
@@ -156,9 +191,28 @@ async def extract_details(state: AgentState) -> Command:
         )
 
     merged = resolve_dates(merged)
+    destination_pivot = _destination_changed(prior, merged)
+    pivoted = destination_pivot or _dates_changed(prior, merged)
+    merged.wants_flights, merged.wants_hotels = (
+        # Re-anchor scope to just this turn's own wording ONLY on a genuine
+        # destination pivot — an earlier, unrelated trip's "find me hotels
+        # in rome" must not narrow a later, different "plan a trip to
+        # Muscat, Oman" just because they're in the same thread. Deliberately
+        # NOT keyed off _dates_changed too: re-extracting the same trip's
+        # dates on every turn can shift by a day/duration purely from LLM
+        # non-determinism (see the regression this caused — "add a flight"
+        # on an already-hotel-selected trip spuriously looked like a dates
+        # pivot, which narrowed scope down to just "flight" from that one
+        # revise message and permanently locked hotels_agent out of scope).
+        # A same-destination trip's scope should stay cumulative regardless
+        # of a same-trip date wobble.
+        _domain_scope_from_text(_latest_human_text(state["messages"]))
+        if destination_pivot
+        else _domain_scope(state["messages"])
+    )
     update: dict = {"trip_request": merged.model_dump(), "missing_fields": []}
 
-    if _destination_changed(prior, merged) or _dates_changed(prior, merged):
+    if pivoted:
         # The user pivoted to a different trip, or changed the dates —
         # either way, any previously gathered weather/flights/hotels/
         # itinerary data described the old trip and would otherwise be

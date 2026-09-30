@@ -20,7 +20,9 @@ asyncpg>=0.31
 
 # --- B2B platform (agency/admin dashboard auth) ---
 PyJWT>=2.10
+cryptography>=42
 
 # --- B2B platform: payments + cloud file storage ---
 stripe>=11.1
 boto3>=1.35
+reportlab>=4.2

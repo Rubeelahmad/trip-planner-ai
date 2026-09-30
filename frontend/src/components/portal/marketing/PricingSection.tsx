@@ -7,6 +7,7 @@ import { Badge, EmptyState, ErrorNotice, Skeleton, Tabs } from "@/components/ui"
 import type { BillingType, Plan, PublicPlans } from "@/lib/b2bApi";
 import { BILLING_LABELS, formatMoney, formatNumber, planPriceSuffix } from "@/lib/format";
 import ButtonLink from "./ButtonLink";
+import Reveal from "./Reveal";
 
 const TAB_ORDER: BillingType[] = ["monthly", "annual", "credits"];
 const TAB_LABELS: Record<BillingType, string> = { monthly: "Monthly", annual: "Annual", credits: "Credit packs" };
@@ -116,8 +117,10 @@ export default function PricingSection({
           loading && "opacity-70 transition-opacity"
         )}
       >
-        {plans.map((plan) => (
-          <PlanCard key={plan.id} plan={plan} recommended={plan.id === recommended} />
+        {plans.map((plan, i) => (
+          <Reveal key={plan.id} delay={i * 100} className="h-full">
+            <PlanCard plan={plan} recommended={plan.id === recommended} />
+          </Reveal>
         ))}
       </div>
 
@@ -136,7 +139,7 @@ function PlanCard({ plan, recommended }: { plan: Plan; recommended: boolean }) {
   return (
     <div
       className={clsx(
-        "relative flex flex-col rounded-2xl border bg-surface p-6 transition sm:p-7",
+        "relative flex h-full flex-col rounded-2xl border bg-surface p-6 transition sm:p-7",
         recommended
           ? "border-brand shadow-xl shadow-brand/10 ring-1 ring-brand"
           : "border-border shadow-sm hover:border-brand/30 hover:shadow-md"

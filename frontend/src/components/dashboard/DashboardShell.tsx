@@ -1,11 +1,12 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import clsx from "clsx";
 import {
   Building2,
+  CalendarClock,
   Code2,
   Coins,
   CreditCard,
@@ -14,6 +15,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  MessageCircle,
   Package,
   Receipt,
   ShieldCheck,
@@ -27,7 +29,7 @@ import {
 import Logo from "@/components/Logo";
 import ThemeToggle from "@/components/ThemeToggle";
 import { Avatar, Notice, Spinner } from "@/components/ui";
-import { Toaster } from "@/components/ui/toast";
+import { Toaster, toast } from "@/components/ui/toast";
 import {
   clearSession,
   getMe,
@@ -37,6 +39,7 @@ import {
   type SessionUser,
 } from "@/lib/b2bApi";
 import { formatNumber } from "@/lib/format";
+import { useWhatsAppRealtime } from "@/lib/whatsappRealtime";
 
 type Area = "agency" | "admin";
 
@@ -77,6 +80,8 @@ const NAV: Record<Area, NavItem[]> = {
   admin: [
     { href: "/admin", label: "Overview", icon: LayoutDashboard },
     { href: "/admin/agencies", label: "Agencies", icon: Building2 },
+    { href: "/admin/leads", label: "Inquiries", icon: MessageCircle },
+    { href: "/admin/demo-requests", label: "Demo requests", icon: CalendarClock },
     { href: "/admin/packages", label: "Package requests", icon: Megaphone },
     { href: "/admin/invoices", label: "Sales & invoices", icon: Receipt },
     { href: "/admin/plans", label: "Plans & pricing", icon: Tags },
@@ -276,6 +281,20 @@ export default function DashboardShell({ area, children }: { area: Area; childre
     clearSession();
     router.replace("/login");
   }
+
+  // Realtime WhatsApp notifications for the agency dashboard — a small
+  // toast the instant a traveller messages (or an agent replies), so an
+  // agency notices new activity without needing to refresh any page. Any
+  // open LeadDrawer for that conversation gets its own live reload too
+  // (see LeadDrawer.tsx's own useWhatsAppRealtime call).
+  const lastNotifiedAt = useRef(0);
+  const onWhatsAppActivity = useCallback(() => {
+    const now = Date.now();
+    if (now - lastNotifiedAt.current < 4000) return; // avoid a toast burst from a fast back-and-forth
+    lastNotifiedAt.current = now;
+    toast.info("New WhatsApp activity — check your leads.");
+  }, []);
+  useWhatsAppRealtime(onWhatsAppActivity, area === "agency" && Boolean(user));
 
   if (!user) {
     return (

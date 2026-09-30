@@ -39,6 +39,8 @@ export interface ChatMessage {
     selectedFlight?: FlightOfferOption;
     selectedHotel?: HotelOfferOption;
     recommendations?: PlaceRecommendation[];
+    /** Real hotel offers for the just-finished trip's destination, shown alongside `recommendations`. */
+    recommendedHotels?: HotelsResult | null;
   } & Record<string, unknown>;
   created_at: string;
 }
@@ -46,6 +48,21 @@ export interface ChatMessage {
 export interface PlaceRecommendation {
   name: string;
   reason: string;
+}
+
+/** Just enough of the finished trip to ask for recommendations against —
+ * dates/adults are optional so a caller with only a destination name
+ * still gets the "other places" suggestions, just without real hotels. */
+export interface RecommendationContext {
+  destination: string;
+  start_date?: string | null;
+  end_date?: string | null;
+  adults?: number | null;
+}
+
+export interface RecommendationsResult {
+  recommendations: PlaceRecommendation[];
+  hotels: HotelsResult | null;
 }
 
 export interface AgentTraceEntry {
@@ -67,6 +84,11 @@ export interface TripRequestData {
   home_currency?: string | null;
   preferences?: string | null;
   dates_assumed?: boolean;
+  /** System-computed from the conversation's own wording (see
+   * extractor.py's _domain_scope) — false only when the traveler has so
+   * far asked about just one of flights/hotels, never both. */
+  wants_flights?: boolean;
+  wants_hotels?: boolean;
 }
 
 export interface TripData {
@@ -293,13 +315,12 @@ export async function submitLead(lead: {
   return handleJsonResponse<{ lead_id: number }>(res);
 }
 
-export async function getRecommendations(destination: string): Promise<PlaceRecommendation[]> {
+export async function getRecommendations(trip: RecommendationContext): Promise<RecommendationsResult> {
   const res = await fetchJson("/api/recommendations", {
     method: "POST",
-    body: JSON.stringify({ destination }),
+    body: JSON.stringify(trip),
   });
-  const body = await handleJsonResponse<{ recommendations: PlaceRecommendation[] }>(res);
-  return body.recommendations;
+  return handleJsonResponse<RecommendationsResult>(res);
 }
 
 export const AGENT_LABELS: Record<string, string> = {

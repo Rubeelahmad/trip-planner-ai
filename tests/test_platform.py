@@ -16,6 +16,7 @@ from app.platform.schemas import (
     CreditAdjust,
     EnquiryRequest,
     InvoiceCreate,
+    LeadUpdate,
     PackageCreate,
     PackageReview,
     PlanCreate,
@@ -213,6 +214,38 @@ def test_signup_normalizes_and_validates():
         SignupRequest(agency_name="Blue Sky", email="a@b.co", password="12345678", full_name="Ann", contact_phone="+1 555 010 0000")
     with pytest.raises(ValidationError):
         SignupRequest(agency_name="Blue Sky", email="a@b.co", password="12345678", full_name="Ann", website="bluesky.travel")
+
+
+def test_lead_score_rewards_engagement_recency_and_pipeline_progress():
+    from datetime import timedelta
+
+    now = repo.utcnow()
+    cold = {
+        "plans_count": 0, "status": "new", "last_plan_at": None, "updated_at": now - timedelta(days=30),
+        "email": None, "phone": None, "booking_value_cents": None,
+    }
+    hot = {
+        "plans_count": 5, "status": "quoted", "last_plan_at": now - timedelta(hours=1), "updated_at": now,
+        "email": "a@b.com", "phone": "+1", "booking_value_cents": None,
+    }
+    booked = {**hot, "status": "booked", "booking_value_cents": 100_000}
+
+    assert repo._lead_score(cold) == 0
+    assert repo._lead_score_label(repo._lead_score(cold)) == "cold"
+    assert repo._lead_score(hot) > repo._lead_score(cold)
+    assert repo._lead_score(booked) >= repo._lead_score(hot)
+    assert repo._lead_score(booked) <= 100
+    assert repo._lead_score_label(100) == "high_intent"
+
+
+def test_lead_update_booking_value_and_currency():
+    req = LeadUpdate(status="booked", booking_value_cents=250_000, booking_currency="usd")
+    assert req.booking_currency == "USD"
+    assert req.booking_value_cents == 250_000
+    # Omitting a booking value entirely is still valid — no commission is charged.
+    assert LeadUpdate(status="contacted").booking_value_cents is None
+    with pytest.raises(ValidationError):
+        LeadUpdate(booking_value_cents=-1)
 
 
 def test_settings_brand_color_must_be_hex():

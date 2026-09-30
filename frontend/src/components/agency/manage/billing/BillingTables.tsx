@@ -106,7 +106,7 @@ export function InvoicesTable({
                   <TD className="text-right">
                     {inv.status === "pending" && (
                       <div className="flex justify-end gap-1.5">
-                        {stripeEnabled && inv.source === "agency" && inv.plan_id !== null && (
+                        {stripeEnabled && (
                           <Button
                             size="sm"
                             loading={payBusyId === inv.id}
@@ -116,15 +116,17 @@ export function InvoicesTable({
                             Pay now
                           </Button>
                         )}
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          icon={XCircle}
-                          disabled={payBusyId === inv.id}
-                          onClick={() => onCancel(inv)}
-                        >
-                          Cancel
-                        </Button>
+                        {inv.source === "agency" && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon={XCircle}
+                            disabled={payBusyId === inv.id}
+                            onClick={() => onCancel(inv)}
+                          >
+                            Cancel
+                          </Button>
+                        )}
                       </div>
                     )}
                   </TD>

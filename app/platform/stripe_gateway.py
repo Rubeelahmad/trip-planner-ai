@@ -99,6 +99,49 @@ async def create_checkout_session(invoice: dict, *, agency: dict) -> str:
     return session.url
 
 
+async def create_lead_booking_checkout_session(
+    lead: dict, agency: dict, *, amount_cents: int, currency: str, description: str,
+) -> str:
+    """Returns a hosted Stripe Checkout URL for a traveler to pay for their
+    trip directly — the WhatsApp "Book Now" flow (see routers/whatsapp.py).
+    Unlike create_checkout_session (agency billing), the money here lands
+    in the platform's own Stripe account and the metadata key is
+    booking_lead_id, not invoice_id — the webhook branches on which one is
+    present (see routers/stripe_webhook.py)."""
+    _ensure_configured()
+
+    base = settings.frontend_base_url.rstrip("/")
+    success_url = f"{base}/?agency={agency['public_key']}&booked=1"
+    cancel_url = f"{base}/?agency={agency['public_key']}&booked=0"
+
+    try:
+        session = await asyncio.to_thread(
+            stripe.checkout.Session.create,
+            mode="payment",
+            payment_method_types=["card"],
+            line_items=[
+                {
+                    "price_data": {
+                        "currency": currency.lower(),
+                        "product_data": {"name": description[:250]},
+                        "unit_amount": amount_cents,
+                    },
+                    "quantity": 1,
+                }
+            ],
+            success_url=success_url,
+            cancel_url=cancel_url,
+            client_reference_id=f"lead:{lead['id']}",
+            metadata={"booking_lead_id": str(lead["id"]), "agency_id": str(agency["id"])},
+            customer_email=(lead.get("email") or None),
+        )
+    except stripe.error.StripeError as e:
+        raise StripeGatewayError(f"Could not start checkout with Stripe: {e.user_message or e}") from e
+
+    await repo.set_lead_stripe_checkout_session(lead["id"], session.id)
+    return session.url
+
+
 async def sync_invoice_status(invoice: dict) -> dict | None:
     """Called when the agency's browser returns from Stripe (the success
     redirect) — proactively checks the Session's actual payment status and

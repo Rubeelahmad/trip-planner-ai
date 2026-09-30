@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError } from "@/lib/api";
 
 type Dep = string | number | boolean | null | undefined;
 
@@ -9,6 +10,9 @@ export interface ApiState<T> {
    * in flight, so tables don't flash empty between pages/filters. */
   data: T | undefined;
   error: string | null;
+  /** The HTTP status of the last error, when it came from the API (e.g.
+   * to tell a 404 "nothing here yet" apart from a real failure). */
+  errorStatus: number | null;
   /** True until the request for the *current* deps has settled. */
   loading: boolean;
   reload: () => void;
@@ -27,10 +31,11 @@ export interface ApiState<T> {
 export function useApi<T>(fetcher: () => Promise<T>, deps: readonly Dep[] = []): ApiState<T> {
   const [nonce, setNonce] = useState(0);
   const key = JSON.stringify([...deps, nonce]);
-  const [state, setState] = useState<{ key: string | null; data: T | undefined; error: string | null }>({
+  const [state, setState] = useState<{ key: string | null; data: T | undefined; error: string | null; errorStatus: number | null }>({
     key: null,
     data: undefined,
     error: null,
+    errorStatus: null,
   });
 
   const fetcherRef = useRef(fetcher);
@@ -42,7 +47,7 @@ export function useApi<T>(fetcher: () => Promise<T>, deps: readonly Dep[] = []):
     let cancelled = false;
     fetcherRef.current().then(
       (data) => {
-        if (!cancelled) setState({ key, data, error: null });
+        if (!cancelled) setState({ key, data, error: null, errorStatus: null });
       },
       (err: unknown) => {
         if (!cancelled) {
@@ -50,6 +55,7 @@ export function useApi<T>(fetcher: () => Promise<T>, deps: readonly Dep[] = []):
             key,
             data: s.data,
             error: err instanceof Error ? err.message : "Something went wrong.",
+            errorStatus: err instanceof ApiError ? err.status ?? null : null,
           }));
         }
       }
@@ -70,6 +76,7 @@ export function useApi<T>(fetcher: () => Promise<T>, deps: readonly Dep[] = []):
   return {
     data: state.data,
     error: state.key === key ? state.error : null,
+    errorStatus: state.key === key ? state.errorStatus : null,
     loading: state.key !== key,
     reload,
     setData,

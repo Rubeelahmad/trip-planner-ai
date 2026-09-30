@@ -6,6 +6,7 @@ Dynamic UPDATEs only ever interpolate column names from a fixed allowlist
 per table — never caller-supplied keys — so field names can't become an
 injection vector.
 """
+import logging
 import re
 import secrets
 from datetime import datetime, timezone
@@ -15,6 +16,8 @@ import asyncpg
 
 from app.db.pool import get_pool
 from app.platform import security
+
+logger = logging.getLogger("trip_planner.platform.repo")
 
 
 def _row(r) -> dict | None:
@@ -537,6 +540,12 @@ _PACKAGE_SELECT = """
            pk.title, pk.destination, pk.duration_days, pk.price::float8 AS price, pk.currency,
            pk.summary, pk.highlights, pk.image_url, pk.gallery_urls, pk.status, pk.starts_at, pk.ends_at,
            pk.review_note, pk.reviewed_at, pk.created_at, pk.updated_at,
+           -- Digits-only, ready for a wa.me link — never the channel's
+           -- token/secret, just enough for a traveler-facing "Message on
+           -- WhatsApp" button. NULL whenever the owning agency hasn't
+           -- connected a number (or it's inactive, or has no display
+           -- number set), so the frontend can hide the option entirely.
+           regexp_replace(wc.display_phone_number, '\\D', '', 'g') AS agency_whatsapp_number,
            CASE
                WHEN pk.status = 'approved' AND pk.ends_at IS NOT NULL AND pk.ends_at < now() THEN 'expired'
                WHEN pk.status = 'approved' AND pk.starts_at IS NOT NULL AND pk.starts_at > now() THEN 'scheduled'
@@ -552,6 +561,7 @@ _PACKAGE_SELECT = """
            COALESCE(pop.view_count, 0) + COALESCE(pop.enquiry_count, 0) * 5 AS popularity_score
     FROM packages pk
     JOIN agencies a ON a.id = pk.agency_id
+    LEFT JOIN agency_whatsapp_channels wc ON wc.agency_id = pk.agency_id AND wc.is_active
     LEFT JOIN LATERAL (
         SELECT count(*) FILTER (WHERE e.event_type = 'package_view') AS view_count,
                count(*) FILTER (WHERE e.event_type = 'package_enquiry') AS enquiry_count
@@ -775,9 +785,21 @@ _LEAD_STATUSES = {"new", "contacted", "quoted", "booked", "lost"}
 
 _LEAD_SELECT = """
     SELECT l.id, l.name, l.email, l.phone, l.status, l.notes, l.source, l.created_at, l.updated_at,
+           l.booking_value_cents, l.booking_currency, l.commission_cents, l.commission_invoice_id,
+           l.payment_collected_by,
            COALESCE(ts.plans_count, 0) AS plans_count,
            ts.last_destination, ts.last_start_date, ts.last_end_date, ts.last_adults,
-           ts.last_plan_at
+           ts.last_plan_at,
+           -- A lead idle in an open pipeline stage for 5+ days needs a
+           -- human follow-up nudge — computed here (not stored) so it's
+           -- always accurate against the current time, never a stale flag
+           -- left over from whenever it was last written.
+           (l.status IN ('new', 'contacted', 'quoted') AND l.updated_at < now() - interval '5 days') AS is_stale,
+           -- Per-lead "new WhatsApp message" badge on the Leads list —
+           -- true whenever the traveler's last inbound message is newer
+           -- than the last time an agent opened this lead's WhatsApp
+           -- panel (see repo.mark_whatsapp_conversation_read).
+           COALESCE(wc.last_inbound_at > wc.last_read_at, FALSE) AS whatsapp_unread
     FROM leads l
     LEFT JOIN LATERAL (
         SELECT count(*) AS plans_count,
@@ -788,7 +810,49 @@ _LEAD_SELECT = """
                max(t.created_at) AS last_plan_at
         FROM trip_searches t WHERE t.lead_id = l.id
     ) ts ON TRUE
+    LEFT JOIN whatsapp_conversations wc ON wc.lead_id = l.id
 """
+
+
+def _lead_score(lead: dict) -> int:
+    """A 0-100 purchase-intent signal from data already on the lead row —
+    no extra queries, so it's free to compute on every list/detail read.
+    Deliberately simple (engagement volume + recency + how far through the
+    pipeline + contactability) rather than a learned model — an agency can
+    see exactly why a lead scored the way it did, which matters more here
+    than marginal accuracy."""
+    score = 0
+    score += min(lead.get("plans_count") or 0, 5) * 8  # up to 40: real engagement
+    score += {"new": 0, "contacted": 8, "quoted": 20, "booked": 35, "lost": 0}.get(lead["status"], 0)
+    last_active = lead.get("last_plan_at") or lead["updated_at"]
+    if last_active is not None:
+        age_days = (utcnow() - last_active).total_seconds() / 86400
+        if age_days <= 2:
+            score += 20
+        elif age_days <= 7:
+            score += 10
+    if lead.get("email") and lead.get("phone"):
+        score += 10
+    elif lead.get("email") or lead.get("phone"):
+        score += 5
+    if lead.get("booking_value_cents"):
+        score += 15
+    return min(score, 100)
+
+
+def _lead_score_label(score: int) -> str:
+    if score >= 81:
+        return "high_intent"
+    if score >= 61:
+        return "qualified"
+    if score >= 31:
+        return "warm"
+    return "cold"
+
+
+def _annotate_lead(lead: dict) -> dict:
+    score = _lead_score(lead)
+    return {**lead, "score": score, "score_label": _lead_score_label(score)}
 
 
 async def list_agency_leads(agency_id: int, *, status: str | None = None, q: str | None = None,
@@ -806,10 +870,129 @@ async def list_agency_leads(agency_id: int, *, status: str | None = None, q: str
     total = await pool.fetchval(f"SELECT count(*) FROM leads l WHERE {where}", *values)
     values.extend([limit, offset])
     rows = await pool.fetch(
-        f"{_LEAD_SELECT} WHERE {where} ORDER BY l.updated_at DESC LIMIT ${len(values) - 1} OFFSET ${len(values)}",
+        # A WhatsApp message doesn't touch leads.updated_at (only status/
+        # notes changes do — see update_agency_lead) — sorting by
+        # l.updated_at alone means a lead who just messaged in doesn't
+        # bubble to the top. GREATEST(...) skips NULLs in Postgres, so
+        # this is just l.updated_at for a lead with no WhatsApp conversation.
+        f"{_LEAD_SELECT} WHERE {where} "
+        f"ORDER BY GREATEST(l.updated_at, wc.last_inbound_at) DESC LIMIT ${len(values) - 1} OFFSET ${len(values)}",
         *values,
     )
-    return _rows(rows), total
+    return [_annotate_lead(r) for r in _rows(rows)], total
+
+
+_ADMIN_LEAD_SELECT = """
+    SELECT l.id, l.name, l.email, l.phone, l.status, l.notes, l.source, l.created_at, l.updated_at,
+           l.booking_value_cents, l.booking_currency, l.commission_cents, l.commission_invoice_id,
+           l.payment_collected_by,
+           l.agency_id, a.name AS agency_name,
+           COALESCE(ts.plans_count, 0) AS plans_count,
+           ts.last_destination, ts.last_start_date, ts.last_end_date, ts.last_adults, ts.last_plan_at
+    FROM leads l
+    JOIN agencies a ON a.id = l.agency_id
+    LEFT JOIN LATERAL (
+        SELECT count(*) AS plans_count,
+               (array_agg(t.trip_request->>'destination' ORDER BY t.created_at DESC))[1] AS last_destination,
+               (array_agg(t.trip_request->>'start_date' ORDER BY t.created_at DESC))[1] AS last_start_date,
+               (array_agg(t.trip_request->>'end_date' ORDER BY t.created_at DESC))[1] AS last_end_date,
+               (array_agg(t.trip_request->>'adults' ORDER BY t.created_at DESC))[1] AS last_adults,
+               max(t.created_at) AS last_plan_at
+        FROM trip_searches t WHERE t.lead_id = l.id
+    ) ts ON TRUE
+"""
+
+
+async def list_all_leads(
+    *, source: str | None = None, status: str | None = None, q: str | None = None,
+    limit: int = 50, offset: int = 0,
+) -> tuple[list[dict], int]:
+    """The super-admin's cross-tenant view — every lead from every agency,
+    regardless of channel (WhatsApp, plan download, package enquiry). No
+    agency_id filter at all, unlike list_agency_leads — this is the one
+    query in the app that's deliberately NOT tenant-scoped, gated entirely
+    by require_super_admin at the router layer."""
+    conditions, values = [], []
+    if status:
+        values.append(status)
+        conditions.append(f"l.status = ${len(values)}")
+    if source:
+        values.append(source)
+        conditions.append(f"l.source = ${len(values)}")
+    if q:
+        values.append(f"%{q.lower()}%")
+        n = len(values)
+        conditions.append(
+            f"(lower(l.name) LIKE ${n} OR lower(COALESCE(l.email, '')) LIKE ${n} "
+            f"OR COALESCE(l.phone, '') LIKE ${n} OR lower(a.name) LIKE ${n})"
+        )
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    pool = get_pool()
+    total = await pool.fetchval(f"SELECT count(*) FROM leads l JOIN agencies a ON a.id = l.agency_id {where}", *values)
+    values.extend([limit, offset])
+    rows = await pool.fetch(
+        f"{_ADMIN_LEAD_SELECT} {where} ORDER BY l.updated_at DESC LIMIT ${len(values) - 1} OFFSET ${len(values)}",
+        *values,
+    )
+    return [_annotate_lead(r) for r in _rows(rows)], total
+
+
+async def get_lead_admin(lead_id: int) -> dict | None:
+    pool = get_pool()
+    lead = await pool.fetchrow(f"{_ADMIN_LEAD_SELECT} WHERE l.id = $1", lead_id)
+    if lead is None:
+        return None
+    plans = await pool.fetch(
+        """
+        SELECT id, thread_id, query, trip_request, itinerary, status, pdf_url, created_at, completed_at
+        FROM trip_searches WHERE lead_id = $1 ORDER BY created_at DESC
+        """,
+        lead_id,
+    )
+    return {**_annotate_lead(dict(lead)), "plans": _rows(plans)}
+
+
+async def get_whatsapp_conversation_by_lead_admin(lead_id: int) -> dict | None:
+    return _row(await get_pool().fetchrow(
+        f"SELECT {_WA_CONV_COLUMNS} FROM whatsapp_conversations WHERE lead_id = $1", lead_id
+    ))
+
+
+async def count_stale_leads(agency_id: int) -> int:
+    """Leads sitting in an open pipeline stage 5+ days with no update — the
+    "needs a human follow-up now" count for the leads page banner. Same
+    staleness rule as _LEAD_SELECT's is_stale column, computed directly
+    here so a page load doesn't need to fetch every lead just to count them."""
+    return await get_pool().fetchval(
+        """
+        SELECT count(*) FROM leads
+        WHERE agency_id = $1 AND status IN ('new', 'contacted', 'quoted')
+          AND updated_at < now() - interval '5 days'
+        """,
+        agency_id,
+    )
+
+
+async def count_whatsapp_needs_reply(agency_id: int, idle_hours: int = 2) -> int:
+    """A human agent took over this WhatsApp conversation (see
+    set_whatsapp_conversation_takeover) and the customer's most recent
+    message has gone unanswered for a while — the "you're expected to
+    reply personally, and haven't" count. Manual takeover is deliberate
+    (see the human_takeover column's docstring): this only nudges, it
+    never auto-hands the conversation back to the AI."""
+    return await get_pool().fetchval(
+        """
+        SELECT count(*)
+        FROM whatsapp_conversations wc
+        JOIN LATERAL (
+            SELECT role, created_at FROM messages WHERE thread_id = wc.thread_id ORDER BY created_at DESC LIMIT 1
+        ) last_msg ON TRUE
+        WHERE wc.agency_id = $1 AND wc.human_takeover
+          AND last_msg.role = 'user'
+          AND last_msg.created_at < now() - make_interval(hours => $2)
+        """,
+        agency_id, idle_hours,
+    )
 
 
 async def get_agency_lead(agency_id: int, lead_id: int) -> dict | None:
@@ -819,26 +1002,422 @@ async def get_agency_lead(agency_id: int, lead_id: int) -> dict | None:
         return None
     plans = await pool.fetch(
         """
-        SELECT id, thread_id, query, trip_request, itinerary, status, created_at, completed_at
+        SELECT id, thread_id, query, trip_request, itinerary, status, pdf_url, created_at, completed_at
         FROM trip_searches WHERE lead_id = $1 ORDER BY created_at DESC
         """,
         lead_id,
     )
-    return {**dict(lead), "plans": _rows(plans)}
+    return {**_annotate_lead(dict(lead)), "plans": _rows(plans)}
 
 
-async def update_agency_lead(agency_id: int, lead_id: int, **fields: Any) -> dict | None:
-    if "status" in fields and fields["status"] not in _LEAD_STATUSES:
+async def update_agency_lead(
+    agency_id: int, lead_id: int, *,
+    status: str | None = None, notes: str | None = None, phone: str | None = None,
+    booking_value_cents: int | None = None, commission_cents: int | None = None,
+    booking_currency: str = "USD",
+) -> dict | None:
+    """`commission_cents` is pre-computed by the caller (from
+    settings.booking_commission_bps) rather than looked up here, matching
+    record_billable_event's convention of taking cost as a parameter — repo
+    stays config-agnostic. A commission invoice is only ever created the
+    first time a booking value lands on this lead (commission_invoice_id
+    still NULL); a later edit (status, notes, or resubmitting the same
+    booking value) updates the row without billing again."""
+    if status is not None and status not in _LEAD_STATUSES:
         raise ValueError("invalid lead status")
-    if not fields:
-        return await get_agency_lead(agency_id, lead_id)
-    set_sql, values = _build_update("leads", {"status", "notes"}, fields)
-    values.extend([lead_id, agency_id])
+    lead = await get_agency_lead(agency_id, lead_id)
+    if lead is None:
+        return None
+
+    fields: dict[str, Any] = {}
+    if status is not None:
+        fields["status"] = status
+    if notes is not None:
+        fields["notes"] = notes
+    if phone is not None:
+        fields["phone"] = phone
+
+    create_commission = (
+        booking_value_cents is not None
+        and commission_cents is not None
+        and commission_cents > 0
+        and lead["commission_invoice_id"] is None
+    )
+    if not fields and not create_commission:
+        return lead
+
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            if create_commission:
+                dest = f" ({lead['last_destination']})" if lead.get("last_destination") else ""
+                invoice_id = await conn.fetchval(
+                    """
+                    INSERT INTO invoices (agency_id, plan_id, description, amount_cents, currency, credits, source)
+                    VALUES ($1, NULL, $2, $3, $4, 0, 'admin') RETURNING id
+                    """,
+                    agency_id, f"Booking commission — {lead['name']}{dest}", commission_cents, booking_currency,
+                )
+                fields["booking_value_cents"] = booking_value_cents
+                fields["booking_currency"] = booking_currency
+                fields["commission_cents"] = commission_cents
+                fields["commission_invoice_id"] = invoice_id
+            set_sql, values = _build_update(
+                "leads",
+                {"status", "notes", "phone", "booking_value_cents", "booking_currency", "commission_cents", "commission_invoice_id"},
+                fields,
+            )
+            values.extend([lead_id, agency_id])
+            await conn.execute(
+                f"UPDATE leads SET {set_sql}, updated_at = now() WHERE id = ${len(values) - 1} AND agency_id = ${len(values)}",
+                *values,
+            )
+    return await get_agency_lead(agency_id, lead_id)
+
+
+# --- WhatsApp channel ------------------------------------------------------
+
+_WA_CHANNEL_SELECT = """
+    SELECT id, agency_id, phone_number_id, waba_id, display_phone_number,
+           access_token_encrypted, app_secret_encrypted, is_active, created_at, updated_at
+    FROM agency_whatsapp_channels
+"""
+
+
+async def get_whatsapp_channel_by_agency(agency_id: int) -> dict | None:
+    return _row(await get_pool().fetchrow(f"{_WA_CHANNEL_SELECT} WHERE agency_id = $1", agency_id))
+
+
+async def get_whatsapp_channel_by_phone_number_id(phone_number_id: str) -> dict | None:
+    """Only an active channel — a disconnected/paused number silently
+    stops receiving AI replies rather than erroring, mirroring how a
+    suspended agency's widget behaves elsewhere in this app."""
+    return _row(await get_pool().fetchrow(
+        f"{_WA_CHANNEL_SELECT} WHERE phone_number_id = $1 AND is_active", phone_number_id
+    ))
+
+
+async def upsert_whatsapp_channel(
+    agency_id: int, *, phone_number_id: str, access_token_encrypted: str,
+    waba_id: str | None = None, display_phone_number: str | None = None,
+    app_secret_encrypted: str | None = None,
+) -> dict:
+    """One channel per agency — (re)connecting replaces the previous
+    number/token outright rather than requiring an explicit disconnect
+    first, since there's no meaningful reason for an agency to run two."""
     row = await get_pool().fetchrow(
-        f"UPDATE leads SET {set_sql}, updated_at = now() WHERE id = ${len(values) - 1} AND agency_id = ${len(values)} RETURNING id",
+        """
+        INSERT INTO agency_whatsapp_channels
+            (agency_id, phone_number_id, waba_id, display_phone_number, access_token_encrypted, app_secret_encrypted)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        ON CONFLICT (agency_id) DO UPDATE SET
+            phone_number_id = EXCLUDED.phone_number_id,
+            waba_id = EXCLUDED.waba_id,
+            display_phone_number = EXCLUDED.display_phone_number,
+            access_token_encrypted = EXCLUDED.access_token_encrypted,
+            app_secret_encrypted = EXCLUDED.app_secret_encrypted,
+            is_active = TRUE,
+            updated_at = now()
+        RETURNING id
+        """,
+        agency_id, phone_number_id, waba_id, display_phone_number, access_token_encrypted, app_secret_encrypted,
+    )
+    return await get_whatsapp_channel_by_agency(agency_id) if row else None
+
+
+async def set_whatsapp_channel_active(agency_id: int, is_active: bool) -> dict | None:
+    row = await get_pool().fetchrow(
+        "UPDATE agency_whatsapp_channels SET is_active = $1, updated_at = now() WHERE agency_id = $2 RETURNING id",
+        is_active, agency_id,
+    )
+    return await get_whatsapp_channel_by_agency(agency_id) if row else None
+
+
+async def delete_whatsapp_channel(agency_id: int) -> bool:
+    result = await get_pool().execute("DELETE FROM agency_whatsapp_channels WHERE agency_id = $1", agency_id)
+    return result != "DELETE 0"
+
+
+def public_whatsapp_channel(channel: dict | None) -> dict | None:
+    """Never echoes access_token_encrypted or app_secret_encrypted back to
+    the browser — whoever connected it (the agency itself, or the platform
+    admin on its behalf) has no legitimate reason to read them back out
+    through either API."""
+    if channel is None:
+        return None
+    return {
+        "phone_number_id": channel["phone_number_id"],
+        "waba_id": channel["waba_id"],
+        "display_phone_number": channel["display_phone_number"],
+        "is_active": channel["is_active"],
+        "has_app_secret": channel["app_secret_encrypted"] is not None,
+        "created_at": channel["created_at"],
+        "updated_at": channel["updated_at"],
+    }
+
+
+# --- WhatsApp setup requests -------------------------------------------------
+
+_WA_REQUEST_SELECT = """
+    SELECT r.id, r.agency_id, a.name AS agency_name, r.note, r.status, r.created_at, r.resolved_at
+    FROM whatsapp_setup_requests r JOIN agencies a ON a.id = r.agency_id
+"""
+
+
+async def create_whatsapp_setup_request(agency_id: int, note: str | None) -> dict:
+    """Idempotent like billing/checkout's "reuse the existing pending one"
+    behavior — an agency clicking the request button twice shouldn't queue
+    two requests; the unique index (one pending per agency) is the actual
+    backstop against a race, this just makes the common case not error."""
+    pool = get_pool()
+    try:
+        row_id = await pool.fetchval(
+            "INSERT INTO whatsapp_setup_requests (agency_id, note) VALUES ($1, $2) RETURNING id",
+            agency_id, note,
+        )
+    except asyncpg.UniqueViolationError:
+        existing = await get_pending_whatsapp_request(agency_id)
+        if existing is not None:
+            return existing
+        raise  # extremely unlikely: resolved between the insert failing and this read
+    return _row(await pool.fetchrow(f"{_WA_REQUEST_SELECT} WHERE r.id = $1", row_id))
+
+
+async def get_pending_whatsapp_request(agency_id: int) -> dict | None:
+    return _row(await get_pool().fetchrow(
+        f"{_WA_REQUEST_SELECT} WHERE r.agency_id = $1 AND r.status = 'pending'", agency_id
+    ))
+
+
+async def list_pending_whatsapp_requests() -> list[dict]:
+    return _rows(await get_pool().fetch(f"{_WA_REQUEST_SELECT} WHERE r.status = 'pending' ORDER BY r.created_at ASC"))
+
+
+async def resolve_whatsapp_setup_request(agency_id: int, status: str) -> None:
+    await get_pool().execute(
+        """
+        UPDATE whatsapp_setup_requests SET status = $1, resolved_at = now()
+        WHERE agency_id = $2 AND status = 'pending'
+        """,
+        status, agency_id,
+    )
+
+
+# --- WhatsApp conversations -------------------------------------------------
+
+_WA_CONV_COLUMNS = (
+    "id, agency_id, wa_id, thread_id, lead_id, contact_name, human_takeover, menu_pending, "
+    "awaiting_email, pending_ai_message, booking_offer_pending, itinerary_review_pending, "
+    "last_inbound_at, last_read_at, created_at"
+)
+
+
+async def get_whatsapp_conversation(agency_id: int, wa_id: str) -> dict | None:
+    return _row(await get_pool().fetchrow(
+        f"SELECT {_WA_CONV_COLUMNS} FROM whatsapp_conversations WHERE agency_id = $1 AND wa_id = $2",
+        agency_id, wa_id,
+    ))
+
+
+async def get_whatsapp_conversation_by_lead(agency_id: int, lead_id: int) -> dict | None:
+    return _row(await get_pool().fetchrow(
+        f"SELECT {_WA_CONV_COLUMNS} FROM whatsapp_conversations WHERE agency_id = $1 AND lead_id = $2",
+        agency_id, lead_id,
+    ))
+
+
+async def update_whatsapp_conversation_wa_id(conversation_id: int, wa_id: str) -> dict | None:
+    """Re-points an existing conversation at a corrected `wa_id` — used when
+    an agency fixes a lead's phone number after it was originally captured
+    without a country code (see update_lead in routers/agency.py): the
+    conversation row from the earlier, broken number would otherwise be
+    reused forever since _ensure_whatsapp_conversation is idempotent per
+    lead."""
+    row = await get_pool().fetchrow(
+        f"UPDATE whatsapp_conversations SET wa_id = $1 WHERE id = $2 RETURNING {_WA_CONV_COLUMNS}",
+        wa_id, conversation_id,
+    )
+    return _row(row)
+
+
+async def create_whatsapp_conversation(
+    agency_id: int, wa_id: str, thread_id, lead_id: int | None, contact_name: str | None,
+    menu_pending: bool = False,
+) -> dict:
+    row = await get_pool().fetchrow(
+        f"""
+        INSERT INTO whatsapp_conversations (agency_id, wa_id, thread_id, lead_id, contact_name, menu_pending)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        ON CONFLICT (agency_id, wa_id) DO UPDATE SET last_inbound_at = now()
+        RETURNING {_WA_CONV_COLUMNS}
+        """,
+        agency_id, wa_id, thread_id, lead_id, contact_name, menu_pending,
+    )
+    return _row(row)
+
+
+async def touch_whatsapp_conversation(conversation_id: int) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET last_inbound_at = now() WHERE id = $1", conversation_id
+    )
+
+
+async def mark_whatsapp_conversation_read(agency_id: int, lead_id: int) -> None:
+    """Called whenever an agency actually opens a lead's WhatsApp panel —
+    clears the per-lead "new message" badge on the Leads list (see
+    _LEAD_SELECT's whatsapp_unread column) without touching anything else
+    about the conversation (not a takeover, doesn't affect the AI)."""
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET last_read_at = now() WHERE agency_id = $1 AND lead_id = $2",
+        agency_id, lead_id,
+    )
+
+
+async def set_whatsapp_conversation_takeover(agency_id: int, lead_id: int, takeover: bool) -> dict | None:
+    """True once an agency sends its own reply — from then on the AI graph
+    stops auto-answering this conversation (see routers/whatsapp), so a
+    human agent and the AI can't talk over each other. False hands it back
+    to the AI."""
+    row = await get_pool().fetchrow(
+        """
+        UPDATE whatsapp_conversations SET human_takeover = $1
+        WHERE agency_id = $2 AND lead_id = $3
+        RETURNING id
+        """,
+        takeover, agency_id, lead_id,
+    )
+    if row is None:
+        return None
+    return _row(await get_pool().fetchrow(f"SELECT {_WA_CONV_COLUMNS} FROM whatsapp_conversations WHERE id = $1", row["id"]))
+
+
+async def set_whatsapp_conversation_menu_pending(conversation_id: int, pending: bool) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET menu_pending = $1 WHERE id = $2", pending, conversation_id
+    )
+
+
+async def set_whatsapp_conversation_email_gate(conversation_id: int, *, awaiting: bool, pending_message: str | None) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET awaiting_email = $1, pending_ai_message = $2 WHERE id = $3",
+        awaiting, pending_message, conversation_id,
+    )
+
+
+async def set_whatsapp_conversation_booking_offer(conversation_id: int, pending: bool) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET booking_offer_pending = $1 WHERE id = $2", pending, conversation_id
+    )
+
+
+async def set_whatsapp_conversation_itinerary_review(conversation_id: int, pending: bool) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET itinerary_review_pending = $1 WHERE id = $2", pending, conversation_id
+    )
+
+
+async def set_lead_stripe_checkout_session(lead_id: int, session_id: str) -> None:
+    await get_pool().execute(
+        "UPDATE leads SET stripe_checkout_session_id = $1, updated_at = now() WHERE id = $2",
+        session_id, lead_id,
+    )
+
+
+async def mark_lead_booked_via_stripe(
+    *, session_id: str, booking_value_cents: int, booking_currency: str, commission_cents: int, payment_intent_id: str | None,
+) -> dict | None:
+    """Applies a completed WhatsApp "Book Now" Stripe payment to the lead it
+    was created for — idempotent per Stripe Checkout Session id (a retried
+    webhook delivery for the same session is a no-op the second time),
+    matching mark_invoice_paid_via_stripe's convention. Unlike that
+    function, this never creates an invoice: the platform already holds
+    the full payment here, so it owes the agency a payout of
+    booking_value_cents - commission_cents, settled manually rather than
+    billed (see the payment_collected_by column's docstring in schema.sql)."""
+    row = await get_pool().fetchrow(
+        "SELECT id, payment_collected_by FROM leads WHERE stripe_checkout_session_id = $1", session_id
+    )
+    if row is None:
+        logger.warning("Stripe booking webhook for unknown checkout session %s", session_id)
+        return None
+    if row["payment_collected_by"] == "platform_stripe":
+        return await get_lead_admin(row["id"])  # already applied — webhook retry
+
+    await get_pool().execute(
+        """
+        UPDATE leads SET status = 'booked', booking_value_cents = $1, booking_currency = $2,
+            commission_cents = $3, payment_collected_by = 'platform_stripe',
+            stripe_payment_intent_id = $4, updated_at = now()
+        WHERE id = $5
+        """,
+        booking_value_cents, booking_currency, commission_cents, payment_intent_id, row["id"],
+    )
+    return await get_lead_admin(row["id"])
+
+
+async def set_lead_email(agency_id: int, lead_id: int, email: str) -> None:
+    await get_pool().execute(
+        "UPDATE leads SET email = $1, updated_at = now() WHERE id = $2 AND agency_id = $3",
+        email, lead_id, agency_id,
+    )
+
+
+# --- demo requests --------------------------------------------------------------
+
+_DEMO_REQUEST_SELECT = """
+    SELECT id, name, email, phone, agency_name, preferred_slots, timezone, notes,
+           status, created_at, updated_at
+    FROM demo_requests
+"""
+
+_DEMO_REQUEST_STATUSES = {"new", "contacted", "scheduled", "completed", "dismissed"}
+
+
+async def create_demo_request(
+    *, name: str, email: str, phone: str, agency_name: str | None,
+    preferred_slots: list[str], timezone: str | None, notes: str | None,
+) -> dict:
+    pool = get_pool()
+    row_id = await pool.fetchval(
+        """
+        INSERT INTO demo_requests (name, email, phone, agency_name, preferred_slots, timezone, notes)
+        VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
+        RETURNING id
+        """,
+        name, email, phone, agency_name, preferred_slots, timezone, notes,
+    )
+    return _row(await pool.fetchrow(f"{_DEMO_REQUEST_SELECT} WHERE id = $1", row_id))
+
+
+async def list_demo_requests(
+    *, status: str | None = None, limit: int = 25, offset: int = 0,
+) -> tuple[list[dict], int]:
+    conditions, values = [], []
+    if status:
+        values.append(status)
+        conditions.append(f"status = ${len(values)}")
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    pool = get_pool()
+    total = await pool.fetchval(f"SELECT count(*) FROM demo_requests {where}", *values)
+    values.extend([limit, offset])
+    rows = await pool.fetch(
+        f"{_DEMO_REQUEST_SELECT} {where} ORDER BY created_at DESC LIMIT ${len(values) - 1} OFFSET ${len(values)}",
         *values,
     )
-    return await get_agency_lead(agency_id, lead_id) if row else None
+    return _rows(rows), total
+
+
+async def get_demo_request(request_id: int) -> dict | None:
+    return _row(await get_pool().fetchrow(f"{_DEMO_REQUEST_SELECT} WHERE id = $1", request_id))
+
+
+async def update_demo_request_status(request_id: int, status: str) -> dict | None:
+    if status not in _DEMO_REQUEST_STATUSES:
+        raise ValueError("invalid demo request status")
+    await get_pool().execute(
+        "UPDATE demo_requests SET status = $1, updated_at = now() WHERE id = $2", status, request_id
+    )
+    return await get_demo_request(request_id)
 
 
 def utcnow() -> datetime:

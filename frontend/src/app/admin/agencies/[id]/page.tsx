@@ -23,6 +23,7 @@ import BillingCard from "@/components/admin/core/detail/BillingCard";
 import CreditsCard from "@/components/admin/core/detail/CreditsCard";
 import ProfileCard from "@/components/admin/core/detail/ProfileCard";
 import { PackagesCard, PublicKeyCard } from "@/components/admin/core/detail/SideCards";
+import AdminWhatsAppCard from "@/components/admin/core/detail/WhatsAppCard";
 import UsersCard from "@/components/admin/core/detail/UsersCard";
 import { ConfirmDialog, LinkButton, type ConfirmSpec } from "@/components/admin/core/shared";
 import { shortDay } from "@/components/admin/core/utils";
@@ -56,11 +57,11 @@ export default function AdminAgencyDetailPage() {
   const data = detail.data;
   const loaded = data !== undefined && data !== null;
 
-  // Deep links like /admin/agencies/12#credits (from "Add credits") land on
-  // the credits card once it has rendered.
+  // Deep links like /admin/agencies/12#credits or #whatsapp (from "Add
+  // credits" or the WhatsApp requests queue) land on that card once it's rendered.
   useEffect(() => {
-    if (!loaded || window.location.hash !== "#credits") return;
-    document.getElementById("credits")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!loaded || !window.location.hash) return;
+    document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [loaded]);
 
   if (data === undefined) {
@@ -213,6 +214,22 @@ export default function AdminAgencyDetailPage() {
               onSaved={(updated) => detail.setData((prev) => (prev ? { ...prev, agency: updated } : (prev ?? null)))}
             />
             <PublicKeyCard agency={agency} />
+            <div id="whatsapp" className="scroll-mt-24">
+              <AdminWhatsAppCard
+                agencyId={agency.id}
+                agencyName={agency.name}
+                channel={data.whatsapp.channel}
+                requestPending={data.whatsapp.request_pending}
+                onChanged={(channel) =>
+                  detail.setData((prev) =>
+                    prev ? { ...prev, whatsapp: { channel, request_pending: channel ? false : prev.whatsapp.request_pending } } : (prev ?? null)
+                  )
+                }
+                onRequestDismissed={() =>
+                  detail.setData((prev) => (prev ? { ...prev, whatsapp: { ...prev.whatsapp, request_pending: false } } : (prev ?? null)))
+                }
+              />
+            </div>
             <PackagesCard packages={data.packages} agencyName={agency.name} />
           </div>
         </div>

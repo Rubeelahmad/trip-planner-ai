@@ -10,6 +10,7 @@ import { ViewOnlyNotice } from "@/components/agency/manage/shared";
 import EmbedSection from "@/components/agency/manage/settings/EmbedSection";
 import PublicKeySection from "@/components/agency/manage/settings/PublicKeySection";
 import BrandingSection from "@/components/agency/manage/settings/BrandingSection";
+import WhatsAppSection from "@/components/agency/manage/settings/WhatsAppSection";
 
 function SettingsSkeleton() {
   return (
@@ -105,6 +106,8 @@ export default function AgencySettingsPage() {
           )}
 
           <EmbedSection agency={agency} />
+
+          <WhatsAppSection canManage={isAgencyAdmin} />
 
           <PublicKeySection
             agency={agency}

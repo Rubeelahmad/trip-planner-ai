@@ -6,6 +6,8 @@
 
 // --- validation -------------------------------------------------------------------
 
+import { isValidPhoneNumber } from "react-phone-number-input";
+
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 export function emailError(value: string, { required = true }: { required?: boolean } = {}): string | null {
@@ -32,8 +34,11 @@ export function lengthError(
 export function phoneError(value: string): string | null {
   const v = value.trim();
   if (!v) return null;
-  if (v.length > 40) return "Phone number must be 40 characters or fewer.";
-  if (!/\d/.test(v)) return "Enter a valid phone number.";
+  try {
+    if (!isValidPhoneNumber(v)) return "Enter a valid phone number, including the country code.";
+  } catch {
+    return "Enter a valid phone number, including the country code.";
+  }
   return null;
 }
 

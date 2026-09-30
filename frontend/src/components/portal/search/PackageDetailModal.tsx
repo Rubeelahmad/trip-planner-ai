@@ -1,12 +1,12 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Building2, Check, Clock, MapPin, Tag } from "lucide-react";
+import { Building2, Check, Clock, MapPin, MessageCircle, Tag } from "lucide-react";
 import type { PublicPackage } from "@/lib/b2bApi";
 import { Button, Modal } from "@/components/ui";
 import { formatPrice } from "@/lib/format";
 import { DurationChip, PackageImage } from "@/components/portal/search/PackageCard";
-import { plural } from "@/components/portal/search/utils";
+import { plural, whatsappHref } from "@/components/portal/search/utils";
 
 function Fact({ icon: Icon, label, children }: { icon: typeof Clock; label: string; children: ReactNode }) {
   return (
@@ -30,6 +30,7 @@ export default function PackageDetailModal({
   onEnquire: () => void;
 }) {
   const highlights = pkg.highlights.filter((h) => h.trim());
+  const whatsapp = whatsappHref(pkg.agency_whatsapp_number, `Hi! I'm interested in "${pkg.title}" (${pkg.destination}).`);
   return (
     <Modal
       open
@@ -47,6 +48,11 @@ export default function PackageDetailModal({
           <Button variant="secondary" onClick={onClose}>
             Close
           </Button>
+          {whatsapp && (
+            <Button variant="secondary" icon={MessageCircle} onClick={() => window.open(whatsapp, "_blank", "noopener,noreferrer")}>
+              WhatsApp
+            </Button>
+          )}
           <Button onClick={onEnquire}>Enquire now</Button>
         </>
       }

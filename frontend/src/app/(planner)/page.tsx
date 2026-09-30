@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import PortalShell from "@/components/portal/PortalShell";
+import RequireLeadInfo from "@/components/portal/RequireLeadInfo";
 import { useTenant } from "@/components/portal/TenantProvider";
 import ThreadSidebar from "@/components/chat/ThreadSidebar";
 import ChatWindow from "@/components/chat/ChatWindow";
@@ -18,7 +19,12 @@ export default function Home() {
 
   return (
     <PortalShell fullHeight apiOnline={apiOnline}>
-      <ChatPlanner />
+      <RequireLeadInfo
+        title="Before you start planning"
+        description="Tell us who you are so we can personalise your trip and keep you posted."
+      >
+        <ChatPlanner />
+      </RequireLeadInfo>
     </PortalShell>
   );
 }
@@ -192,6 +198,11 @@ function ChatPlanner() {
             key={activeThreadId}
             threadId={activeThreadId}
             onTurnComplete={refreshThreads}
+            // 5 minutes of silence on a used thread starts a fresh one —
+            // the traveler may have changed their mind; coming back
+            // shouldn't silently resume stale context. The old thread
+            // (with its recommendations send-off) stays in the sidebar.
+            onIdleTimeout={handleNewTrip}
             initialDraft={prefill && prefillThreadId === activeThreadId ? prefill : undefined}
           />
         )}

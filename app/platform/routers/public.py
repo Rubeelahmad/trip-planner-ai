@@ -5,6 +5,7 @@ every agency's promoted packages) and an agency's embedded widget
 """
 import asyncio
 import logging
+import re
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile
@@ -17,7 +18,7 @@ from app.agents.selection import (
 )
 from app.config import settings
 from app.db import repository
-from app.platform import repo, storage
+from app.platform import notifications, repo, storage
 from app.platform.deps import (
     SlidingWindowLimiter,
     WidgetContext,
@@ -25,7 +26,7 @@ from app.platform.deps import (
     get_widget_context,
     resolve_agency_key,
 )
-from app.platform.schemas import EnquiryRequest
+from app.platform.schemas import DemoRequestCreate, EnquiryRequest
 from app.tools.flights import search_flights
 from app.tools.hotels import search_hotels
 
@@ -35,12 +36,25 @@ router = APIRouter(prefix="/api/public", tags=["public"])
 
 _enquiry_limiter = SlidingWindowLimiter(max_events=10, window_seconds=60 * 60)
 _search_limiter = SlidingWindowLimiter(max_events=60, window_seconds=10 * 60)
+# A demo request is a low-frequency, deliberate action (unlike a search),
+# so a tighter cap is plenty and makes the endpoint a poor spam target.
+_demo_request_limiter = SlidingWindowLimiter(max_events=5, window_seconds=60 * 60)
 
 _ISO_DATE = r"^\d{4}-\d{2}-\d{2}$"
 
 
-def _branding(agency: dict) -> dict:
-    return {k: agency[k] for k in ("name", "slug", "brand_color", "logo_url", "website", "contact_email", "contact_phone")}
+async def _branding(agency: dict) -> dict:
+    branding = {k: agency[k] for k in ("name", "slug", "brand_color", "logo_url", "website", "contact_email", "contact_phone")}
+    # A digits-only number (no "+", spaces or punctuation) is exactly what
+    # a wa.me deep link needs — never the raw access token/channel row,
+    # just enough for the frontend to build "Message us on WhatsApp".
+    # None whenever there's nothing dialable yet (not connected, or
+    # connected without a display number), so the frontend can hide the
+    # option entirely rather than link to a broken chat.
+    channel = await repo.get_whatsapp_channel_by_agency(agency["id"])
+    display = channel["display_phone_number"] if channel and channel["is_active"] else None
+    branding["whatsapp_number"] = re.sub(r"\D", "", display) if display else None
+    return branding
 
 
 @router.get("/context")
@@ -52,11 +66,11 @@ async def context(x_agency_key: str | None = Header(default=None)):
         return {"agency": None, "available": False, "reason": "This planner link isn't valid."}
     if problem == "inactive":
         return {
-            "agency": _branding(agency),
+            "agency": await _branding(agency),
             "available": False,
             "reason": f"{agency['name']}'s AI planner is currently unavailable. Please contact them directly.",
         }
-    return {"agency": _branding(agency) if agency else None, "available": True, "reason": None}
+    return {"agency": await _branding(agency) if agency else None, "available": True, "reason": None}
 
 
 @router.get("/plans")
@@ -152,6 +166,36 @@ async def package_enquiry(
                   "via": "widget" if ctx.agency_id else "marketplace"},
     )
     return {"ok": True, "agency_name": pkg["agency_name"]}
+
+
+# --- demo requests --------------------------------------------------------------
+
+@router.post("/demo-request", status_code=201)
+async def request_demo(req: DemoRequestCreate, request: Request):
+    """The "Request a demo" button on /for-agencies — not scoped to any
+    agency (the visitor doesn't have one yet). Best-effort notifies the
+    platform team (email + WhatsApp, see notifications.py) but the request
+    is saved regardless of whether either channel is configured or
+    succeeds — it's always visible at /admin/demo-requests."""
+    ip = client_ip(request)
+    if _demo_request_limiter.is_limited(ip):
+        raise HTTPException(status_code=429, detail="Too many requests — please try again later.")
+    _demo_request_limiter.hit(ip)
+
+    created = await repo.create_demo_request(
+        name=req.name.strip(),
+        email=req.email,
+        phone=req.phone,
+        agency_name=(req.agency_name or "").strip() or None,
+        preferred_slots=req.preferred_slots,
+        timezone=(req.timezone or "").strip() or None,
+        notes=(req.notes or "").strip() or None,
+    )
+    try:
+        await notifications.notify_demo_request(created)
+    except Exception:  # noqa: BLE001 — the request is already saved; a notification failure must not fail this call
+        logger.exception("demo request notification failed for request_id=%s", created["id"])
+    return {"ok": True}
 
 
 # --- flight & hotel search tabs ---------------------------------------------------

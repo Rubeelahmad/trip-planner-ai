@@ -136,6 +136,8 @@ export interface TravelPackage {
   enquiry_count: number;
   /** Server-computed ranking score (views + enquiries*5) — public listings are sorted by this, most popular first. */
   popularity_score: number;
+  /** Digits-only, ready for a wa.me link — null when the owning agency has no active WhatsApp number connected. */
+  agency_whatsapp_number: string | null;
 }
 
 export type PublicPackage = Omit<TravelPackage, "review_note" | "reviewed_at" | "status" | "effective_status">;
@@ -173,6 +175,18 @@ export interface Lead {
   last_end_date: string | null;
   last_adults: string | null;
   last_plan_at: string | null;
+  /** Set once a booking value is recorded against this lead (status "booked") — triggers a one-off platform commission invoice. */
+  booking_value_cents: number | null;
+  booking_currency: string | null;
+  commission_cents: number | null;
+  commission_invoice_id: number | null;
+  /** 0-100 purchase-intent signal computed on every read — see repo._lead_score. */
+  score: number;
+  score_label: "cold" | "warm" | "qualified" | "high_intent";
+  /** True when status is still new/contacted/quoted and nothing's moved in 5+ days. */
+  is_stale: boolean;
+  /** True when this lead has a WhatsApp message the agency hasn't opened yet — clears the moment their conversation is viewed. */
+  whatsapp_unread: boolean;
 }
 
 export interface LeadPlan {
@@ -182,12 +196,42 @@ export interface LeadPlan {
   trip_request: TripRequestData | null;
   itinerary: string | null;
   status: "pending" | "awaiting_human" | "completed" | "failed";
+  /** Set once the traveler downloads this plan — the exact PDF they got, reopenable without regenerating it. */
+  pdf_url: string | null;
   created_at: string;
   completed_at: string | null;
 }
 
 export interface LeadDetail extends Lead {
   plans: LeadPlan[];
+}
+
+/** The super admin's cross-tenant view of a lead — same shape as Lead, plus which agency it belongs to. */
+export interface AdminLead extends Lead {
+  agency_id: number;
+  agency_name: string;
+}
+
+export interface AdminLeadDetail extends AdminLead {
+  plans: LeadPlan[];
+}
+
+export type DemoRequestStatus = "new" | "contacted" | "scheduled" | "completed" | "dismissed";
+
+/** The "Request a demo" form on /for-agencies — not tied to any agency,
+ * since whoever submits it doesn't have an account yet. */
+export interface DemoRequest {
+  id: number;
+  name: string;
+  email: string;
+  phone: string;
+  agency_name: string | null;
+  preferred_slots: string[];
+  timezone: string | null;
+  notes: string | null;
+  status: DemoRequestStatus;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ActivityEvent {
@@ -259,6 +303,8 @@ export interface Visitor {
   lead_phone: string | null;
   lead_status: LeadStatus | null;
   destinations: string[] | null;
+  /** True when this visitor's linked lead has a WhatsApp message the agency hasn't opened yet. */
+  whatsapp_unread: boolean;
 }
 
 export interface VisitorEvent {
@@ -301,6 +347,56 @@ export interface TeamMember {
   last_login_at: string | null;
 }
 
+export interface TripProposal {
+  label: "Budget" | "Comfort" | "Premium";
+  title: string;
+  pitch: string;
+  total_price: number;
+  currency: string;
+  flight: Record<string, unknown> | null;
+  hotel: Record<string, unknown> | null;
+  /** Markdown day-by-day plan for this tier — shown in the Preview modal and rendered into the sent PDF. */
+  itinerary_text: string;
+  /** Legacy plain-text rendering, kept for the Preview modal's "raw text" view — no longer sent to WhatsApp directly. */
+  message_text: string;
+}
+
+export interface WhatsAppMessage {
+  id: number;
+  thread_id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  metadata: { sent_by?: "agent"; agent_user_id?: number; proposal_pdf_url?: string } & Record<string, unknown>;
+  created_at: string;
+}
+
+export interface WhatsAppConversation {
+  wa_id: string;
+  contact_name: string | null;
+  human_takeover: boolean;
+  messages: WhatsAppMessage[];
+}
+
+export interface WhatsAppSetupRequest {
+  id: number;
+  agency_id: number;
+  agency_name: string;
+  note: string | null;
+  status: "pending" | "fulfilled" | "dismissed";
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface WhatsAppChannel {
+  phone_number_id: string;
+  waba_id: string | null;
+  display_phone_number: string | null;
+  is_active: boolean;
+  has_app_secret: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PlatformOverview {
   days: number;
   agencies: {
@@ -341,6 +437,7 @@ export interface AdminAgencyDetail {
   invoices: Invoice[];
   packages: TravelPackage[];
   stats: Funnel & { leads_total: number; revenue_cents: number; series: SeriesPoint[] };
+  whatsapp: { channel: WhatsAppChannel | null; request_pending: boolean };
 }
 
 export interface PublicBranding {
@@ -351,6 +448,8 @@ export interface PublicBranding {
   website: string | null;
   contact_email: string;
   contact_phone: string | null;
+  /** Digits-only (no "+", spaces or punctuation) — ready to drop straight into a wa.me link. Null when no WhatsApp number is connected. */
+  whatsapp_number: string | null;
 }
 
 export interface PublicContext {
@@ -436,6 +535,15 @@ export function clearSession() {
 
 export function homeForRole(role: Role): string {
   return role === "super_admin" ? "/admin" : "/agency";
+}
+
+/** ws(s):// URL for the agency realtime channel (see ws_manager.py) — null
+ * when there's no signed-in session to authenticate the connection with. */
+export function agencyWebSocketUrl(): string | null {
+  const token = getToken();
+  if (!token) return null;
+  const wsBase = API_BASE_URL.replace(/^http/, "ws");
+  return `${wsBase}/api/agency/ws?token=${encodeURIComponent(token)}`;
 }
 
 // --- transport ------------------------------------------------------------------
@@ -547,10 +655,29 @@ export const agencyApi = {
   activity: (limit = 50) => authJson<{ events: ActivityEvent[] }>(`/api/agency/activity${qs({ limit })}`),
 
   leads: (p: { status?: LeadStatus | null; q?: string; limit?: number; offset?: number } = {}) =>
-    authJson<{ leads: Lead[]; total: number }>(`/api/agency/leads${qs(p)}`),
+    authJson<{ leads: Lead[]; total: number; stale_count: number; whatsapp_needs_reply_count: number }>(
+      `/api/agency/leads${qs(p)}`
+    ),
   lead: (id: number) => authJson<LeadDetail>(`/api/agency/leads/${id}`),
-  updateLead: (id: number, body: { status?: LeadStatus; notes?: string }) =>
-    authJson<LeadDetail>(`/api/agency/leads/${id}`, { method: "PATCH", body: json(body) }),
+  updateLead: (
+    id: number,
+    body: { status?: LeadStatus; notes?: string; phone?: string; booking_value_cents?: number; booking_currency?: string }
+  ) => authJson<LeadDetail>(`/api/agency/leads/${id}`, { method: "PATCH", body: json(body) }),
+  leadWhatsApp: (id: number) => authJson<WhatsAppConversation>(`/api/agency/leads/${id}/whatsapp`),
+  /** Starts a WhatsApp conversation with a lead captured through another channel (PDF download, enquiry) — idempotent. */
+  startLeadWhatsApp: (id: number) => authJson<{ wa_id: string }>(`/api/agency/leads/${id}/whatsapp/start`, { method: "POST" }),
+  sendLeadWhatsAppReply: (id: number, text: string) =>
+    authJson<WhatsAppMessage>(`/api/agency/leads/${id}/whatsapp/reply`, { method: "POST", body: json({ text }) }),
+  resumeLeadWhatsAppAi: (id: number) =>
+    authJson<{ human_takeover: boolean }>(`/api/agency/leads/${id}/whatsapp/resume-ai`, { method: "POST" }),
+  generateLeadProposals: (id: number) =>
+    authJson<{ proposals: TripProposal[] }>(`/api/agency/leads/${id}/proposals`, { method: "POST" }),
+  /** Renders the chosen tier as a PDF, uploads it, and sends a short WhatsApp message with the link. */
+  sendLeadProposal: (id: number, destination: string, proposal: TripProposal) =>
+    authJson<WhatsAppMessage & { pdf_url: string }>(`/api/agency/leads/${id}/proposals/send`, {
+      method: "POST",
+      body: json({ destination, ...proposal }),
+    }),
   /** Downloads the CSV through an authenticated fetch (a plain link can't carry the bearer token). */
   async exportLeadsCsv(): Promise<void> {
     const res = await authRequest("/api/agency/leads/export.csv");
@@ -590,6 +717,9 @@ export const agencyApi = {
     authJson<Invoice>("/api/agency/billing/checkout", { method: "POST", body: json({ plan_id: planId }) }),
   cancelInvoice: (id: number) =>
     authJson<Invoice>(`/api/agency/billing/invoices/${id}/cancel`, { method: "POST" }),
+  /** Pays any pending invoice by id — including commission invoices, which have no plan_id to key off of. */
+  payInvoice: (id: number) =>
+    authJson<Invoice>(`/api/agency/billing/invoices/${id}/checkout`, { method: "POST" }),
   /** Called after returning from Stripe Checkout — confirms payment immediately rather than waiting on the webhook. */
   syncStripeInvoice: (id: number) =>
     authJson<Invoice>(`/api/agency/billing/invoices/${id}/sync-stripe`, { method: "POST" }),
@@ -598,6 +728,24 @@ export const agencyApi = {
   updateSettings: (body: Partial<Pick<Agency, "name" | "contact_phone" | "website" | "brand_color" | "logo_url">>) =>
     authJson<{ agency: Agency }>("/api/agency/settings", { method: "PATCH", body: json(body) }),
   rotateKey: () => authJson<{ agency: Agency }>("/api/agency/settings/rotate-key", { method: "POST" }),
+
+  whatsapp: {
+    get: () =>
+      authJson<{ channel: WhatsAppChannel | null; webhook_available: boolean; request_pending: boolean }>(
+        "/api/agency/whatsapp"
+      ),
+    connect: (body: {
+      phone_number_id: string;
+      access_token: string;
+      waba_id?: string;
+      display_phone_number?: string;
+      app_secret?: string;
+    }) => authJson<{ channel: WhatsAppChannel }>("/api/agency/whatsapp", { method: "POST", body: json(body) }),
+    disconnect: () => authRequest("/api/agency/whatsapp", { method: "DELETE" }).then(() => ({ ok: true as const })),
+    /** Asks the platform team to connect it instead — for an agency that would rather not touch Meta's developer console. */
+    requestSetup: (note?: string) =>
+      authJson<WhatsAppSetupRequest>("/api/agency/whatsapp/request", { method: "POST", body: json({ note }) }),
+  },
 
   team: () => authJson<{ members: TeamMember[] }>("/api/agency/team"),
   addTeamMember: (body: { full_name: string; email: string; password: string; role: "agency_admin" | "agency_agent" }) =>
@@ -641,6 +789,28 @@ export const adminApi = {
       method: "POST",
       body: json({ delta, reason }),
     }),
+
+  whatsappRequests: () => authJson<{ requests: WhatsAppSetupRequest[] }>("/api/admin/whatsapp-requests"),
+  dismissWhatsAppRequest: (agencyId: number) =>
+    authJson<{ ok: true }>(`/api/admin/whatsapp-requests/${agencyId}/dismiss`, { method: "POST" }),
+  connectAgencyWhatsApp: (
+    agencyId: number,
+    body: { phone_number_id: string; access_token: string; waba_id?: string; display_phone_number?: string; app_secret?: string }
+  ) => authJson<{ channel: WhatsAppChannel }>(`/api/admin/agencies/${agencyId}/whatsapp`, { method: "POST", body: json(body) }),
+  disconnectAgencyWhatsApp: (agencyId: number) =>
+    authRequest(`/api/admin/agencies/${agencyId}/whatsapp`, { method: "DELETE" }).then(() => ({ ok: true as const })),
+
+  /** Every customer touchpoint across every agency and channel — the one deliberately-not-tenant-scoped list in the app. */
+  leads: (p: { source?: string | null; status?: LeadStatus | null; q?: string; limit?: number; offset?: number } = {}) =>
+    authJson<{ leads: AdminLead[]; total: number }>(`/api/admin/leads${qs(p)}`),
+  lead: (id: number) => authJson<AdminLeadDetail>(`/api/admin/leads/${id}`),
+  leadWhatsApp: (id: number) => authJson<WhatsAppConversation>(`/api/admin/leads/${id}/whatsapp`),
+
+  demoRequests: (p: { status?: DemoRequestStatus | null; limit?: number; offset?: number } = {}) =>
+    authJson<{ requests: DemoRequest[]; total: number }>(`/api/admin/demo-requests${qs(p)}`),
+  demoRequest: (id: number) => authJson<DemoRequest>(`/api/admin/demo-requests/${id}`),
+  updateDemoRequest: (id: number, status: DemoRequestStatus) =>
+    authJson<DemoRequest>(`/api/admin/demo-requests/${id}`, { method: "PATCH", body: json({ status }) }),
 
   setUserActive: (userId: number, isActive: boolean) =>
     authJson<TeamMember>(`/api/admin/users/${userId}`, { method: "PATCH", body: json({ is_active: isActive }) }),
@@ -699,6 +869,15 @@ export const publicApi = {
   /** Flights and hotels for the same trip, fetched together, plus a computed cheapest flight+hotel combo. */
   tripRecommendations: (p: { origin: string; destination: string; departure_date: string; return_date?: string; adults?: number }) =>
     publicJson<TripRecommendations>(`/api/public/trip-recommendations${qs(p)}`),
+  requestDemo: (body: {
+    name: string;
+    email: string;
+    phone: string;
+    agency_name?: string | null;
+    preferred_slots?: string[];
+    timezone?: string | null;
+    notes?: string | null;
+  }) => publicJson<{ ok: true }>("/api/public/demo-request", { method: "POST", body: json(body) }),
   /** Uploads the client-generated itinerary PDF to file storage and links it to the trip search. */
   uploadItineraryPdf: async (tripSearchId: number, pdfBlob: Blob): Promise<{ url: string }> => {
     const form = new FormData();

@@ -140,3 +140,17 @@ export function tripDate(ymd: string): string {
 export function adultsPhrase(n: number): string {
   return plural(n, "adult");
 }
+
+// --- WhatsApp contact -----------------------------------------------------------------
+
+/** A wa.me deep link to an agency's connected WhatsApp number, with an
+ * optional prefilled message — opens the traveller's own WhatsApp app/web
+ * with the chat ready to send, never auto-sent. `number` is the
+ * digits-only `agency_whatsapp_number` a package/agency response carries;
+ * null when the agency hasn't connected one, in which case this returns
+ * null so the caller can hide the option entirely. */
+export function whatsappHref(number: string | null | undefined, prefill?: string): string | null {
+  if (!number) return null;
+  const base = `https://wa.me/${number}`;
+  return prefill ? `${base}?text=${encodeURIComponent(prefill.slice(0, 1000))}` : base;
+}

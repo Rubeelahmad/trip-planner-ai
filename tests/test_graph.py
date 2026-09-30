@@ -62,6 +62,120 @@ async def test_happy_path_gathers_data_then_waits_for_approval(compiled_graph):
 
 
 @pytest.mark.asyncio
+async def test_hotels_only_request_never_runs_flights_agent(compiled_graph):
+    """Regression test: 'find me hotels in rome' must not force a flight
+    search just because supervisor.py requires flights+hotels for a
+    generic full-trip request — wants_flights is computed False here
+    since the message never mentions flights (see extractor._domain_scope),
+    so only hotels_agent (and itinerary_agent/approval) should run."""
+    config = {"configurable": {"thread_id": "t-hotels-only"}}
+    seed = new_state("t-hotels-only")
+    seed["messages"] = [HumanMessage(content="find me hotels in rome")]
+    seed["trip_search_id"] = 1
+
+    steps = []
+    async for event in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        steps.extend(event.keys())
+
+    assert "hotels_agent" in steps
+    assert "flights_agent" not in steps
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.next == ("approval",)
+    assert snapshot.values["trip_request"]["wants_flights"] is False
+    assert snapshot.values["trip_request"]["wants_hotels"] is True
+    assert snapshot.values.get("selected_flight") is None
+    assert snapshot.values.get("selected_hotel")
+
+
+@pytest.mark.asyncio
+async def test_destination_pivot_resets_domain_scope_not_just_gathered_data(compiled_graph):
+    """Regression test: an earlier, unrelated 'find me hotels in rome' must
+    not narrow a LATER, different trip in the same thread ('plan a trip to
+    Muscat, Oman') to hotels-only too — that generic full-trip request
+    mentions neither domain word, so it must default back to both flights
+    AND hotels once it's clearly a different trip (see extractor.py's
+    pivoted-vs-continuing branch in _domain_scope)."""
+    StructuredFake.trip_details_override = {"destination": "Rome", "duration_days": 3, "adults": 1}
+    config = {"configurable": {"thread_id": "t-pivot-scope"}}
+    seed = new_state("t-pivot-scope")
+    seed["messages"] = [HumanMessage(content="find me hotels in rome")]
+    seed["trip_search_id"] = 1
+
+    steps = []
+    async for event in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        steps.extend(event.keys())
+    assert "hotels_agent" in steps
+    assert "flights_agent" not in steps
+
+    StructuredFake.trip_details_override = {"destination": "Muscat, Oman", "duration_days": 4, "adults": 1}
+    continuation_input = {
+        "messages": [HumanMessage(content="Plan a trip to Muscat, Oman")],
+        "trip_search_id": 2,
+        "final_response": None,
+        "supervisor_hops": 0,
+        "output_retries": 0,
+        "guardrail_notes": [],
+    }
+    steps2 = []
+    async for event in compiled_graph.astream(continuation_input, config=config, stream_mode="updates"):
+        steps2.extend(event.keys())
+
+    assert "flights_agent" in steps2
+    assert "hotels_agent" in steps2
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.values["trip_request"]["destination"] == "Muscat, Oman"
+    assert snapshot.values["trip_request"]["wants_flights"] is True
+    assert snapshot.values["trip_request"]["wants_hotels"] is True
+
+
+@pytest.mark.asyncio
+async def test_revise_adding_flight_to_hotels_only_trip_does_not_lock_hotels_out_of_scope(compiled_graph):
+    """Regression test: a live LLM re-extracting the SAME trip's dates on a
+    revise turn can shift them slightly (pure model non-determinism, not a
+    real pivot) — e.g. duration_days 3 -> 4 for the same Rome trip. That
+    alone used to get treated the same as a genuine destination pivot for
+    domain-scope purposes, re-anchoring scope to just that revise message's
+    own wording ("...also find flight options...", no "hotel" word) and
+    permanently locking hotels_agent out of scope even though a hotel was
+    already selected. Domain scope must only re-anchor on an actual
+    destination change, not a same-trip date wobble."""
+    StructuredFake.trip_details_override = {"destination": "Rome", "duration_days": 3, "adults": 1}
+    config = {"configurable": {"thread_id": "t-revise-add-flight"}}
+    seed = new_state("t-revise-add-flight")
+    seed["messages"] = [HumanMessage(content="find me hotels in rome")]
+    seed["trip_search_id"] = 1
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.interrupts[0].value["type"] == "approval"
+    assert snapshot.values["selected_hotel"]
+    assert snapshot.values["trip_request"]["wants_flights"] is False
+
+    # Same destination, but the fake extractor now returns a different
+    # duration_days — simulating a live LLM's non-deterministic
+    # re-extraction of the same trip's dates, not a real pivot.
+    StructuredFake.trip_details_override = {"destination": "Rome", "duration_days": 4, "adults": 1}
+    steps = []
+    async for event in compiled_graph.astream(
+        Command(resume={"decision": "revise", "feedback": "Yes, please also find flight options for this trip."}),
+        config=config, stream_mode="updates",
+    ):
+        steps.extend(event.keys())
+
+    assert "flights_agent" in steps
+    assert "hotels_agent" in steps  # must re-gather, not get silently blocked as "out of scope"
+
+    snapshot2 = await compiled_graph.aget_state(config)
+    assert snapshot2.values["trip_request"]["wants_flights"] is True
+    assert snapshot2.values["trip_request"]["wants_hotels"] is True
+    assert snapshot2.values["selected_flight"]
+    assert snapshot2.values["selected_hotel"]
+
+
+@pytest.mark.asyncio
 async def test_revise_reuses_gathered_data_without_rerunning_workers(compiled_graph):
     config = {"configurable": {"thread_id": "t-revise"}}
     seed = new_state("t-revise")
@@ -128,6 +242,47 @@ async def test_missing_destination_triggers_clarification_interrupt(compiled_gra
     payload = snapshot.interrupts[0].value
     assert payload["type"] == "clarification"
     assert "destination" in payload["missing_fields"]
+
+
+@pytest.mark.asyncio
+async def test_bare_greeting_gets_a_friendly_menu_not_a_field_question(compiled_graph):
+    """Regression test: a bare 'hi'/'hello' with zero travel signal must
+    get a human-sounding greeting offering to plan a trip/search flights/
+    search hotels — not the robotic 'could you tell me your travel dates'
+    question, which assumes trip-planning intent that was never given."""
+    StructuredFake.trip_details_override = {}
+    config = {"configurable": {"thread_id": "t-bare-greeting"}}
+    seed = new_state("t-bare-greeting")
+    seed["messages"] = [HumanMessage(content="hi")]
+    seed["trip_search_id"] = 1
+
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    payload = snapshot.interrupts[0].value
+    assert payload["type"] == "clarification"
+    assert "travel dates" not in payload["question"]
+    assert "plan a full trip" in payload["question"].lower()
+
+
+@pytest.mark.asyncio
+async def test_greeting_with_real_intent_still_gets_field_question(compiled_graph):
+    """'hi, can you help me travel somewhere' carries actual intent (just
+    no destination yet) — must still get the normal field-listing
+    question, not the bare-greeting menu."""
+    StructuredFake.trip_details_override = {}
+    config = {"configurable": {"thread_id": "t-greeting-with-intent"}}
+    seed = new_state("t-greeting-with-intent")
+    seed["messages"] = [HumanMessage(content="hi, can you help me travel somewhere")]
+    seed["trip_search_id"] = 1
+
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    payload = snapshot.interrupts[0].value
+    assert "travel dates" in payload["question"]
 
 
 @pytest.mark.asyncio

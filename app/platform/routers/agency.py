@@ -5,16 +5,19 @@ change another's data."""
 import csv
 import io
 import logging
+import re
 from typing import Literal
 
 import asyncpg
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+import jwt
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
 from app.config import settings
+from app.db import repository
 from app.llm import LLMNotConfigured
-from app.platform import analytics, package_copy, repo, storage, stripe_gateway
-from app.platform.deps import CurrentUser, require_agency_admin, require_agency_user
+from app.platform import analytics, crypto, package_copy, proposal_pdf, proposals, repo, storage, stripe_gateway, ws_manager
+from app.platform.deps import AGENCY_ROLES, CurrentUser, require_agency_admin, require_agency_user
 from app.platform.schemas import (
     ActiveToggle,
     AgencySettingsUpdate,
@@ -23,16 +26,57 @@ from app.platform.schemas import (
     PackageAiCopyRequest,
     PackageCreate,
     PackageUpdate,
+    ProposalSend,
     TeamMemberCreate,
+    WhatsAppChannelConnect,
+    WhatsAppRequestCreate,
+    WhatsAppReplySend,
 )
-from app.platform.security import hash_password
+from app.platform.security import decode_access_token, hash_password
 from app.platform.stripe_gateway import StripeGatewayError
+from app.platform.whatsapp_gateway import WhatsAppSendError, send_text_message
 
 logger = logging.getLogger("trip_planner.platform.agency")
 
 router = APIRouter(prefix="/api/agency", tags=["agency"])
 
 Days = Query(default=30, ge=1, le=365)
+
+
+# --- realtime -----------------------------------------------------------------
+
+@router.websocket("/ws")
+async def agency_ws(ws: WebSocket, token: str = Query(default="")):
+    """Push channel for WhatsApp activity — see ws_manager.py. Browsers
+    can't attach an Authorization header to a WebSocket handshake, so the
+    same JWT the dashboard already holds is passed as a query param
+    instead; everything else about who this token belongs to is resolved
+    the same way get_current_user does (DB role/active check, not just the
+    token claims)."""
+    try:
+        claims = decode_access_token(token)
+        user_id = int(claims["sub"])
+    except (jwt.PyJWTError, KeyError, ValueError, TypeError):
+        await ws.close(code=4401)
+        return
+
+    user = await repo.get_user_auth_state(user_id)
+    if user is None or not user["is_active"] or user["role"] not in AGENCY_ROLES or user["agency_id"] is None:
+        await ws.close(code=4401)
+        return
+
+    agency_id = user["agency_id"]
+    await ws_manager.manager.connect(agency_id, ws)
+    try:
+        while True:
+            # This channel is server -> client only; any inbound frame is
+            # just discarded (a client-side ping/keepalive, if any). The
+            # loop's only real job is to block until the client disconnects.
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await ws_manager.manager.disconnect(agency_id, ws)
 
 
 # --- overview & visitors ----------------------------------------------------------
@@ -84,7 +128,9 @@ async def leads(
     user: CurrentUser = Depends(require_agency_user),
 ):
     rows, total = await repo.list_agency_leads(user.agency_id, status=status, q=q, limit=limit, offset=offset)
-    return {"leads": rows, "total": total}
+    stale_count = await repo.count_stale_leads(user.agency_id)
+    whatsapp_needs_reply_count = await repo.count_whatsapp_needs_reply(user.agency_id)
+    return {"leads": rows, "total": total, "stale_count": stale_count, "whatsapp_needs_reply_count": whatsapp_needs_reply_count}
 
 
 def _csv_safe(value) -> str:
@@ -125,10 +171,243 @@ async def lead_detail(lead_id: int, user: CurrentUser = Depends(require_agency_u
 
 @router.patch("/leads/{lead_id}")
 async def update_lead(lead_id: int, req: LeadUpdate, user: CurrentUser = Depends(require_agency_user)):
-    lead = await repo.update_agency_lead(user.agency_id, lead_id, **req.model_dump(exclude_none=True))
+    commission_cents = None
+    if req.booking_value_cents is not None and req.booking_value_cents > 0 and settings.booking_commission_bps > 0:
+        commission_cents = round(req.booking_value_cents * settings.booking_commission_bps / 10_000)
+    lead = await repo.update_agency_lead(
+        user.agency_id, lead_id,
+        status=req.status, notes=req.notes, phone=req.phone,
+        booking_value_cents=req.booking_value_cents, commission_cents=commission_cents,
+        booking_currency=req.booking_currency,
+    )
     if lead is None:
         raise HTTPException(status_code=404, detail="Lead not found")
+
+    if req.phone is not None:
+        # A lead's phone can be corrected after the fact (e.g. one first
+        # captured without a country code — see PhoneInput.tsx). Without
+        # this, an already-created WhatsApp conversation keeps the old,
+        # broken wa_id forever: _ensure_whatsapp_conversation is idempotent
+        # per lead, so it would never pick up the fix.
+        conversation = await repo.get_whatsapp_conversation_by_lead(user.agency_id, lead_id)
+        if conversation is not None:
+            wa_id = re.sub(r"\D", "", req.phone)
+            if wa_id and wa_id != conversation["wa_id"]:
+                other = await repo.get_whatsapp_conversation(user.agency_id, wa_id)
+                if other is not None and other["lead_id"] != lead_id:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="This phone number is already linked to a different lead's WhatsApp conversation.",
+                    )
+                await repo.update_whatsapp_conversation_wa_id(conversation["id"], wa_id)
+
     return lead
+
+
+async def _ensure_whatsapp_conversation(agency_id: int, lead: dict) -> dict:
+    """Gets this lead's WhatsApp conversation, creating it on the fly (from
+    their captured phone number) if they were never sourced from WhatsApp
+    in the first place — a PDF download or package enquiry still has a
+    phone number, so an agency can start reaching them there. Raises
+    HTTPException (409) with a user-facing reason on anything that stops
+    that: no phone on file, no channel connected, or the number already
+    tied to a different lead record."""
+    existing = await repo.get_whatsapp_conversation_by_lead(agency_id, lead["id"])
+    if existing is not None:
+        return existing
+
+    if not lead.get("phone"):
+        raise HTTPException(status_code=409, detail="This lead has no phone number on file.")
+    channel = await repo.get_whatsapp_channel_by_agency(agency_id)
+    if channel is None or not channel["is_active"]:
+        raise HTTPException(status_code=409, detail="Your WhatsApp channel isn't connected.")
+
+    wa_id = re.sub(r"\D", "", lead["phone"])
+    if not wa_id:
+        raise HTTPException(status_code=409, detail="This lead's phone number isn't usable for WhatsApp.")
+
+    # The same phone number could already be talking to this agency under
+    # a DIFFERENT lead record (e.g. a duplicate signup with another email)
+    # — create_whatsapp_conversation upserts on (agency_id, wa_id), so
+    # check first rather than silently attaching this lead to someone
+    # else's conversation.
+    by_number = await repo.get_whatsapp_conversation(agency_id, wa_id)
+    if by_number is not None and by_number["lead_id"] != lead["id"]:
+        raise HTTPException(
+            status_code=409,
+            detail="This phone number is already linked to a different lead's WhatsApp conversation.",
+        )
+
+    thread = await repository.create_thread(
+        f"WhatsApp — {lead['name']}", agency_id=agency_id, visitor_id=f"wa-{wa_id}",
+    )
+    return await repo.create_whatsapp_conversation(
+        agency_id, wa_id, thread["id"], lead["id"], lead["name"], menu_pending=False,
+    )
+
+
+@router.post("/leads/{lead_id}/whatsapp/start", status_code=201)
+async def start_lead_whatsapp_conversation(lead_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """Lets an agency reach out over WhatsApp to a lead captured through a
+    different channel (PDF download, package enquiry) — creates the
+    conversation record the reply/proposal endpoints need, keyed off the
+    lead's own captured phone number. Idempotent: returns the existing
+    conversation if one is already there (e.g. the traveler has since
+    messaged in directly) instead of creating a duplicate."""
+    lead = await repo.get_agency_lead(user.agency_id, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return await _ensure_whatsapp_conversation(user.agency_id, lead)
+
+
+@router.get("/leads/{lead_id}/whatsapp")
+async def lead_whatsapp_conversation(lead_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """The WhatsApp message history for a lead sourced from that channel —
+    lets the agency read the full conversation the AI (or a teammate) has
+    had with this traveler before deciding how to follow up. Opening it
+    this way is what clears the "new message" badge on the Leads list
+    (see repo.mark_whatsapp_conversation_read) — viewing IS marking read,
+    no separate action needed."""
+    conversation = await repo.get_whatsapp_conversation_by_lead(user.agency_id, lead_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="This lead has no WhatsApp conversation.")
+    await repo.mark_whatsapp_conversation_read(user.agency_id, lead_id)
+    messages = await repository.list_messages(conversation["thread_id"])
+    return {
+        "wa_id": conversation["wa_id"],
+        "contact_name": conversation["contact_name"],
+        "human_takeover": conversation["human_takeover"],
+        "messages": messages,
+    }
+
+
+@router.post("/leads/{lead_id}/whatsapp/reply", status_code=201)
+async def send_whatsapp_reply(lead_id: int, req: WhatsAppReplySend, user: CurrentUser = Depends(require_agency_user)):
+    """A human agent's own reply, sent for real over WhatsApp — also marks
+    this conversation as human-controlled so the AI stops auto-answering
+    it (see routers/whatsapp._handle_message), preventing the bot and the
+    agent from both replying to the same traveler message."""
+    conversation = await repo.get_whatsapp_conversation_by_lead(user.agency_id, lead_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="This lead has no WhatsApp conversation.")
+    channel = await repo.get_whatsapp_channel_by_agency(user.agency_id)
+    if channel is None or not channel["is_active"]:
+        raise HTTPException(status_code=409, detail="Your WhatsApp channel isn't connected.")
+
+    try:
+        access_token = crypto.decrypt_secret(channel["access_token_encrypted"])
+        await send_text_message(
+            phone_number_id=channel["phone_number_id"], access_token=access_token,
+            to=conversation["wa_id"], text=req.text,
+        )
+    except (WhatsAppSendError, ValueError) as e:
+        raise HTTPException(status_code=502, detail="Could not send that message on WhatsApp — please try again.") from e
+
+    message = await repository.add_message(
+        conversation["thread_id"], "assistant", req.text, metadata={"sent_by": "agent", "agent_user_id": user.id},
+    )
+    await repo.set_whatsapp_conversation_takeover(user.agency_id, lead_id, True)
+    await ws_manager.manager.broadcast(user.agency_id, {"type": "whatsapp_message", "wa_id": conversation["wa_id"]})
+    return message
+
+
+@router.post("/leads/{lead_id}/proposals")
+async def generate_lead_proposals(lead_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """Up to 3 AI-drafted, priced trip proposals (budget/comfort/premium)
+    from whatever flights/hotels the AI planner already found for this
+    lead — across ANY of their trip searches (WhatsApp, the web widget, a
+    package-enquiry-triggered plan), not just a WhatsApp-sourced one, since
+    the same traveler can reach an agency through more than one channel.
+    See proposals.generate_proposals for why the LLM only ever writes the
+    pitch, never the price."""
+    lead = await repo.get_agency_lead(user.agency_id, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    searches = await repository.list_trip_searches_by_lead(lead_id)
+    search = next((s for s in searches if s["flights_result"] or s["hotels_result"]), None)
+    if search is None:
+        raise HTTPException(status_code=409, detail="No flight or hotel search yet for this lead — nothing to propose.")
+
+    trip = search["trip_request"] or {}
+    try:
+        result = await proposals.generate_proposals(
+            destination=trip.get("destination") or "your trip",
+            duration_days=trip.get("duration_days") or 1,
+            start_date=trip.get("start_date"), end_date=trip.get("end_date"), adults=trip.get("adults"),
+            flights_result=search["flights_result"], hotels_result=search["hotels_result"],
+        )
+    except LLMNotConfigured as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except Exception:  # noqa: BLE001
+        logger.exception("proposal generation failed for lead_id=%s", lead_id)
+        raise HTTPException(status_code=502, detail="Couldn't generate proposals right now — please try again.")
+    if not result:
+        raise HTTPException(status_code=409, detail="No flight or hotel options found for this lead — nothing to propose.")
+    return {"proposals": result}
+
+
+@router.post("/leads/{lead_id}/proposals/send", status_code=201)
+async def send_lead_proposal(lead_id: int, req: ProposalSend, user: CurrentUser = Depends(require_agency_user)):
+    """Renders the chosen proposal tier as a PDF, uploads it, and sends a
+    short WhatsApp message with the link — not the full proposal text, so
+    the traveler gets a proper document (flights, hotel, day-by-day plan,
+    budget) instead of a wall of chat text (see proposal_pdf.py). Starts a
+    WhatsApp conversation on the fly if this lead doesn't have one yet
+    (see _ensure_whatsapp_conversation) — proposals aren't limited to
+    leads who happened to first message in over WhatsApp."""
+    lead = await repo.get_agency_lead(user.agency_id, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    conversation = await _ensure_whatsapp_conversation(user.agency_id, lead)
+    channel = await repo.get_whatsapp_channel_by_agency(user.agency_id)
+    if channel is None or not channel["is_active"]:
+        raise HTTPException(status_code=409, detail="Your WhatsApp channel isn't connected.")
+    agency = await repo.get_agency(user.agency_id)
+    logo_bytes = await storage.fetch_bytes(agency.get("logo_url"))
+
+    pdf_bytes = proposal_pdf.build_proposal_pdf(
+        agency=agency, destination=req.destination, proposal=req.model_dump(), logo_bytes=logo_bytes,
+    )
+    try:
+        url = storage.save_bytes(
+            pdf_bytes, content_type="application/pdf", category=f"proposal-{lead_id}",
+            filename_hint=f"{req.label.lower()}-proposal.pdf",
+        )
+    except storage.StorageError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
+
+    text = (
+        f"Here's your {req.label.lower()} proposal for {req.destination}: {req.title}\n"
+        f"Total: {req.currency} {req.total_price:,.2f}\n\n"
+        f"View the full proposal (flights, hotel, day-by-day plan): {url}"
+    )
+    try:
+        access_token = crypto.decrypt_secret(channel["access_token_encrypted"])
+        await send_text_message(
+            phone_number_id=channel["phone_number_id"], access_token=access_token,
+            to=conversation["wa_id"], text=text,
+        )
+    except (WhatsAppSendError, ValueError) as e:
+        raise HTTPException(status_code=502, detail="Could not send that message on WhatsApp — please try again.") from e
+
+    message = await repository.add_message(
+        conversation["thread_id"], "assistant", text,
+        metadata={"sent_by": "agent", "agent_user_id": user.id, "proposal_pdf_url": url},
+    )
+    await repo.set_whatsapp_conversation_takeover(user.agency_id, lead_id, True)
+    await ws_manager.manager.broadcast(user.agency_id, {"type": "whatsapp_message", "wa_id": conversation["wa_id"]})
+    return {**message, "pdf_url": url}
+
+
+@router.post("/leads/{lead_id}/whatsapp/resume-ai")
+async def resume_whatsapp_ai(lead_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """Hands the conversation back to the AI planner — the next message
+    the traveler sends will be answered by the graph again instead of
+    waiting on a human."""
+    conversation = await repo.set_whatsapp_conversation_takeover(user.agency_id, lead_id, False)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="This lead has no WhatsApp conversation.")
+    return {"human_takeover": conversation["human_takeover"]}
 
 
 # --- packages (promotion requests) ---------------------------------------------------
@@ -287,6 +566,20 @@ async def checkout(req: CheckoutRequest, user: CurrentUser = Depends(require_age
     return await _with_checkout_url(invoice, user)
 
 
+@router.post("/billing/invoices/{invoice_id}/checkout")
+async def checkout_invoice(invoice_id: int, user: CurrentUser = Depends(require_agency_admin)):
+    """Pays any pending invoice the agency already owns — including
+    commission invoices (plan_id is NULL, source='admin'), which the
+    plan-keyed /billing/checkout above can't address since it finds/creates
+    invoices by plan id, not invoice id."""
+    invoice = await repo.get_invoice(invoice_id)
+    if invoice is None or invoice["agency_id"] != user.agency_id:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    if invoice["status"] != "pending":
+        raise HTTPException(status_code=409, detail="This invoice is no longer awaiting payment.")
+    return await _with_checkout_url(invoice, user)
+
+
 @router.post("/billing/invoices/{invoice_id}/sync-stripe")
 async def sync_stripe_invoice(invoice_id: int, user: CurrentUser = Depends(require_agency_user)):
     """Called right after the agency's browser returns from Stripe
@@ -340,6 +633,59 @@ async def update_settings(req: AgencySettingsUpdate, user: CurrentUser = Depends
 @router.post("/settings/rotate-key")
 async def rotate_key(user: CurrentUser = Depends(require_agency_admin)):
     return {"agency": await repo.rotate_public_key(user.agency_id)}
+
+
+# --- WhatsApp channel ---------------------------------------------------------------
+
+@router.get("/whatsapp")
+async def get_whatsapp_channel(user: CurrentUser = Depends(require_agency_user)):
+    channel = await repo.get_whatsapp_channel_by_agency(user.agency_id)
+    pending_request = await repo.get_pending_whatsapp_request(user.agency_id)
+    return {
+        "channel": repo.public_whatsapp_channel(channel),
+        "webhook_available": settings.whatsapp_webhook_enabled and settings.whatsapp_encryption_configured,
+        "request_pending": pending_request is not None,
+    }
+
+
+@router.post("/whatsapp", status_code=201)
+async def connect_whatsapp_channel(req: WhatsAppChannelConnect, user: CurrentUser = Depends(require_agency_admin)):
+    if not (settings.whatsapp_webhook_enabled and settings.whatsapp_encryption_configured):
+        raise HTTPException(
+            status_code=503,
+            detail="WhatsApp isn't set up on this platform yet — contact Plan To Travel support.",
+        )
+    try:
+        channel = await repo.upsert_whatsapp_channel(
+            user.agency_id,
+            phone_number_id=req.phone_number_id,
+            access_token_encrypted=crypto.encrypt_secret(req.access_token),
+            waba_id=req.waba_id,
+            display_phone_number=req.display_phone_number,
+            app_secret_encrypted=crypto.encrypt_secret(req.app_secret) if req.app_secret else None,
+        )
+    except asyncpg.UniqueViolationError:
+        raise HTTPException(
+            status_code=409,
+            detail="This WhatsApp phone number is already connected to another agency.",
+        )
+    await repo.resolve_whatsapp_setup_request(user.agency_id, "fulfilled")
+    return {"channel": repo.public_whatsapp_channel(channel)}
+
+
+@router.delete("/whatsapp", status_code=204)
+async def disconnect_whatsapp_channel(user: CurrentUser = Depends(require_agency_admin)):
+    await repo.delete_whatsapp_channel(user.agency_id)
+
+
+@router.post("/whatsapp/request", status_code=201)
+async def request_whatsapp_setup(req: WhatsAppRequestCreate, user: CurrentUser = Depends(require_agency_admin)):
+    """For an agency that would rather not touch Meta's developer console
+    themselves — the platform team sees this in their WhatsApp requests
+    queue and connects the number on the agency's behalf (see
+    routers/admin.py), which also marks this request fulfilled."""
+    request = await repo.create_whatsapp_setup_request(user.agency_id, req.note)
+    return request
 
 
 @router.get("/team")

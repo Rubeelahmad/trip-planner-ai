@@ -9,12 +9,14 @@ import {
   Ban,
   Building2,
   CircleCheck,
+  Clock,
   Coins,
   Download,
   FileText,
   Globe,
   Hotel,
   Megaphone,
+  MessageCircle,
   MessageSquare,
   Package,
   Plane,
@@ -22,12 +24,15 @@ import {
   ShieldCheck,
   Sparkles,
   Trophy,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { Avatar, Badge, Button, Card, CardHeader, EmptyState, Skeleton, Table, TD, TH, THead, TR } from "@/components/ui";
+import { toast } from "@/components/ui/toast";
 import { BarList } from "@/components/ui/charts";
-import type { ActivityEvent, PlatformOverview } from "@/lib/b2bApi";
+import { adminApi, type ActivityEvent, type PlatformOverview } from "@/lib/b2bApi";
 import { eventDetail, eventLabel, formatDateTime, formatMoney, formatNumber, timeAgo } from "@/lib/format";
+import { useApi, useMutation } from "@/lib/useApi";
 import { LinkButton } from "./shared";
 import { plural, websiteHost } from "./utils";
 
@@ -215,6 +220,86 @@ export function ApprovalsQueue({
             );
           })}
         </ul>
+      )}
+    </Card>
+  );
+}
+
+// --- WhatsApp setup requests ---------------------------------------------------------
+
+/** Self-contained (fetches its own data) so dropping it into the overview
+ * page is a one-line addition — agencies that asked the platform team to
+ * connect their WhatsApp number instead of doing it themselves (see
+ * agency/manage/settings/WhatsAppSection's "Prefer we set this up for
+ * you?"). Fulfilling one happens on that agency's own detail page
+ * (AdminWhatsAppCard), which is where "Connect" below links to. */
+export function WhatsAppRequestsCard() {
+  const { data, error, reload, setData } = useApi(() => adminApi.whatsappRequests(), []);
+  const dismissMutation = useMutation(adminApi.dismissWhatsAppRequest);
+
+  async function dismiss(agencyId: number) {
+    if (!data) return;
+    const res = await dismissMutation.run(agencyId);
+    if (!res) return;
+    setData({ requests: data.requests.filter((r) => r.agency_id !== agencyId) });
+    toast.success("Request dismissed.");
+  }
+
+  const requests = data?.requests ?? [];
+
+  return (
+    <Card className="flex flex-col">
+      <CardHeader icon={MessageCircle} title="WhatsApp requests" description="Agencies asking us to connect their number" />
+      {!data && !error ? (
+        <div className="space-y-2.5" aria-hidden>
+          <Skeleton className="h-12 w-full rounded-xl" />
+          <Skeleton className="h-12 w-full rounded-xl" />
+        </div>
+      ) : requests.length === 0 ? (
+        <EmptyState
+          icon={MessageCircle}
+          className="flex-1 py-8"
+          title="No pending requests"
+          description="When an agency asks us to set up their WhatsApp number for them, it shows up here."
+        />
+      ) : (
+        <ul className="-mx-2 divide-y divide-border/70">
+          {requests.map((r) => (
+            <li key={r.id} className="flex flex-col gap-3 px-2 py-3 sm:flex-row sm:items-center">
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                <Avatar name={r.agency_name} />
+                <div className="min-w-0">
+                  <Link href={`/admin/agencies/${r.agency_id}#whatsapp`} className="block truncate text-sm font-semibold hover:text-brand">
+                    {r.agency_name}
+                  </Link>
+                  <p className="truncate text-xs text-muted">
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3 w-3" aria-hidden />
+                      requested {timeAgo(r.created_at)}
+                    </span>
+                    {r.note ? ` · "${r.note}"` : ""}
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 gap-2 pl-11 sm:pl-0">
+                <LinkButton href={`/admin/agencies/${r.agency_id}#whatsapp`} size="sm">
+                  Connect
+                </LinkButton>
+                <Button size="sm" variant="ghost" icon={X} loading={dismissMutation.busy} onClick={() => dismiss(r.agency_id)}>
+                  Dismiss
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && !data && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-danger/25 bg-danger/5 p-3 text-xs text-danger">
+          <span>{error}</span>
+          <Button size="sm" variant="ghost" onClick={reload}>
+            Retry
+          </Button>
+        </div>
       )}
     </Card>
   );

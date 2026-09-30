@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { CalendarDays, CheckCircle2, Mail, MapPin, Phone, User, Users } from "lucide-react";
+import { CalendarDays, CheckCircle2, Mail, MapPin, MessageCircle, User, Users } from "lucide-react";
 import { publicApi, type PublicPackage } from "@/lib/b2bApi";
 import { ApiError } from "@/lib/api";
-import { getStoredLeadInfo, setStoredLeadInfo } from "@/lib/leadInfo";
+import { getStoredLeadInfo, isValidPhone, setStoredLeadInfo } from "@/lib/leadInfo";
 import { Button, ErrorNotice, Field, Input, Modal, Textarea } from "@/components/ui";
+import PhoneInput from "@/components/ui/PhoneInput";
 import { toast } from "@/components/ui/toast";
-import { plural, todayYmd } from "@/components/portal/search/utils";
+import { plural, todayYmd, whatsappHref } from "@/components/portal/search/utils";
 
 interface EnquiryForm {
   name: string;
@@ -41,8 +42,7 @@ function validate(form: EnquiryForm, today: string): EnquiryErrors {
 
   const phone = form.phone.trim();
   if (!phone) errors.phone = "Add a phone number so the agency can reach you.";
-  else if (phone.length < 5) errors.phone = "Phone number must be at least 5 characters.";
-  else if (phone.length > 40) errors.phone = "Phone number must be 40 characters or fewer.";
+  else if (!isValidPhone(phone)) errors.phone = "Enter a valid phone number, including the country code.";
 
   const travelers = form.travelers.trim();
   if (travelers) {
@@ -146,6 +146,7 @@ export default function EnquiryModal({
   }
 
   const messageLength = form.message.length;
+  const whatsapp = whatsappHref(pkg.agency_whatsapp_number, `Hi! I'm interested in "${pkg.title}" (${pkg.destination}).`);
 
   return (
     <Modal
@@ -182,10 +183,23 @@ export default function EnquiryModal({
         </div>
       ) : (
         <form id={FORM_ID} onSubmit={handleSubmit} noValidate className="space-y-4">
-          <p className="text-sm text-muted">
-            Share a few details and <span className="font-semibold text-foreground">{pkg.agency_name}</span> will
-            contact you about availability and pricing.
-          </p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <p className="text-sm text-muted">
+              Share a few details and <span className="font-semibold text-foreground">{pkg.agency_name}</span> will
+              contact you about availability and pricing.
+            </p>
+            {whatsapp && (
+              <a
+                href={whatsapp}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-success/30 bg-success/8 px-3 py-1.5 text-xs font-semibold text-success hover:bg-success/12"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                Message on WhatsApp instead
+              </a>
+            )}
+          </div>
 
           {apiError && <ErrorNotice message={apiError} />}
 
@@ -220,18 +234,11 @@ export default function EnquiryModal({
               />
             </Field>
             <Field label="Phone" htmlFor={fieldId("phone")} error={errors.phone}>
-              <Input
+              <PhoneInput
                 id={fieldId("phone")}
-                icon={Phone}
-                type="tel"
-                inputMode="tel"
                 value={form.phone}
-                onChange={(e) => setField("phone", e.target.value)}
-                error={errors.phone}
-                autoComplete="tel"
-                maxLength={40}
-                placeholder="+1 555 010 0000"
-                aria-invalid={errors.phone ? true : undefined}
+                onChange={(v) => setField("phone", v)}
+                error={Boolean(errors.phone)}
               />
             </Field>
           </div>

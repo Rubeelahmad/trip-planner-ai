@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import clsx from "clsx";
-import { Code, ExternalLink, Package, Plane, UserRound, Users } from "lucide-react";
+import { Code, ExternalLink, MessageCircle, Package, Plane, UserRound, Users } from "lucide-react";
 import {
   Avatar,
   Badge,
@@ -214,12 +214,24 @@ function VisitorRow({ visitor: v, selected, onOpen }: { visitor: Visitor; select
                 e.stopPropagation();
                 onOpen();
               }}
-              className="block max-w-55 truncate rounded text-left text-sm font-semibold hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="flex max-w-55 items-center gap-1.5 truncate rounded text-left text-sm font-semibold hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
             >
-              {name}
+              <span className="truncate">{name}</span>
+              {v.whatsapp_unread && (
+                <span
+                  title="New WhatsApp message"
+                  className="inline-flex h-2 w-2 shrink-0 animate-pulse rounded-full bg-success"
+                />
+              )}
             </button>
-            <p className="max-w-55 truncate text-xs text-muted">
-              {v.lead_email || (v.lead_name ? v.lead_phone || "Lead" : "Anonymous")}
+            <p className="flex max-w-55 items-center gap-1.5 truncate text-xs text-muted">
+              <span className="truncate">{v.lead_email || (v.lead_name ? v.lead_phone || "Lead" : "Anonymous")}</span>
+              {v.whatsapp_unread && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success/12 px-1.5 py-0.5 text-[10px] font-semibold text-success">
+                  <MessageCircle className="h-2.5 w-2.5" aria-hidden />
+                  New
+                </span>
+              )}
             </p>
           </div>
         </div>

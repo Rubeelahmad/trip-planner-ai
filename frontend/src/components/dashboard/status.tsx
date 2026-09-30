@@ -5,6 +5,7 @@ import { Badge, type BadgeTone } from "@/components/ui";
 import type {
   AgencyStatus,
   InvoiceStatus,
+  Lead,
   LeadStatus,
   PackageEffectiveStatus,
 } from "@/lib/b2bApi";
@@ -24,6 +25,25 @@ export function LeadStatusBadge({ status }: { status: LeadStatus }) {
   return (
     <Badge tone={meta.tone} dot>
       {meta.label}
+    </Badge>
+  );
+}
+
+const LEAD_SCORE_META: Record<Lead["score_label"], { label: string; tone: BadgeTone }> = {
+  high_intent: { label: "High intent", tone: "danger" },
+  qualified: { label: "Qualified", tone: "warning" },
+  warm: { label: "Warm", tone: "info" },
+  cold: { label: "Cold", tone: "neutral" },
+};
+
+/** A 0-100 purchase-intent signal computed on every read — see
+ * repo._lead_score. High-intent uses the "danger" tone deliberately: red
+ * reads as "act now," which is the point here, not an error state. */
+export function LeadScoreBadge({ score, label }: { score: number; label: Lead["score_label"] }) {
+  const meta = LEAD_SCORE_META[label] ?? LEAD_SCORE_META.cold;
+  return (
+    <Badge tone={meta.tone} dot>
+      {meta.label} · {score}
     </Badge>
   );
 }

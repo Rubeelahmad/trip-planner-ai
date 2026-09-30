@@ -310,3 +310,170 @@ ALTER TABLE leads ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'new'
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'plan_download';
 CREATE INDEX IF NOT EXISTS idx_leads_agency_updated ON leads (agency_id, updated_at DESC);
+
+-- Booking value + platform commission, recorded once when an agency marks
+-- a lead "booked" with a deal value (see repo.update_agency_lead). A
+-- commission is only ever charged the first time — commission_invoice_id
+-- being non-null is what blocks a re-save of the same lead from billing
+-- twice. amount_cents on the linked invoice is the actual commission
+-- charged; commission_cents here is a denormalized copy for the leads UI.
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS booking_value_cents INTEGER CHECK (booking_value_cents IS NULL OR booking_value_cents >= 0);
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS booking_currency TEXT;
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS commission_cents INTEGER CHECK (commission_cents IS NULL OR commission_cents >= 0);
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS commission_invoice_id BIGINT REFERENCES invoices(id) ON DELETE SET NULL;
+
+-- Set when a traveler pays for their trip directly through the platform's
+-- own Stripe Checkout (the WhatsApp "Book Now" flow — see
+-- routers/whatsapp.py and stripe_gateway.create_lead_booking_checkout_session),
+-- as opposed to the agency reporting a booking value it collected itself
+-- through its own channels. Money direction is the OPPOSITE of the
+-- commission-invoice case above: here the platform holds the full
+-- payment and owes the agency a payout of booking_value_cents minus
+-- commission_cents — settled manually outside the app for now, not via
+-- an invoice. stripe_checkout_session_id is idempotency key for the
+-- webhook (a retried event must not double-book the same session).
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS payment_collected_by TEXT CHECK (payment_collected_by IS NULL OR payment_collected_by IN ('agency', 'platform_stripe'));
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS stripe_checkout_session_id TEXT;
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS stripe_payment_intent_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_leads_stripe_checkout_session ON leads (stripe_checkout_session_id) WHERE stripe_checkout_session_id IS NOT NULL;
+
+-- =============================================================================
+-- WhatsApp channel: an agency connects its own WhatsApp Business (Cloud
+-- API) phone number so travelers can message it directly. Each inbound
+-- message is fed into the same LangGraph supervisor a web-widget turn
+-- uses (see app/platform/whatsapp_gateway.py) — WhatsApp is a new
+-- transport onto the existing conversation engine, not a separate bot.
+-- =============================================================================
+
+-- One row per agency's connected number. access_token is a real bearer
+-- credential (lets anyone holding it send messages as that agency's
+-- WhatsApp number), so it's stored encrypted at rest — see
+-- app/platform/crypto.py — never as plaintext, unlike the other
+-- integration secrets in this app (those all live in server env vars,
+-- not per-tenant rows in the database). app_secret is optional: when an
+-- agency provides it, inbound webhook payloads are verified against it
+-- (X-Hub-Signature-256); when absent, payloads are trusted on
+-- phone_number_id alone — documented, not silently assumed.
+CREATE TABLE IF NOT EXISTS agency_whatsapp_channels (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL UNIQUE REFERENCES agencies(id) ON DELETE CASCADE,
+    phone_number_id TEXT NOT NULL UNIQUE,
+    waba_id TEXT,
+    display_phone_number TEXT,
+    access_token_encrypted TEXT NOT NULL,
+    app_secret_encrypted TEXT,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_wa_channels_phone_number_id ON agency_whatsapp_channels (phone_number_id) WHERE is_active;
+
+-- An agency's ask for the platform team to set up its WhatsApp number,
+-- instead of the agency navigating Meta's developer console itself (see
+-- WhatsAppChannelConnect for the self-service path, which still exists
+-- alongside this). One pending request per agency at a time — the same
+-- "no duplicate while one's already open" pattern as
+-- idx_invoices_one_pending_per_plan. Fulfilling it is just an admin
+-- connecting the channel (routers/admin.py marks it fulfilled then).
+CREATE TABLE IF NOT EXISTS whatsapp_setup_requests (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    note TEXT,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'fulfilled', 'dismissed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resolved_at TIMESTAMPTZ
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_requests_one_pending_per_agency
+    ON whatsapp_setup_requests (agency_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_wa_requests_status_created ON whatsapp_setup_requests (status, created_at DESC);
+
+-- One row per traveler-agency WhatsApp conversation, mapping the
+-- traveler's WhatsApp id (their phone number, Meta's `wa_id`) to a
+-- regular `threads` row — so the LangGraph checkpointer, message
+-- history, and credit charging all work exactly as they do for the web
+-- widget. lead_id links to the leads CRM the same way a plan download
+-- does (see repository.upsert_lead), captured once when the
+-- conversation starts.
+CREATE TABLE IF NOT EXISTS whatsapp_conversations (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    wa_id TEXT NOT NULL,
+    thread_id UUID NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    lead_id BIGINT REFERENCES leads(id) ON DELETE SET NULL,
+    contact_name TEXT,
+    last_inbound_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (agency_id, wa_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_wa_conversations_agency ON whatsapp_conversations (agency_id, last_inbound_at DESC);
+
+-- Set the moment an agency sends its own manual reply — from then on the
+-- webhook stops auto-running the AI graph on this conversation (see
+-- routers/whatsapp._handle_message), so the human agent and the AI can't
+-- both reply to the same inbound message. An agency can hand it back to
+-- the AI explicitly (see repo.set_whatsapp_conversation_takeover).
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS human_takeover BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- True right after a brand-new conversation's greeting menu (Plan with AI /
+-- Search Hotels / Search Flights) is sent, until the traveler taps a
+-- button or just types instead — see routers/whatsapp._handle_message.
+-- Defaults FALSE so it doesn't retroactively re-greet conversations that
+-- already existed before this column was added.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS menu_pending BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- True right after the greeting resolves, when the lead has no email yet
+-- — the traveler is asked for one once before the AI graph actually runs.
+-- pending_ai_message holds the message that was about to be sent to the
+-- graph so it isn't lost while we wait for their reply (a real email, or
+-- them just moving on, which is treated as skipping the ask).
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS awaiting_email BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS pending_ai_message TEXT;
+
+-- True right after the AI sends a finished, approved itinerary — the next
+-- inbound message is checked against "book now" / "talk to an agent"
+-- before falling through to the graph as an ordinary turn (see
+-- routers/whatsapp._handle_message and whatsapp_gateway.parse_booking_choice).
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS booking_offer_pending BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- True right after the AI sends the itinerary PDF link at the approval
+-- stage (before the traveler has confirmed) — the next inbound message is
+-- checked against "confirm / change flight / change hotel / custom
+-- proposal" before falling through as an ordinary turn (see
+-- routers/whatsapp._handle_message and whatsapp_gateway.parse_itinerary_review_choice).
+-- Distinct from booking_offer_pending, which only applies AFTER the trip
+-- is confirmed.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS itinerary_review_pending BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- When the agency last actually looked at this conversation (opened the
+-- lead's WhatsApp panel — see repo.mark_whatsapp_conversation_read).
+-- last_inbound_at > last_read_at is what drives the per-lead "new
+-- message" badge on the Leads list, instead of a single generic banner.
+-- Defaults to now() so existing conversations don't retroactively show as
+-- unread the moment this column is added — only a genuinely new inbound
+-- message after that does.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS last_read_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+-- An agency owner asking the platform team for a live walkthrough (the
+-- "Request a demo" button on the /for-agencies landing page) — not tied
+-- to any agencies row, since the person submitting it doesn't have an
+-- account yet. preferred_slots is a small set of checkbox labels chosen
+-- client-side (e.g. "Mon–Fri mornings"), stored as JSONB same convention
+-- as packages.features/highlights, not a real calendar booking.
+CREATE TABLE IF NOT EXISTS demo_requests (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    agency_name TEXT,
+    preferred_slots JSONB NOT NULL DEFAULT '[]'::jsonb,
+    timezone TEXT,
+    notes TEXT,
+    status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'contacted', 'scheduled', 'completed', 'dismissed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_demo_requests_status_created ON demo_requests (status, created_at DESC);

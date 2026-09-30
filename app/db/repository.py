@@ -319,3 +319,23 @@ async def list_trip_searches(thread_id: uuid.UUID) -> list[dict]:
         thread_id,
     )
     return [_row_to_dict(r) for r in rows]
+
+
+async def list_trip_searches_by_lead(lead_id: int) -> list[dict]:
+    """Every search this lead ever ran, across ALL their threads/channels —
+    a lead's WhatsApp conversation, their web-widget session, and a
+    package-enquiry-triggered plan can each be a different thread_id, but
+    they're the same person. Used to build AI proposals from whatever
+    flight/hotel data exists for them, regardless of which channel it came
+    from (see agency.py's generate_lead_proposals)."""
+    pool = get_pool()
+    rows = await pool.fetch(
+        """
+        SELECT id, thread_id, query, trip_request, flights_result, hotels_result,
+               weather_result, itinerary, status, guardrail_notes, pdf_url, created_at, completed_at
+        FROM trip_searches WHERE lead_id = $1
+        ORDER BY created_at DESC
+        """,
+        lead_id,
+    )
+    return [_row_to_dict(r) for r in rows]

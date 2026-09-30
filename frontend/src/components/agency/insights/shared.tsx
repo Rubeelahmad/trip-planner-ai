@@ -361,7 +361,10 @@ function errorMessage(e: unknown, fallback: string): string {
 }
 
 /** agencyApi.updateLead, toasting the API's message on failure (then re-throwing for useMutation). */
-export async function updateLeadWithToast(id: number, body: { status?: LeadStatus; notes?: string }) {
+export async function updateLeadWithToast(
+  id: number,
+  body: { status?: LeadStatus; notes?: string; phone?: string; booking_value_cents?: number; booking_currency?: string }
+) {
   try {
     return await agencyApi.updateLead(id, body);
   } catch (e) {

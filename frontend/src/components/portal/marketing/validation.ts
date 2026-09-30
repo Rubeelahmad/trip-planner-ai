@@ -4,6 +4,7 @@
  * The backend stays the source of truth — its message is shown if it
  * disagrees.
  */
+import { isValidPhoneNumber } from "react-phone-number-input";
 
 // Same pattern as schemas._EMAIL_RE.
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -41,12 +42,19 @@ export function websiteError(value: string): string | null {
   return null;
 }
 
-/** Mirrors SignupRequest.contact_phone (now required, min 5 chars). */
+/** Mirrors SignupRequest.contact_phone (required). The PhoneInput component
+ * always produces (or fails to produce) full E.164 — this rejects anything
+ * else, including a bare local number with no country code, which is what
+ * used to silently break WhatsApp sends downstream (see
+ * app/platform/whatsapp_gateway.py). */
 export function phoneError(value: string): string | null {
   const v = value.trim();
   if (!v) return "Enter a contact phone number.";
-  if (v.length < 5) return "Enter a valid phone number.";
-  if (v.length > 40) return "Phone number must be 40 characters or fewer.";
+  try {
+    if (!isValidPhoneNumber(v)) return "Enter a valid phone number, including the country code.";
+  } catch {
+    return "Enter a valid phone number, including the country code.";
+  }
   return null;
 }
 

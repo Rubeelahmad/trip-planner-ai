@@ -2,12 +2,12 @@
 
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { Globe, Mail, MapPin, Phone, PlaneLanding } from "lucide-react";
+import { Globe, Mail, MapPin, MessageCircle, Phone, PlaneLanding } from "lucide-react";
 import Header from "@/components/Header";
 import Logo, { LogoIcon } from "@/components/Logo";
 import { Spinner } from "@/components/ui";
 import { Toaster } from "@/components/ui/toast";
-import { TenantProvider, useTenant } from "@/components/portal/TenantProvider";
+import { useTenant } from "@/components/portal/TenantProvider";
 
 function Unavailable() {
   const { agency, reason } = useTenant();
@@ -19,8 +19,18 @@ function Unavailable() {
         </span>
         <h1 className="text-lg font-bold">Planner unavailable</h1>
         <p className="mt-2 text-sm text-muted">{reason ?? "This planner is currently unavailable."}</p>
-        {agency && (agency.contact_email || agency.contact_phone || agency.website) && (
+        {agency && (agency.contact_email || agency.contact_phone || agency.website || agency.whatsapp_number) && (
           <div className="mt-5 space-y-2 rounded-2xl bg-background p-4 text-left text-sm">
+            {agency.whatsapp_number && (
+              <a
+                href={`https://wa.me/${agency.whatsapp_number}`}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center gap-2 hover:text-brand"
+              >
+                <MessageCircle className="h-4 w-4 text-muted" /> Message on WhatsApp
+              </a>
+            )}
             {agency.contact_email && (
               <a href={`mailto:${agency.contact_email}`} className="flex items-center gap-2 hover:text-brand">
                 <Mail className="h-4 w-4 text-muted" /> {agency.contact_email}
@@ -204,7 +214,20 @@ function Frame({
 /** Wraps a traveler-facing page: tenant branding, portal tabs, and the
  * "planner unavailable" gate for a pending/suspended/invalid agency key.
  * Children only mount once the tenant is known to be available, so their
- * data-loading effects never fire against an unusable widget. */
+ * data-loading effects never fire against an unusable widget.
+ *
+ * Reads tenant state via `useTenant()` rather than instantiating its own
+ * `TenantProvider` — the five routes that switch between each other via
+ * the header nav (Plan with AI, Flights, Hotels, Packages, Quick plan)
+ * share ONE provider from `app/(planner)/layout.tsx`, which stays mounted
+ * across client-side navigation between them (a Next.js layout, unlike a
+ * page, doesn't unmount on a sibling-route navigation) — that's what
+ * stops the agency branding flash-to-generic-then-back that a fresh
+ * `TenantProvider` per page used to cause. A page rendered OUTSIDE that
+ * route group (for-agencies, privacy) has no such ancestor; `useTenant()`
+ * degrades gracefully to its documented default (`agency: null`) in that
+ * case rather than throwing, which is the correct behavior there too —
+ * those pages were never meant to show per-agency branding anyway. */
 export default function PortalShell({
   children,
   fullHeight = false,
@@ -215,11 +238,11 @@ export default function PortalShell({
   apiOnline?: boolean | null;
 }) {
   return (
-    <TenantProvider>
+    <>
       <Frame fullHeight={fullHeight} apiOnline={apiOnline}>
         {children}
       </Frame>
       <Toaster />
-    </TenantProvider>
+    </>
   );
 }

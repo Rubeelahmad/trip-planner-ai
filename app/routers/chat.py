@@ -18,6 +18,7 @@ from app.db import repository
 from app.llm import LLMNotConfigured
 from app.platform import repo as platform_repo
 from app.platform.deps import SlidingWindowLimiter, WidgetContext, client_ip, get_widget_context
+from app.tools.hotels import search_hotels
 from app.schemas import (
     CreateThreadRequest,
     LeadRequest,
@@ -221,6 +222,18 @@ async def submit_lead(
 @router.post("/recommendations", response_model=RecommendationResponse)
 async def recommendations_endpoint(req: RecommendationRequest):
     """Stateless — not scoped to a thread_id, since it's just "given this
-    destination, suggest others," triggered client-side after a download."""
+    destination, suggest others (and, with dates, real hotels there too),"
+    triggered client-side after a download or an idle-timeout wind-down
+    (see ChatWindow.tsx)."""
     places = await get_place_recommendations(req.destination)
-    return {"recommendations": places}
+
+    hotels = None
+    if req.start_date and req.end_date:
+        try:
+            hotels = await search_hotels(
+                req.destination, req.start_date, req.end_date, req.adults or 1, max_results=4,
+            )
+        except Exception:  # noqa: BLE001 — a nice-to-have surfaced after the main task is already done
+            logger.exception("hotel recommendation search failed for destination=%s", req.destination)
+
+    return {"recommendations": places, "hotels": hotels}

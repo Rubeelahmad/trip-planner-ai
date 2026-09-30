@@ -8,6 +8,7 @@ import {
   streamTurn,
   type ChatMessage,
   type InterruptPayload,
+  type RecommendationContext,
   type TripData,
   type TurnResult,
 } from "@/lib/chatApi";
@@ -52,13 +53,26 @@ const SUGGESTIONS = [
   "10-day budget backpacking trip through Vietnam",
 ];
 
+// How long a chat can sit untouched before it's considered "abandoned" —
+// the traveler may well have changed their mind and be coming back to
+// plan something else, so rather than silently resuming this exact
+// context whenever they next type, the window wraps up with a
+// recommendations send-off and hands control back to the caller to start
+// a fresh thread (see page.tsx's onIdleTimeout -> handleNewTrip).
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+
 export default function ChatWindow({
   threadId,
   onTurnComplete,
+  onIdleTimeout,
   initialDraft,
 }: {
   threadId: string | null;
   onTurnComplete?: () => void;
+  /** Fired after 5 minutes of no activity on a thread that's actually
+   * been used — the caller should start a new thread so the traveler
+   * returns to a clean slate rather than silently resuming stale context. */
+  onIdleTimeout?: () => void;
   /** Pre-fills the message box (not sent) — see the `?q=` hand-off in app/page.tsx. */
   initialDraft?: string;
 }) {
@@ -228,12 +242,15 @@ export default function ChatWindow({
     handleSend(`Please revise the itinerary: For Day ${dayNumber} (${title}), ${instruction}`);
   }
 
-  async function handleDownloaded(destination: string) {
-    if (!threadId) return;
+  async function handleDownloaded(trip: RecommendationContext) {
+    if (!threadId || !trip.destination) return;
     try {
-      const recommendations = await getRecommendations(destination);
-      if (recommendations.length === 0) return;
-      setMessages((prev) => [...prev, makeMessage(threadId, "assistant", "", { recommendations })]);
+      const { recommendations, hotels } = await getRecommendations(trip);
+      if (recommendations.length === 0 && !hotels?.hotels?.length && !hotels?.mock?.hotels?.length) return;
+      setMessages((prev) => [
+        ...prev,
+        makeMessage(threadId, "assistant", "", { recommendations, recommendedHotels: hotels }),
+      ]);
     } catch {
       // Recommendations are a nice-to-have surfaced after the main task is
       // already done — a failure here should never look like an error to
@@ -244,6 +261,46 @@ export default function ChatWindow({
   function handlePlanRecommendation(place: string) {
     handleSend(`Plan a trip to ${place}`);
   }
+
+  async function handleIdleTimeout() {
+    if (!threadId) return;
+    // The most recent message that actually named a destination — from
+    // either a finished itinerary or one still mid-flow (e.g. they left
+    // right after picking a hotel, before approving).
+    const lastTrip = [...messages].reverse().find((m) => m.metadata?.trip_request?.destination)?.metadata
+      ?.trip_request;
+    if (lastTrip?.destination) {
+      try {
+        const { recommendations, hotels } = await getRecommendations({
+          destination: lastTrip.destination,
+          start_date: lastTrip.start_date,
+          end_date: lastTrip.end_date,
+          adults: lastTrip.adults,
+        });
+        if (recommendations.length > 0 || hotels?.hotels?.length || hotels?.mock?.hotels?.length) {
+          setMessages((prev) => [
+            ...prev,
+            makeMessage(threadId, "assistant", "", { recommendations, recommendedHotels: hotels }),
+          ]);
+        }
+      } catch {
+        // Best-effort wind-down — a failed lookup shouldn't block starting a fresh thread.
+      }
+    }
+    onIdleTimeout?.();
+  }
+
+  // Resets on every message (user send or AI reply) — 5 minutes of
+  // silence after that wraps up the session. Skipped entirely for an
+  // empty/never-used thread (nothing to wind down) and while a turn is
+  // still in flight (that's activity, not idleness).
+  useEffect(() => {
+    if (!threadId || messages.length === 0 || sending) return;
+    const timer = setTimeout(() => {
+      void handleIdleTimeout();
+    }, IDLE_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [threadId, messages, sending]);
 
   if (!threadId) {
     return (

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Building2, CircleCheck, KeyRound, UserRound } from "lucide-react";
 import { Button, ErrorNotice, Field, Input, Modal, Notice, Toggle } from "@/components/ui";
+import PhoneInput from "@/components/ui/PhoneInput";
 import { toast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import { adminApi, type Agency } from "@/lib/b2bApi";
@@ -237,14 +238,11 @@ export default function CreateAgencyModal({
               />
             </Field>
             <Field label="Contact phone (optional)" htmlFor="ca-phone" error={errors.contact_phone}>
-              <Input
+              <PhoneInput
                 id="ca-phone"
-                type="tel"
                 value={form.contact_phone}
-                onChange={(e) => update("contact_phone", e.target.value)}
-                error={errors.contact_phone}
-                maxLength={40}
-                autoComplete="tel"
+                onChange={(v) => update("contact_phone", v)}
+                error={Boolean(errors.contact_phone)}
               />
             </Field>
           </div>

@@ -3,15 +3,22 @@
 import { useState } from "react";
 import { X } from "lucide-react";
 import { isValidEmail, isValidPhone, type LeadInfo } from "@/lib/leadInfo";
+import PhoneInput from "@/components/ui/PhoneInput";
 
 export default function LeadCaptureModal({
   initial,
   onCancel,
   onSubmit,
+  title = "Before you download",
+  description = "Tell us who this trip is for — we'll personalize the PDF and can follow up if anything changes.",
+  submitLabel = "Continue to download",
 }: {
   initial: LeadInfo;
   onCancel: () => void;
   onSubmit: (info: LeadInfo) => void;
+  title?: string;
+  description?: string;
+  submitLabel?: string;
 }) {
   const [name, setName] = useState(initial.name);
   const [email, setEmail] = useState(initial.email);
@@ -55,7 +62,7 @@ export default function LeadCaptureModal({
       >
         <div className="mb-1 flex items-center justify-between">
           <h3 id="lead-capture-title" className="text-base font-semibold">
-            Before you download
+            {title}
           </h3>
           <button
             onClick={onCancel}
@@ -65,10 +72,7 @@ export default function LeadCaptureModal({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <p className="mb-4 text-xs text-muted">
-          Tell us who this trip is for — we&apos;ll personalize the PDF and can follow up if anything
-          changes.
-        </p>
+        <p className="mb-4 text-xs text-muted">{description}</p>
         <form onSubmit={submit} noValidate className="space-y-3">
           <div>
             <label htmlFor="lead-name" className="mb-1 block text-xs font-medium text-muted">
@@ -110,18 +114,7 @@ export default function LeadCaptureModal({
             <label htmlFor="lead-phone" className="mb-1 block text-xs font-medium text-muted">
               Phone number
             </label>
-            <input
-              id="lead-phone"
-              type="tel"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="+1 555 123 4567"
-              className={`w-full rounded-lg border bg-background px-3 py-2 text-sm outline-none focus:ring-2 ${
-                phoneError
-                  ? "border-danger focus:border-danger focus:ring-danger/20"
-                  : "border-border focus:border-brand focus:ring-brand/20"
-              }`}
-            />
+            <PhoneInput id="lead-phone" value={phone} onChange={setPhone} error={Boolean(phoneError)} />
             {phoneError && <p className="mt-1 text-[11px] text-danger">{phoneError}</p>}
           </div>
           <div className="flex gap-2 pt-1">
@@ -129,7 +122,7 @@ export default function LeadCaptureModal({
               type="submit"
               className="flex-1 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-brand-foreground shadow-sm transition hover:bg-brand-hover"
             >
-              Continue to download
+              {submitLabel}
             </button>
             <button
               type="button"

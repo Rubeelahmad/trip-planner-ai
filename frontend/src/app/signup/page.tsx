@@ -4,8 +4,9 @@ import { useState, type ChangeEvent, type FormEvent, type ReactNode } from "reac
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
-import { AlertTriangle, Building2, CodeXml, Gift, Globe, Mail, Phone, ShieldCheck, User, UserPlus } from "lucide-react";
+import { AlertTriangle, Building2, CodeXml, Gift, Globe, Mail, ShieldCheck, User, UserPlus } from "lucide-react";
 import { Button, Field, Input, Notice } from "@/components/ui";
+import PhoneInput from "@/components/ui/PhoneInput";
 import AuthLayout from "@/components/portal/marketing/AuthLayout";
 import ButtonLink from "@/components/portal/marketing/ButtonLink";
 import { PasswordInput, PasswordStrengthMeter } from "@/components/portal/marketing/PasswordInput";
@@ -212,6 +213,11 @@ function SignupForm() {
     },
   });
 
+  function setField(name: FieldName, value: string) {
+    setValues((s) => ({ ...s, [name]: value }));
+    if (errors[name]) setErrors((s) => ({ ...s, [name]: null }));
+  }
+
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
@@ -304,7 +310,12 @@ function SignupForm() {
               />
             </Field>
             <Field label="Contact phone" htmlFor={FIELD_IDS.phone} error={errors.phone}>
-              <Input {...bind("phone")} icon={Phone} type="tel" inputMode="tel" autoComplete="tel" placeholder="+1 555 010 0000" maxLength={40} />
+              <PhoneInput
+                id={FIELD_IDS.phone}
+                value={values.phone}
+                onChange={(v) => setField("phone", v)}
+                error={Boolean(errors.phone)}
+              />
             </Field>
           </div>
         </FormSection>

@@ -45,6 +45,17 @@ class TripDetails(BaseModel):
     home_currency: str | None = Field(None, description="3-letter currency code, e.g. USD")
     preferences: str | None = Field(None, description="Free-text style/preferences, e.g. 'budget backpacking', 'luxury family trip'")
     dates_assumed: bool = Field(False, description="True if exact dates were auto-assumed rather than given by the user")
+    # Deterministically recomputed every extract_details turn from the
+    # conversation's own wording (see extractor.py's _FLIGHT_WORDS/
+    # _HOTEL_WORDS) — never LLM-guessed. Both default True ("plan my
+    # trip" with no domain narrowing means a full trip); one goes False
+    # only when the traveler has so far mentioned one domain's words and
+    # not the other's (e.g. "find me hotels in rome" never mentions
+    # flights). supervisor.py uses these to decide which of
+    # flights_agent/hotels_agent are actually mandatory before an
+    # itinerary is drafted, instead of always forcing both.
+    wants_flights: bool = Field(True, description="System-computed — not extracted from text directly")
+    wants_hotels: bool = Field(True, description="System-computed — not extracted from text directly")
 
     def missing_required_fields(self) -> list[str]:
         missing = []

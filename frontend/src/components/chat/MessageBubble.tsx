@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Bot, Download, User } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { ChatMessage } from "@/lib/chatApi";
+import type { ChatMessage, RecommendationContext } from "@/lib/chatApi";
 import { submitLead } from "@/lib/chatApi";
 import { publicApi } from "@/lib/b2bApi";
 import ItineraryView, { type EditDayHandler } from "@/components/chat/ItineraryView";
@@ -12,7 +12,7 @@ import LeadCaptureModal from "@/components/chat/LeadCaptureModal";
 import RecommendationsPanel from "@/components/chat/RecommendationsPanel";
 import { SelectedFlightCard, SelectedHotelCard } from "@/components/ResultCards";
 import { downloadTripPdf } from "@/lib/pdf";
-import { getStoredLeadInfo, setStoredLeadInfo, type LeadInfo } from "@/lib/leadInfo";
+import { getStoredLeadInfo, hasCompleteLeadInfo, setStoredLeadInfo, type LeadInfo } from "@/lib/leadInfo";
 
 // The backend only ever includes `data` on the assistant message that
 // carries the finalized (approved) itinerary — blocked/interrupted replies
@@ -35,20 +35,30 @@ export default function MessageBubble({
   onEditDay?: EditDayHandler;
   /** Fired once a PDF download actually completes for this message, so
    * the caller can fetch and show "you might also like" recommendations. */
-  onDownloaded?: (destination: string) => void;
+  onDownloaded?: (trip: RecommendationContext) => void;
   /** "Plan this trip" on a recommendation card. */
   onPlanRecommendation?: (place: string) => void;
 }) {
   const isUser = message.role === "user";
   const [showLeadCapture, setShowLeadCapture] = useState(false);
 
-  if (message.metadata?.recommendations) {
+  if (message.metadata?.recommendations || message.metadata?.recommendedHotels) {
     return (
       <RecommendationsPanel
-        recommendations={message.metadata.recommendations}
+        recommendations={message.metadata.recommendations ?? []}
+        hotels={message.metadata.recommendedHotels}
         onPlan={(place) => onPlanRecommendation?.(place)}
       />
     );
+  }
+
+  // An "approval" interrupt's full itinerary text is already rendered as
+  // the rich ItineraryView card by ApprovalCard (see ChatWindow.tsx) —
+  // this message only exists in history for its `content`/`metadata`, so
+  // showing it again here as a second, plain-markdown wall of text would
+  // just duplicate the same day-by-day plan the card already shows.
+  if (message.metadata?.interrupt?.type === "approval") {
+    return null;
   }
 
   if (message.metadata?.selectedFlight || message.metadata?.selectedHotel) {
@@ -89,7 +99,14 @@ export default function MessageBubble({
       } catch {
         // Non-critical: the PDF already downloaded either way.
       }
-      if (destination) onDownloaded?.(destination);
+      if (destination) {
+        onDownloaded?.({
+          destination,
+          start_date: message.metadata?.trip_request?.start_date,
+          end_date: message.metadata?.trip_request?.end_date,
+          adults: message.metadata?.trip_request?.adults,
+        });
+      }
     };
 
     return (
@@ -104,7 +121,14 @@ export default function MessageBubble({
             onEditDay={onEditDay}
           />
           <button
-            onClick={() => setShowLeadCapture(true)}
+            onClick={() => {
+              // Already have complete details from earlier in this browser
+              // (any prior download/enquiry) — reuse them silently instead
+              // of asking again. See lib/leadInfo.ts.
+              const stored = getStoredLeadInfo();
+              if (hasCompleteLeadInfo(stored)) void handleLeadSubmit(stored);
+              else setShowLeadCapture(true);
+            }}
             className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted transition hover:border-brand/50 hover:text-brand"
           >
             <Download className="h-3.5 w-3.5" />

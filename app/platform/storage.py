@@ -186,6 +186,34 @@ def guess_content_type(filename: str, fallback: str = "application/octet-stream"
     return mimetypes.guess_type(filename)[0] or fallback
 
 
+async def fetch_bytes(url: str | None) -> bytes | None:
+    """Reads back a previously-stored file's bytes — used server-side where
+    a URL alone isn't enough (e.g. embedding an agency's logo image into a
+    generated PDF). Reads straight off disk for the local backend (no
+    network hop back to our own server); anything else (S3, or an
+    externally-hosted URL like an agency's own logo host) is fetched over
+    HTTP. Returns None on any failure — callers treat a missing/unreachable
+    logo as "no logo", never a hard error."""
+    if not url:
+        return None
+    key = _key_from_url(url)
+    if key is not None and not settings.storage_enabled:
+        try:
+            return (Path(settings.storage_local_dir) / key).read_bytes()
+        except OSError:
+            return None
+    try:
+        import httpx
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(url)
+        if resp.status_code == 200:
+            return resp.content
+    except Exception:  # noqa: BLE001 — a fetch failure just means no logo, not a request failure
+        logger.warning("failed to fetch stored file bytes from %s", url, exc_info=True)
+    return None
+
+
 def new_local_dir_ready() -> None:
     """Called once at startup when storage_provider is "local", so the
     directory exists before main.py mounts it as static files (mounting a

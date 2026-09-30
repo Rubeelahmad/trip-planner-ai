@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { Building2, Globe, Mail, Phone, Save } from "lucide-react";
+import { Building2, Globe, Mail, Save } from "lucide-react";
 import { Button, Card, CardHeader, Field, Input } from "@/components/ui";
+import PhoneInput from "@/components/ui/PhoneInput";
 import { toast } from "@/components/ui/toast";
 import { adminApi, type Agency } from "@/lib/b2bApi";
 import { emailError, lengthError, normalizeUrl, phoneError, urlError } from "../utils";
@@ -109,14 +110,11 @@ export default function ProfileCard({ agency, onSaved }: { agency: Agency; onSav
           />
         </Field>
         <Field label="Contact phone" htmlFor="profile-phone" error={errors.contact_phone} hint="Leave blank to remove it.">
-          <Input
+          <PhoneInput
             id="profile-phone"
-            type="tel"
-            icon={Phone}
             value={values.contact_phone}
-            onChange={(e) => update("contact_phone", e.target.value)}
-            error={errors.contact_phone}
-            maxLength={40}
+            onChange={(v) => update("contact_phone", v)}
+            error={Boolean(errors.contact_phone)}
           />
         </Field>
         <Field label="Website" htmlFor="profile-website" error={errors.website} hint="Leave blank to remove it.">

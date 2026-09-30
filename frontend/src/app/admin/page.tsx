@@ -13,6 +13,7 @@ import {
   LowCreditCard,
   OverviewSkeleton,
   TopAgenciesCard,
+  WhatsAppRequestsCard,
 } from "@/components/admin/core/overview";
 import { ConfirmDialog, type ConfirmSpec } from "@/components/admin/core/shared";
 import { approveSpec } from "@/components/admin/core/statusActions";
@@ -187,6 +188,7 @@ export default function AdminOverviewPage() {
             </Card>
             <div className="space-y-6">
               <LowCreditCard agencies={data.low_credit_agencies} />
+              <WhatsAppRequestsCard />
               <DestinationsCard
                 destinations={data.top_destinations}
                 directSearches={data.direct_searches}

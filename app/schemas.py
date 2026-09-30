@@ -6,6 +6,22 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# E.164: leading +, then a non-zero digit, then up to 14 more digits — a
+# bare local number with no country code (e.g. "0545440637") never matches,
+# which is exactly the shape that used to silently break WhatsApp sends
+# downstream (see app/platform/whatsapp_gateway.py, which requires Meta's
+# international `wa_id` format).
+_PHONE_RE = re.compile(r"^\+[1-9]\d{6,14}$")
+
+
+def _phone(v: str) -> str:
+    # Strip human formatting (spaces, dashes, dots, parens) — the PhoneInput
+    # component on the frontend already sends clean E.164, but this also
+    # accepts a manually-typed "+1 555 010 0000"-style number.
+    v = re.sub(r"[\s.\-()]", "", v.strip())
+    if not _PHONE_RE.match(v):
+        raise ValueError("Enter a valid phone number, including the country code (e.g. +971501234567).")
+    return v
 
 
 class TripRequest(BaseModel):
@@ -113,10 +129,15 @@ class LeadRequest(BaseModel):
     phone: str = Field(min_length=5, max_length=40)
     trip_search_id: int
 
-    @field_validator("name", "phone")
+    @field_validator("name")
     @classmethod
     def _v_trim(cls, v: str) -> str:
         return v.strip()
+
+    @field_validator("phone")
+    @classmethod
+    def _v_phone(cls, v: str) -> str:
+        return _phone(v)
 
     @field_validator("email")
     @classmethod
@@ -140,7 +161,18 @@ class PlaceRecommendationSchema(BaseModel):
 
 class RecommendationRequest(BaseModel):
     destination: str
+    # Optional — when present (the itinerary's own dates), a real hotel
+    # search for this same destination is included alongside the "other
+    # places" suggestions. Without them, only the LLM place suggestions
+    # are returned, same as before.
+    start_date: str | None = None
+    end_date: str | None = None
+    adults: int | None = Field(default=None, ge=1, le=20)
 
 
 class RecommendationResponse(BaseModel):
     recommendations: list[PlaceRecommendationSchema]
+    # Raw search_hotels() result ({city, hotels: [...]} or {error: ...}) —
+    # untyped like the public hotel-search endpoint already is, since it's
+    # just passed straight through to the same frontend HotelsResult shape.
+    hotels: dict | None = None

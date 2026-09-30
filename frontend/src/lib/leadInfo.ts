@@ -1,3 +1,5 @@
+import { isValidPhoneNumber } from "react-phone-number-input";
+
 /** Contact details captured once (name/email/phone, all required) before
  * the first PDF download, so there's a lead to follow up with — stored
  * client-side only and reused to pre-fill later downloads from this
@@ -45,5 +47,9 @@ export function isValidEmail(email: string): boolean {
 }
 
 export function isValidPhone(phone: string): boolean {
-  return phone.replace(/[^0-9]/g, "").length >= 7;
+  try {
+    return isValidPhoneNumber(phone);
+  } catch {
+    return false;
+  }
 }

@@ -5,6 +5,8 @@ import {
   Building2,
   Calendar,
   ChevronDown,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Loader2,
   MapPin,
   PenLine,
@@ -242,7 +244,12 @@ export default function ItineraryView({
   const days = structured
     ? sections.filter((s) => s.kind === "day").sort((a, b) => (a.dayNumber ?? 0) - (b.dayNumber ?? 0))
     : [];
-  const [openDay, setOpenDay] = useState<number | null>(days[0]?.dayNumber ?? null);
+  // Every day shown at once by default — the traveller sees the whole plan
+  // without clicking through it day by day. "Hide details" collapses back
+  // to the single-day accordion (one open at a time), which "Show full
+  // itinerary" restores.
+  const [allExpanded, setAllExpanded] = useState(true);
+  const [openDay, setOpenDay] = useState<number | null>(null);
 
   if (!structured) {
     return (
@@ -320,13 +327,43 @@ export default function ItineraryView({
 
       {days.length > 0 && (
         <div className="rounded-2xl border border-border bg-surface/60 p-3.5">
+          <div className="mb-2 flex justify-end">
+            <button
+              onClick={() => {
+                setAllExpanded((prev) => !prev);
+                setOpenDay(null);
+              }}
+              className="flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-1 text-[11px] font-medium text-muted transition hover:border-brand/40 hover:text-brand"
+            >
+              {allExpanded ? (
+                <>
+                  <ChevronsDownUp className="h-3.5 w-3.5" />
+                  Hide full itinerary
+                </>
+              ) : (
+                <>
+                  <ChevronsUpDown className="h-3.5 w-3.5" />
+                  Show full itinerary
+                </>
+              )}
+            </button>
+          </div>
           {days.map((d, i) => (
             <DayRow
               key={d.dayNumber}
               section={d}
               isLast={i === days.length - 1}
-              isOpen={openDay === d.dayNumber}
-              onToggle={() => setOpenDay((prev) => (prev === d.dayNumber ? null : d.dayNumber ?? null))}
+              isOpen={allExpanded || openDay === d.dayNumber}
+              onToggle={() => {
+                if (allExpanded) {
+                  // Drilling into one day from the full view — collapse
+                  // the rest back to the single-day accordion.
+                  setAllExpanded(false);
+                  setOpenDay(d.dayNumber ?? null);
+                } else {
+                  setOpenDay((prev) => (prev === d.dayNumber ? null : d.dayNumber ?? null));
+                }
+              }}
               onEditDay={onEditDay}
             />
           ))}

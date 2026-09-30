@@ -7,18 +7,21 @@ import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.config import settings
-from app.platform import analytics, repo
+from app.db import repository
+from app.platform import analytics, crypto, repo
 from app.platform.deps import CurrentUser, require_super_admin
 from app.platform.schemas import (
     ActiveToggle,
     AdminAgencyCreate,
     AdminAgencyUpdate,
     CreditAdjust,
+    DemoRequestUpdate,
     InvoiceCreate,
     PackageReview,
     PasswordReset,
     PlanCreate,
     PlanUpdate,
+    WhatsAppChannelConnect,
 )
 from app.platform.security import hash_password
 
@@ -70,6 +73,8 @@ async def _require_agency(agency_id: int) -> dict:
 @router.get("/agencies/{agency_id}")
 async def agency_detail(agency_id: int):
     agency = await _require_agency(agency_id)
+    whatsapp_channel = await repo.get_whatsapp_channel_by_agency(agency_id)
+    whatsapp_request = await repo.get_pending_whatsapp_request(agency_id)
     return {
         "agency": agency,
         "users": await repo.list_agency_users(agency_id),
@@ -77,6 +82,10 @@ async def agency_detail(agency_id: int):
         "invoices": await repo.list_invoices(agency_id=agency_id, limit=30),
         "packages": await repo.list_agency_packages(agency_id),
         "stats": await analytics.agency_stats(agency_id),
+        "whatsapp": {
+            "channel": repo.public_whatsapp_channel(whatsapp_channel),
+            "request_pending": whatsapp_request is not None,
+        },
     }
 
 
@@ -113,6 +122,122 @@ async def adjust_credits(agency_id: int, req: CreditAdjust, admin: CurrentUser =
     if balance is None:
         raise HTTPException(status_code=409, detail="That would take the balance below zero.")
     return {"agency": await repo.get_agency(agency_id)}
+
+
+# --- WhatsApp: connect on an agency's behalf, and the setup-request queue ------------
+
+@router.get("/whatsapp-requests")
+async def whatsapp_requests():
+    """Agencies that asked the platform team to set up their WhatsApp
+    number instead of doing it themselves (see agency.py's
+    /whatsapp/request) — connecting the channel below for that agency
+    marks its request fulfilled automatically."""
+    return {"requests": await repo.list_pending_whatsapp_requests()}
+
+
+@router.post("/whatsapp-requests/{agency_id}/dismiss")
+async def dismiss_whatsapp_request(agency_id: int):
+    await _require_agency(agency_id)
+    await repo.resolve_whatsapp_setup_request(agency_id, "dismissed")
+    return {"ok": True}
+
+
+@router.post("/agencies/{agency_id}/whatsapp", status_code=201)
+async def connect_agency_whatsapp(agency_id: int, req: WhatsAppChannelConnect):
+    """The admin-side counterpart to the agency's own self-service connect
+    (agency.py) — same underlying channel, same encryption, just entered
+    by the platform team on the agency's behalf instead of requiring the
+    agency to navigate Meta's developer console themselves."""
+    await _require_agency(agency_id)
+    if not (settings.whatsapp_webhook_enabled and settings.whatsapp_encryption_configured):
+        raise HTTPException(status_code=503, detail="WhatsApp isn't set up on this platform yet.")
+    try:
+        channel = await repo.upsert_whatsapp_channel(
+            agency_id,
+            phone_number_id=req.phone_number_id,
+            access_token_encrypted=crypto.encrypt_secret(req.access_token),
+            waba_id=req.waba_id,
+            display_phone_number=req.display_phone_number,
+            app_secret_encrypted=crypto.encrypt_secret(req.app_secret) if req.app_secret else None,
+        )
+    except asyncpg.UniqueViolationError:
+        raise HTTPException(status_code=409, detail="This WhatsApp phone number is already connected to another agency.")
+    await repo.resolve_whatsapp_setup_request(agency_id, "fulfilled")
+    return {"channel": repo.public_whatsapp_channel(channel)}
+
+
+@router.delete("/agencies/{agency_id}/whatsapp", status_code=204)
+async def disconnect_agency_whatsapp(agency_id: int):
+    await _require_agency(agency_id)
+    await repo.delete_whatsapp_channel(agency_id)
+
+
+# --- unified inquiry log: every lead, across every agency and channel ---------------
+
+@router.get("/leads")
+async def list_leads(
+    source: Literal["plan_download", "package_enquiry", "whatsapp"] | None = None,
+    status: Literal["new", "contacted", "quoted", "booked", "lost"] | None = None,
+    q: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
+    """Every customer touchpoint the platform knows about, in one place —
+    a WhatsApp conversation, a plan download, or a package enquiry, from
+    any agency. The single deliberately-not-tenant-scoped query in the
+    app; see repo.list_all_leads."""
+    rows, total = await repo.list_all_leads(source=source, status=status, q=q, limit=limit, offset=offset)
+    return {"leads": rows, "total": total}
+
+
+@router.get("/leads/{lead_id}")
+async def lead_detail(lead_id: int):
+    lead = await repo.get_lead_admin(lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return lead
+
+
+@router.get("/leads/{lead_id}/whatsapp")
+async def lead_whatsapp_conversation(lead_id: int):
+    conversation = await repo.get_whatsapp_conversation_by_lead_admin(lead_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="This lead has no WhatsApp conversation.")
+    messages = await repository.list_messages(conversation["thread_id"])
+    return {
+        "wa_id": conversation["wa_id"],
+        "contact_name": conversation["contact_name"],
+        "human_takeover": conversation["human_takeover"],
+        "messages": messages,
+    }
+
+
+# --- demo requests ----------------------------------------------------------------
+
+@router.get("/demo-requests")
+async def list_demo_requests(
+    status: Literal["new", "contacted", "scheduled", "completed", "dismissed"] | None = None,
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
+    rows, total = await repo.list_demo_requests(status=status, limit=limit, offset=offset)
+    return {"requests": rows, "total": total}
+
+
+@router.get("/demo-requests/{request_id}")
+async def demo_request_detail(request_id: int):
+    req = await repo.get_demo_request(request_id)
+    if req is None:
+        raise HTTPException(status_code=404, detail="Demo request not found")
+    return req
+
+
+@router.patch("/demo-requests/{request_id}")
+async def update_demo_request(request_id: int, req: DemoRequestUpdate):
+    updated = await repo.update_demo_request_status(request_id, req.status)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Demo request not found")
+    return updated
 
 
 # --- dashboard users (client authentication) ------------------------------------------

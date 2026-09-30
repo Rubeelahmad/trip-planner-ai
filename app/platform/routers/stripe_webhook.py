@@ -14,11 +14,55 @@ import stripe
 from fastapi import APIRouter, Header, HTTPException, Request
 
 from app.config import settings
-from app.platform import repo, stripe_gateway
+from app.platform import crypto, repo, stripe_gateway
+from app.platform.whatsapp_gateway import WhatsAppSendError, send_text_message
 
 logger = logging.getLogger("trip_planner.platform.stripe_webhook")
 
 router = APIRouter(prefix="/api/stripe", tags=["stripe"])
+
+
+async def _apply_lead_booking_payment(session: dict, event: dict) -> None:
+    """Applies a paid WhatsApp "Book Now" Checkout Session to its lead and
+    confirms the booking back over WhatsApp. Never raises — a booking
+    payment must not be lost to a webhook retry loop over something
+    non-critical like the confirmation text failing to send, and the DB
+    write itself (mark_lead_booked_via_stripe) is idempotent per session id
+    so a genuine retry is always safe to just repeat."""
+    session_id = session.get("id")
+    amount_total = session.get("amount_total")
+    currency = (session.get("currency") or "usd").upper()
+    if not session_id or amount_total is None:
+        logger.error("checkout.session.completed booking payment missing id/amount_total (session %s)", session_id)
+        return
+
+    commission_cents = round(amount_total * settings.booking_commission_bps / 10_000)
+    try:
+        lead = await repo.mark_lead_booked_via_stripe(
+            session_id=session_id,
+            booking_value_cents=amount_total,
+            booking_currency=currency,
+            commission_cents=commission_cents,
+            payment_intent_id=session.get("payment_intent"),
+        )
+    except Exception:  # noqa: BLE001 — a DB hiccup should make Stripe retry
+        logger.exception("failed to apply booking payment for session %s", session_id)
+        raise HTTPException(status_code=500, detail="Temporary error — please retry.")
+
+    if lead is None:
+        return
+
+    try:
+        channel = await repo.get_whatsapp_channel_by_agency(lead["agency_id"])
+        conversation = await repo.get_whatsapp_conversation_by_lead_admin(lead["id"])
+        if channel and conversation:
+            access_token = crypto.decrypt_secret(channel["access_token_encrypted"])
+            await send_text_message(
+                phone_number_id=channel["phone_number_id"], access_token=access_token, to=conversation["wa_id"],
+                text="Payment received — your trip is booked! ✅ We'll be in touch with your confirmation details shortly.",
+            )
+    except (WhatsAppSendError, ValueError):
+        logger.exception("failed to send WhatsApp booking confirmation for lead_id=%s", lead["id"])
 
 
 @router.post("/webhook")
@@ -45,20 +89,27 @@ async def webhook(request: Request, stripe_signature: str | None = Header(defaul
 
     if event["type"] == "checkout.session.completed":
         session = event["data"]["object"]
-        invoice_id_raw = (session.get("metadata") or {}).get("invoice_id") or session.get("client_reference_id")
-        if not invoice_id_raw:
-            logger.error("checkout.session.completed with no invoice_id in metadata (session %s)", session.get("id"))
-            return {"received": True}  # nothing we can act on; don't ask Stripe to retry forever
-        try:
-            invoice_id = int(invoice_id_raw)
-        except (TypeError, ValueError):
-            logger.error("checkout.session.completed with unparseable invoice_id %r", invoice_id_raw)
-            return {"received": True}
+        metadata = session.get("metadata") or {}
 
         if session.get("payment_status") != "paid":
             # e.g. an async payment method still pending — wait for the
             # subsequent event (Stripe sends another completed/updated
             # event once it actually settles) rather than granting credits early.
+            return {"received": True}
+
+        booking_lead_id_raw = metadata.get("booking_lead_id")
+        if booking_lead_id_raw:
+            await _apply_lead_booking_payment(session, event)
+            return {"received": True}
+
+        invoice_id_raw = metadata.get("invoice_id") or session.get("client_reference_id")
+        if not invoice_id_raw:
+            logger.error("checkout.session.completed with no invoice_id/booking_lead_id in metadata (session %s)", session.get("id"))
+            return {"received": True}  # nothing we can act on; don't ask Stripe to retry forever
+        try:
+            invoice_id = int(invoice_id_raw)
+        except (TypeError, ValueError):
+            logger.error("checkout.session.completed with unparseable invoice_id %r", invoice_id_raw)
             return {"received": True}
 
         try:
