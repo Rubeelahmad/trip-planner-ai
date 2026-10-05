@@ -71,10 +71,12 @@ async def human_approval(state: AgentState) -> Command:
     payload = _build_payload(state)
     decision = interrupt(payload)
     while not _is_valid_decision(decision, state):
-        payload = _build_payload(
-            state,
-            error="Please choose approve, revise (with feedback), or pick a different option.",
+        error = (
+            "يرجى اختيار الموافقة، أو طلب تعديل (مع ملاحظاتك)، أو اختيار خيار مختلف."
+            if state.get("language") == "ar"
+            else "Please choose approve, revise (with feedback), or pick a different option."
         )
+        payload = _build_payload(state, error=error)
         decision = interrupt(payload)
 
     kind = decision["decision"]

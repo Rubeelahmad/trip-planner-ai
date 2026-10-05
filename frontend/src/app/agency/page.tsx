@@ -46,16 +46,11 @@ import {
   type Period,
 } from "@/components/agency/insights/shared";
 import { agencyApi, type Agency, type AgencyOverview } from "@/lib/b2bApi";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { useApi } from "@/lib/useApi";
 import { formatCompact, formatNumber, percentChange, rate } from "@/lib/format";
 
 const LOW_CREDIT_THRESHOLD = 20;
-
-const TRAFFIC_SERIES: ChartSeries[] = [
-  { key: "visitors", label: "Visitors", color: CHART_COLORS.sky },
-  { key: "searches", label: "AI searches", color: CHART_COLORS.brand },
-  { key: "downloads", label: "PDF downloads", color: CHART_COLORS.accent },
-];
 
 /** Hide the zero-vs-zero "0%" badge; keep "New" (null) and real changes. */
 function kpiDelta(current: number, previous: number): number | null | undefined {
@@ -68,6 +63,7 @@ function yTick(value: number): string {
 }
 
 export default function AgencyOverviewPage() {
+  const { t } = useLanguage();
   const { user, agency: sessionAgency, setAgency, isAgencyAdmin } = useDashboard();
   const [days, setDays] = useState<Period>(30);
 
@@ -89,14 +85,14 @@ export default function AgencyOverviewPage() {
     <div>
       <PageHeader
         eyebrow={agency?.name}
-        title={`Welcome back, ${firstName(user.full_name, user.email)}`}
-        description={`Here's how travellers used your AI planner over the last ${days} days.`}
+        title={`${t("overview.welcomeBack")}, ${firstName(user.full_name, user.email)}`}
+        description={`${t("overview.description")} ${days}${t("overview.days")}.`}
         actions={
           <>
             <PeriodTabs value={days} onChange={setDays} />
             {agency && (
               <ButtonLink href={plannerUrl(agency.public_key)} newTab icon={ExternalLink}>
-                Open my AI planner
+                {t("overview.openPlanner")}
               </ButtonLink>
             )}
           </>
@@ -126,38 +122,31 @@ export default function AgencyOverviewPage() {
 }
 
 function CreditAlert({ agency, isAgencyAdmin }: { agency: Agency; isAgencyAdmin: boolean }) {
+  const { t } = useLanguage();
   if (agency.status !== "active") return null;
   const balance = agency.credits_balance;
   if (balance >= LOW_CREDIT_THRESHOLD) return null;
   const cta = (
     <ButtonLink href="/agency/billing" variant={balance <= 0 ? "primary" : "secondary"} size="sm" icon={Coins}>
-      {isAgencyAdmin ? "Buy credits" : "View billing"}
+      {isAgencyAdmin ? t("overview.buyCredits") : t("overview.viewBilling")}
     </ButtonLink>
   );
   return (
     <div className="mb-6">
       {balance <= 0 ? (
-        <Notice
-          tone="danger"
-          icon={Ban}
-          title="Your AI planner is paused — travellers are asked to contact you directly"
-          action={cta}
-        >
-          You&apos;ve used all of your credits, so new AI trip searches and plan downloads are switched off.{" "}
-          {isAgencyAdmin
-            ? "Choose a plan or credit pack to get your planner running again."
-            : "Ask an agency admin to top up your credits."}
+        <Notice tone="danger" icon={Ban} title={t("overview.pausedTitle")} action={cta}>
+          {t("overview.pausedBody")}{" "}
+          {isAgencyAdmin ? t("overview.pausedCtaAdmin") : t("overview.pausedCtaAgent")}
         </Notice>
       ) : (
         <Notice
           tone="warning"
           icon={TriangleAlert}
-          title={`Only ${formatNumber(balance)} credit${balance === 1 ? "" : "s"} left`}
+          title={`${t("overview.creditsLeft")} ${formatNumber(balance)}`}
           action={cta}
         >
-          AI trip searches and plan downloads use credits. When they run out your planner pauses and travellers are
-          asked to contact you directly.{" "}
-          {isAgencyAdmin ? "Top up now to avoid missing leads." : "Let an agency admin know it's time to top up."}
+          {t("overview.lowCreditsBody")}{" "}
+          {isAgencyAdmin ? t("overview.lowCreditsCtaAdmin") : t("overview.lowCreditsCtaAgent")}
         </Notice>
       )}
     </div>
@@ -165,9 +154,16 @@ function CreditAlert({ agency, isAgencyAdmin }: { agency: Agency; isAgencyAdmin:
 }
 
 function OverviewBody({ overview, isAgencyAdmin }: { overview: AgencyOverview; isAgencyAdmin: boolean }) {
+  const { t } = useLanguage();
   const { current: c, previous: p, days, agency } = overview;
   const noActivityYet = c.sessions === 0 && p.sessions === 0 && overview.recent_activity.length === 0;
-  const periodHint = `vs previous ${days}d`;
+  const periodHint = `${t("overview.vsPrevious")} ${days}d`;
+
+  const TRAFFIC_SERIES: ChartSeries[] = [
+    { key: "visitors", label: t("overview.visitors"), color: CHART_COLORS.sky },
+    { key: "searches", label: t("overview.aiSearches"), color: CHART_COLORS.brand },
+    { key: "downloads", label: t("overview.pdfDownloads"), color: CHART_COLORS.accent },
+  ];
 
   const kpis: {
     label: string;
@@ -177,18 +173,18 @@ function OverviewBody({ overview, isAgencyAdmin }: { overview: AgencyOverview; i
     tone: "brand" | "success" | "warning" | "info" | "accent";
     hint?: string;
   }[] = [
-    { label: "Unique visitors", value: c.unique_visitors, previous: p.unique_visitors, icon: Users, tone: "brand" },
-    { label: "AI trip searches", value: c.trip_searches, previous: p.trip_searches, icon: Sparkles, tone: "accent" },
-    { label: "Plans generated", value: c.plans_generated, previous: p.plans_generated, icon: MapIcon, tone: "info" },
-    { label: "PDF downloads", value: c.plans_downloaded, previous: p.plans_downloaded, icon: FileDown, tone: "success" },
-    { label: "New leads", value: c.new_leads, previous: p.new_leads, icon: UserPlus, tone: "brand" },
+    { label: t("overview.uniqueVisitors"), value: c.unique_visitors, previous: p.unique_visitors, icon: Users, tone: "brand" },
+    { label: t("overview.aiSearches"), value: c.trip_searches, previous: p.trip_searches, icon: Sparkles, tone: "accent" },
+    { label: t("overview.plansGenerated"), value: c.plans_generated, previous: p.plans_generated, icon: MapIcon, tone: "info" },
+    { label: t("overview.pdfDownloads"), value: c.plans_downloaded, previous: p.plans_downloaded, icon: FileDown, tone: "success" },
+    { label: t("overview.newLeads"), value: c.new_leads, previous: p.new_leads, icon: UserPlus, tone: "brand" },
     {
-      label: "Credits used",
+      label: t("overview.creditsUsed"),
       value: c.credits_used,
       previous: p.credits_used,
       icon: Coins,
       tone: "warning",
-      hint: `Balance ${formatNumber(agency.credits_balance)}`,
+      hint: `${t("overview.balance")} ${formatNumber(agency.credits_balance)}`,
     },
   ];
 
@@ -230,8 +226,8 @@ function OverviewBody({ overview, isAgencyAdmin }: { overview: AgencyOverview; i
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader
-            title="Traffic & engagement"
-            description={`Daily visitors, AI searches and plan downloads · last ${days} days`}
+            title={t("overview.trafficTitle")}
+            description={`${t("overview.trafficDescription")} · ${t("overview.last")} ${days} ${t("overview.days")}`}
             icon={TrendingUp}
           />
           <div className="mb-3">
@@ -242,7 +238,7 @@ function OverviewBody({ overview, isAgencyAdmin }: { overview: AgencyOverview; i
             {!chartHasData && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <p className="rounded-full border border-border bg-surface px-3 py-1.5 text-xs text-muted shadow-sm">
-                  No traveller activity in this period yet
+                  {t("overview.noActivity")}
                 </p>
               </div>
             )}
@@ -250,23 +246,23 @@ function OverviewBody({ overview, isAgencyAdmin }: { overview: AgencyOverview; i
         </Card>
 
         <Card>
-          <CardHeader title="Conversion funnel" description="From first visit to downloaded plan" icon={Target} />
+          <CardHeader title={t("overview.funnelTitle")} description={t("overview.funnelDescription")} icon={Target} />
           <div className="mb-5 rounded-xl bg-linear-to-br from-brand/8 to-accent/8 px-4 py-3.5">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">Visitor-to-lead rate</p>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">{t("overview.conversionRate")}</p>
             <p className="mt-0.5 text-3xl font-bold tracking-tight tabular-nums">
               {rate(c.new_leads, c.unique_visitors)}
             </p>
             <p className="mt-0.5 text-xs text-muted tabular-nums">
-              {formatNumber(c.new_leads)} new lead{c.new_leads === 1 ? "" : "s"} from {formatNumber(c.unique_visitors)}{" "}
-              visitor{c.unique_visitors === 1 ? "" : "s"}
+              {formatNumber(c.new_leads)} {t("overview.newLeadsFrom")} {formatNumber(c.unique_visitors)}{" "}
+              {t("overview.visitorsLower")}
             </p>
           </div>
           <FunnelChart
             steps={[
-              { label: "Visitors", value: c.unique_visitors },
-              { label: "AI searches", value: c.trip_searches },
-              { label: "Plans generated", value: c.plans_generated },
-              { label: "Downloads", value: c.plans_downloaded },
+              { label: t("overview.visitors"), value: c.unique_visitors },
+              { label: t("overview.aiSearches"), value: c.trip_searches },
+              { label: t("overview.plansGenerated"), value: c.plans_generated },
+              { label: t("overview.downloads"), value: c.plans_downloaded },
             ]}
           />
         </Card>
@@ -275,15 +271,15 @@ function OverviewBody({ overview, isAgencyAdmin }: { overview: AgencyOverview; i
       <div className="grid gap-4 lg:grid-cols-3">
         <Card>
           <CardHeader
-            title="Top destinations"
-            description={`By AI searches · last ${days} days`}
+            title={t("overview.topDestinations")}
+            description={`${t("overview.byAiSearches")} · ${t("overview.last")} ${days} ${t("overview.days")}`}
             icon={MapPin}
           />
           {overview.top_destinations.length === 0 ? (
             <EmptyState
               icon={MapPin}
-              title="No destinations yet"
-              description="Where travellers want to go appears here once they start planning with AI."
+              title={t("overview.noDestinationsTitle")}
+              description={t("overview.noDestinationsBody")}
               className="py-8"
             />
           ) : (
@@ -291,7 +287,7 @@ function OverviewBody({ overview, isAgencyAdmin }: { overview: AgencyOverview; i
               items={overview.top_destinations.map((d) => ({
                 label: d.destination,
                 value: d.searches,
-                secondary: `${formatNumber(d.converted)} converted`,
+                secondary: `${formatNumber(d.converted)} ${t("overview.converted")}`,
               }))}
               formatValue={formatNumber}
             />
@@ -300,27 +296,27 @@ function OverviewBody({ overview, isAgencyAdmin }: { overview: AgencyOverview; i
 
         <Card>
           <CardHeader
-            title="Lead pipeline"
-            description="All leads, by status"
+            title={t("overview.leadPipeline")}
+            description={t("overview.leadPipelineDescription")}
             icon={ChartPie}
             action={
               <Link href="/agency/leads" className="text-xs font-semibold text-brand hover:underline">
-                View leads →
+                {t("overview.viewLeads")} →
               </Link>
             }
           />
           {leadTotal === 0 ? (
             <EmptyState
               icon={UserPlus}
-              title="No leads yet"
-              description="Travellers become leads when they download a plan or enquire about a package."
+              title={t("overview.noLeadsTitle")}
+              description={t("overview.noLeadsBody")}
               className="py-8"
             />
           ) : (
             <DonutChart
               segments={leadSegments}
               centerValue={formatNumber(leadTotal)}
-              centerLabel={leadTotal === 1 ? "lead" : "leads"}
+              centerLabel={leadTotal === 1 ? t("overview.lead") : t("overview.leads")}
             />
           )}
         </Card>

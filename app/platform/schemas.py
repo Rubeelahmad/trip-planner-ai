@@ -155,6 +155,15 @@ class ProposalSend(BaseModel):
     itinerary_text: str = Field(default="", max_length=20000)
 
 
+class ProposalSendAll(BaseModel):
+    """Same idea as ProposalSend, but for every tier at once — one PDF per
+    tier, bundled into a single WhatsApp message so the traveler can
+    compare Budget/Comfort/Premium side by side instead of getting three
+    separate messages."""
+    destination: str = Field(min_length=1, max_length=200)
+    proposals: list[ProposalSend] = Field(min_length=1, max_length=5)
+
+
 def _v_gallery(v: list[str]) -> list[str]:
     # Entries are our own storage.save_bytes() URLs (from the upload
     # endpoint), not user-typed text, so no URL normalization is needed —
@@ -262,12 +271,18 @@ class WhatsAppChannelConnect(BaseModel):
     """Self-service "connect your WhatsApp number" — the agency gets these
     values from their own Meta Business/App dashboard (see the setup guide
     linked in the settings UI) and pastes them in here. access_token is
-    encrypted before it's ever written to Postgres (app/platform/crypto.py)."""
+    encrypted before it's ever written to Postgres (app/platform/crypto.py).
+    app_secret is required (not optional) because the inbound webhook
+    (routers/whatsapp.py) only verifies Meta's X-Hub-Signature-256 header
+    when a channel has one on file — a channel connected without it would
+    accept any POST claiming to be from that phone_number_id with zero
+    signature check, letting an attacker inject fake inbound
+    messages/leads for that agency."""
     phone_number_id: str = Field(min_length=5, max_length=40)
     access_token: str = Field(min_length=10, max_length=4000)
     waba_id: str | None = Field(default=None, max_length=40)
     display_phone_number: str | None = Field(default=None, max_length=40)
-    app_secret: str | None = Field(default=None, max_length=200)
+    app_secret: str = Field(min_length=10, max_length=200)
 
 
 class WhatsAppRequestCreate(BaseModel):

@@ -25,6 +25,7 @@ import {
   type ItinerarySection,
 } from "@/lib/itinerary";
 import type { TripRequestData } from "@/lib/chatApi";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 export type EditDayHandler = (dayNumber: number, title: string, instruction: string) => void;
 
@@ -34,20 +35,6 @@ const SECTION_ICON: Record<string, React.ReactNode> = {
   budget: <Wallet className="h-4 w-4" />,
   other: <Sparkles className="h-4 w-4" />,
 };
-
-const SECTION_LABEL: Record<string, string> = {
-  flights: "Getting there",
-  hotels: "Where to stay",
-  budget: "Budget",
-};
-
-const QUICK_EDIT_SUGGESTIONS = [
-  "Make this day more relaxed, with fewer activities",
-  "Add more cultural or historical experiences",
-  "Make this day more budget-friendly",
-  "Add more outdoor or nature activities",
-  "Suggest a different neighborhood for this day",
-];
 
 function Prose({ markdown }: { markdown: string }) {
   return (
@@ -68,8 +55,17 @@ function DayEditor({
   onEditDay: EditDayHandler;
   onDone: () => void;
 }) {
+  const { t } = useLanguage();
   const [instruction, setInstruction] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const quickEditSuggestions = [
+    t("itinerary.suggestionRelaxed"),
+    t("itinerary.suggestionCultural"),
+    t("itinerary.suggestionBudget"),
+    t("itinerary.suggestionOutdoor"),
+    t("itinerary.suggestionNeighborhood"),
+  ];
 
   function submit(text: string) {
     if (!text.trim() || submitting) return;
@@ -80,9 +76,9 @@ function DayEditor({
 
   return (
     <div className="mt-3 space-y-2 rounded-xl border border-dashed border-brand/30 bg-brand/5 p-3">
-      <p className="text-xs font-medium text-muted">Want something different for this day?</p>
+      <p className="text-xs font-medium text-muted">{t("itinerary.wantDifferent")}</p>
       <div className="flex flex-wrap gap-1.5">
-        {QUICK_EDIT_SUGGESTIONS.map((s) => (
+        {quickEditSuggestions.map((s) => (
           <button
             key={s}
             onClick={() => submit(s)}
@@ -103,7 +99,7 @@ function DayEditor({
         <input
           value={instruction}
           onChange={(e) => setInstruction(e.target.value)}
-          placeholder="Or type your own change…"
+          placeholder={t("itinerary.typeOwnChange")}
           disabled={submitting}
           className="flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs outline-none focus:border-brand focus:ring-2 focus:ring-brand/20"
         />
@@ -112,7 +108,7 @@ function DayEditor({
           disabled={submitting || !instruction.trim()}
           className="flex items-center gap-1 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-brand-foreground shadow-sm transition hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Update"}
+          {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t("itinerary.update")}
         </button>
       </form>
     </div>
@@ -132,8 +128,9 @@ function DayRow({
   onToggle: () => void;
   onEditDay?: EditDayHandler;
 }) {
+  const { t } = useLanguage();
   const [editing, setEditing] = useState(false);
-  const title = section.title?.replace(/^day\s*\d+\s*[:\-–]?\s*/i, "") || "Plans";
+  const title = section.title?.replace(/^day\s*\d+\s*[:\-–]?\s*/i, "") || t("itinerary.plansFallback");
 
   return (
     <div className="flex gap-3">
@@ -158,7 +155,7 @@ function DayRow({
         >
           <span className="min-w-0">
             <span className="block text-[10px] font-semibold uppercase tracking-wide text-muted">
-              Day {section.dayNumber}
+              {t("itinerary.day")} {section.dayNumber}
             </span>
             <span className="block truncate text-sm font-semibold">{title}</span>
           </span>
@@ -177,7 +174,7 @@ function DayRow({
                 className="mt-2 flex items-center gap-1.5 text-xs font-medium text-brand hover:underline"
               >
                 <PenLine className="h-3.5 w-3.5" />
-                Edit this day
+                {t("itinerary.editThisDay")}
               </button>
             )}
             {onEditDay && editing && (
@@ -196,8 +193,14 @@ function DayRow({
 }
 
 function InfoCard({ section }: { section: ItinerarySection }) {
+  const { t } = useLanguage();
+  const sectionLabel: Record<string, string> = {
+    flights: t("itinerary.gettingThere"),
+    hotels: t("itinerary.whereToStay"),
+    budget: t("itinerary.budget"),
+  };
   const icon = SECTION_ICON[section.kind] ?? SECTION_ICON.other;
-  const label = SECTION_LABEL[section.kind] ?? section.title ?? "Notes";
+  const label = sectionLabel[section.kind] ?? section.title ?? t("itinerary.notes");
   return (
     <div className="rounded-2xl border border-border bg-surface p-4 shadow-sm">
       <div className="mb-2.5 flex items-center gap-2">
@@ -209,7 +212,7 @@ function InfoCard({ section }: { section: ItinerarySection }) {
       {section.body.trim() ? (
         <Prose markdown={section.body} />
       ) : (
-        <p className="text-xs italic text-muted">No details provided.</p>
+        <p className="text-xs italic text-muted">{t("itinerary.noDetailsProvided")}</p>
       )}
     </div>
   );
@@ -239,6 +242,7 @@ export default function ItineraryView({
    * sitting in its own separate full-width block underneath. */
   extraInfoCard?: React.ReactNode;
 }) {
+  const { t } = useLanguage();
   const sections = parseItinerary(markdown);
   const structured = looksLikeStructuredItinerary(sections);
   const days = structured
@@ -273,7 +277,7 @@ export default function ItineraryView({
         <div className="overflow-hidden rounded-2xl bg-linear-to-br from-brand to-brand-hover px-5 py-4 shadow-sm">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-brand-foreground/80">
             <Sparkles className="h-3.5 w-3.5" />
-            Your trip itinerary
+            {t("itinerary.yourTripItinerary")}
           </div>
           <h3 className="mt-1 flex items-center gap-2 text-xl font-bold leading-tight text-brand-foreground">
             <MapPin className="h-5 w-5 shrink-0" />
@@ -281,12 +285,12 @@ export default function ItineraryView({
           </h3>
           <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-brand-foreground/90">
             {tripRequest.origin && (
-              <span className="flex items-center gap-1.5" title={tripRequest.origin_auto_detected ? "Guessed from your location — say a different city any time to change it." : undefined}>
+              <span className="flex items-center gap-1.5" title={tripRequest.origin_auto_detected ? t("itinerary.originDetectedTooltip") : undefined}>
                 <Plane className="h-3.5 w-3.5" />
-                From {tripRequest.origin}
+                {t("itinerary.from")} {tripRequest.origin}
                 {tripRequest.origin_auto_detected && (
                   <span className="rounded-full bg-brand-foreground/15 px-1.5 py-0.5 text-[10px] font-medium normal-case">
-                    detected
+                    {t("itinerary.originDetected")}
                   </span>
                 )}
               </span>
@@ -300,19 +304,19 @@ export default function ItineraryView({
             )}
             {typeof tripRequest.duration_days === "number" && (
               <span className="rounded-full bg-brand-foreground/15 px-2.5 py-1 font-medium">
-                {tripRequest.duration_days} day{tripRequest.duration_days === 1 ? "" : "s"}
+                {tripRequest.duration_days} {tripRequest.duration_days === 1 ? t("itinerary.dayCountSingular") : t("itinerary.dayCountPlural")}
               </span>
             )}
             {typeof tripRequest.adults === "number" && (
               <span className="flex items-center gap-1.5">
                 <Users className="h-3.5 w-3.5" />
-                {tripRequest.adults} traveler{tripRequest.adults === 1 ? "" : "s"}
+                {tripRequest.adults} {tripRequest.adults === 1 ? t("itinerary.travelerSingular") : t("itinerary.travelerPlural")}
               </span>
             )}
             {budgetHighlight && (
               <span className="flex items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1 font-semibold text-brand">
                 <Wallet className="h-3.5 w-3.5" />
-                Est. {budgetHighlight}
+                {t("itinerary.est")} {budgetHighlight}
               </span>
             )}
           </div>
@@ -338,12 +342,12 @@ export default function ItineraryView({
               {allExpanded ? (
                 <>
                   <ChevronsDownUp className="h-3.5 w-3.5" />
-                  Hide full itinerary
+                  {t("itinerary.hideFullItinerary")}
                 </>
               ) : (
                 <>
                   <ChevronsUpDown className="h-3.5 w-3.5" />
-                  Show full itinerary
+                  {t("itinerary.showFullItinerary")}
                 </>
               )}
             </button>

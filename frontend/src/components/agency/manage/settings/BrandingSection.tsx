@@ -16,15 +16,7 @@ import {
   UrlImagePreview,
 } from "@/components/agency/manage/shared";
 import BrandPreview, { contrastWithWhite } from "@/components/agency/manage/settings/BrandPreview";
-
-const PRESETS: { hex: string; name: string }[] = [
-  { hex: "#d6136c", name: "Plan To Travel pink" },
-  { hex: "#e8590c", name: "Sunset orange" },
-  { hex: "#0e7c86", name: "Lagoon teal" },
-  { hex: "#1d4ed8", name: "Ocean blue" },
-  { hex: "#6d28d9", name: "Royal violet" },
-  { hex: "#15803d", name: "Palm green" },
-];
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 type SettingsBody = Parameters<typeof agencyApi.updateSettings>[0];
 type FieldName = "name" | "color" | "logo" | "website" | "phone";
@@ -54,23 +46,23 @@ function normalizeHex(raw: string): string {
   return HEX_COLOR_RE.test(withHash) ? withHash.toLowerCase() : v;
 }
 
-function validate(v: Values) {
+function validate(v: Values, t: (key: string) => string) {
   const errors: Partial<Record<FieldName, string>> = {};
   const name = v.name.trim();
-  if (!name) errors.name = "Enter your agency's name.";
-  else if (name.length < 2) errors.name = "Use at least 2 characters.";
-  else if (name.length > 120) errors.name = "Keep the name to 120 characters or fewer.";
+  if (!name) errors.name = t("settings.branding.errorNameRequired");
+  else if (name.length < 2) errors.name = t("settings.branding.errorNameTooShort");
+  else if (name.length > 120) errors.name = t("settings.branding.errorNameTooLong");
 
   const color = normalizeHex(v.color);
-  if (!HEX_COLOR_RE.test(color)) errors.color = "Use a hex colour like #d6136c.";
+  if (!HEX_COLOR_RE.test(color)) errors.color = t("settings.branding.errorColor");
 
   const logo = normalizeUrl(v.logo);
-  if (logo.error) errors.logo = "Enter a full image link, e.g. https://…/logo.png.";
+  if (logo.error) errors.logo = t("settings.branding.errorLogo");
   const website = normalizeUrl(v.website);
-  if (website.error) errors.website = "Enter a valid website address, e.g. youragency.com.";
+  if (website.error) errors.website = t("settings.branding.errorWebsite");
 
   const phone = v.phone.trim();
-  if (phone && !isValidPhoneNumber(phone)) errors.phone = "Enter a valid phone number, including the country code.";
+  if (phone && !isValidPhoneNumber(phone)) errors.phone = t("settings.branding.errorPhone");
 
   return {
     errors,
@@ -103,6 +95,15 @@ export default function BrandingSection({
   canManage: boolean;
   onSaved: (agency: Agency) => void;
 }) {
+  const { t } = useLanguage();
+  const PRESETS: { hex: string; name: string }[] = [
+    { hex: "#d6136c", name: t("settings.branding.presetPink") },
+    { hex: "#e8590c", name: t("settings.branding.presetOrange") },
+    { hex: "#0e7c86", name: t("settings.branding.presetTeal") },
+    { hex: "#1d4ed8", name: t("settings.branding.presetBlue") },
+    { hex: "#6d28d9", name: t("settings.branding.presetViolet") },
+    { hex: "#15803d", name: t("settings.branding.presetGreen") },
+  ];
   const uid = useId();
   const id = (f: FieldName) => `${uid}-${f}`;
   const [values, setValues] = useState<Values>(() => valuesFrom(agency));
@@ -113,12 +114,12 @@ export default function BrandingSection({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const save = useMutation(agencyApi.updateSettings);
 
-  const { errors, next } = validate(values);
+  const { errors, next } = validate(values, t);
   const body = changes(next, agency);
   const dirty = Object.keys(body).length > 0;
   const valid = Object.keys(errors).length === 0;
   const show = (f: FieldName) => (submitted || touched[f] ? errors[f] ?? null : null);
-  const blur = (f: FieldName) => () => setTouched((t) => ({ ...t, [f]: true }));
+  const blur = (f: FieldName) => () => setTouched((prev) => ({ ...prev, [f]: true }));
   const set = (k: keyof Values) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setValues((v) => ({ ...v, [k]: e.target.value }));
   const setValue = (k: keyof Values) => (value: string) => setValues((v) => ({ ...v, [k]: value }));
@@ -164,9 +165,9 @@ export default function BrandingSection({
     try {
       const { url } = await agencyApi.uploadFile(file);
       setValues((v) => ({ ...v, logo: url }));
-      setTouched((t) => ({ ...t, logo: true }));
+      setTouched((prev) => ({ ...prev, logo: true }));
     } catch (err) {
-      setUploadError(err instanceof ApiError ? err.message : "Could not upload that file. Please try again.");
+      setUploadError(err instanceof ApiError ? err.message : t("settings.branding.uploadErrorDefault"));
     } finally {
       setUploadingLogo(false);
     }
@@ -176,15 +177,15 @@ export default function BrandingSection({
     <Card>
       <CardHeader
         icon={Palette}
-        title="Branding"
-        description="How your planner looks to travellers — on your website, in the floating widget and on shared links."
+        title={t("settings.branding.title")}
+        description={t("settings.branding.description")}
       />
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,400px)]">
         <form onSubmit={submit} noValidate>
           <fieldset disabled={!canManage || save.busy} className="space-y-5">
-            <legend className="sr-only">Branding details</legend>
+            <legend className="sr-only">{t("settings.branding.legend")}</legend>
 
-            <Field label="Agency name" htmlFor={id("name")} error={show("name")} hint="Shown in your planner's header.">
+            <Field label={t("settings.branding.nameLabel")} htmlFor={id("name")} error={show("name")} hint={t("settings.branding.nameHint")}>
               <Input
                 id={id("name")}
                 value={values.name}
@@ -197,23 +198,23 @@ export default function BrandingSection({
             </Field>
 
             <Field
-              label="Brand colour"
+              label={t("settings.branding.colorLabel")}
               htmlFor={id("color")}
               error={show("color")}
-              hint="Used for buttons, tabs and the floating launcher."
+              hint={t("settings.branding.colorHint")}
             >
               <div className="flex flex-wrap items-center gap-3">
                 <label
                   className="relative h-10 w-12 shrink-0 cursor-pointer overflow-hidden rounded-xl border border-border"
                   style={{ background: previewColor }}
                 >
-                  <span className="sr-only">Pick a brand colour</span>
+                  <span className="sr-only">{t("settings.branding.pickColorSr")}</span>
                   <input
                     type="color"
                     value={previewColor}
                     onChange={(e) => {
                       setValues((v) => ({ ...v, color: e.target.value }));
-                      setTouched((t) => ({ ...t, color: true }));
+                      setTouched((prev) => ({ ...prev, color: true }));
                     }}
                     className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                   />
@@ -224,7 +225,7 @@ export default function BrandingSection({
                   onChange={set("color")}
                   onBlur={() => {
                     setValues((v) => ({ ...v, color: normalizeHex(v.color) }));
-                    setTouched((t) => ({ ...t, color: true }));
+                    setTouched((prev) => ({ ...prev, color: true }));
                   }}
                   maxLength={7}
                   spellCheck={false}
@@ -232,7 +233,7 @@ export default function BrandingSection({
                   className="w-28 font-mono uppercase"
                   aria-describedby={`${uid}-swatches`}
                 />
-                <div id={`${uid}-swatches`} className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Preset colours">
+                <div id={`${uid}-swatches`} className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("settings.branding.presetColorsGroup")}>
                   {PRESETS.map((preset) => {
                     const selected = previewColor.toLowerCase() === preset.hex;
                     return (
@@ -241,9 +242,9 @@ export default function BrandingSection({
                         type="button"
                         onClick={() => {
                           setValues((v) => ({ ...v, color: preset.hex }));
-                          setTouched((t) => ({ ...t, color: true }));
+                          setTouched((prev) => ({ ...prev, color: true }));
                         }}
-                        aria-label={`Use ${preset.name} (${preset.hex})`}
+                        aria-label={`${t("settings.branding.usePresetPrefix")} ${preset.name} (${preset.hex})`}
                         aria-pressed={selected}
                         title={preset.name}
                         className={clsx(
@@ -262,20 +263,20 @@ export default function BrandingSection({
             {!errors.color && contrast < 3 && (
               <p className="-mt-3 flex items-start gap-1.5 text-[11px] text-warning">
                 <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" />
-                White text on this colour is hard to read ({contrast.toFixed(1)}:1). A deeper shade keeps buttons legible.
+                {t("settings.branding.contrastWarning").replace("{ratio}", contrast.toFixed(1))}
               </p>
             )}
 
             <Field
               label={
                 <>
-                  Logo URL <span className="font-normal text-muted">(optional)</span>
+                  {t("settings.branding.logoLabel")} <span className="font-normal text-muted">{t("settings.branding.optional")}</span>
                 </>
               }
               htmlFor={id("logo")}
               error={show("logo")}
               hint={
-                show("logo") ? undefined : "A square PNG or SVG on a public link works best. Leave empty to show your initials."
+                show("logo") ? undefined : t("settings.branding.logoHint")
               }
             >
               <div className="space-y-2.5">
@@ -288,7 +289,7 @@ export default function BrandingSection({
                     value={values.logo}
                     onChange={set("logo")}
                     onBlur={blur("logo")}
-                    placeholder="https://…/logo.png, or upload one →"
+                    placeholder={t("settings.branding.logoPlaceholder")}
                     error={show("logo")}
                     className="flex-1"
                   />
@@ -306,23 +307,23 @@ export default function BrandingSection({
                     loading={uploadingLogo}
                     onClick={() => fileInputRef.current?.click()}
                   >
-                    Upload
+                    {t("settings.branding.upload")}
                   </Button>
                 </div>
                 {uploadError && <p className="text-[11px] text-danger">{uploadError}</p>}
                 <UrlImagePreview
                   src={previewLogo}
                   imgClassName="h-12 w-12 rounded-xl"
-                  emptyLabel="No logo — your initials are shown instead."
+                  emptyLabel={t("settings.branding.noLogo")}
                 />
               </div>
             </Field>
 
             <div className="grid gap-5 sm:grid-cols-2">
               <Field
-                label="Contact email"
+                label={t("settings.branding.emailLabel")}
                 htmlFor={`${uid}-email`}
-                hint="Your sign-in email — contact Plan To Travel support to change it."
+                hint={t("settings.branding.emailHint")}
               >
                 <div
                   id={`${uid}-email`}
@@ -336,7 +337,7 @@ export default function BrandingSection({
               <Field
                 label={
                   <>
-                    Contact phone <span className="font-normal text-muted">(optional)</span>
+                    {t("settings.branding.phoneLabel")} <span className="font-normal text-muted">{t("settings.branding.optional")}</span>
                   </>
                 }
                 htmlFor={id("phone")}
@@ -355,7 +356,7 @@ export default function BrandingSection({
             <Field
               label={
                 <>
-                  Website <span className="font-normal text-muted">(optional)</span>
+                  {t("settings.branding.websiteLabel")} <span className="font-normal text-muted">{t("settings.branding.optional")}</span>
                 </>
               }
               htmlFor={id("website")}
@@ -369,7 +370,7 @@ export default function BrandingSection({
                 value={values.website}
                 onChange={set("website")}
                 onBlur={blur("website")}
-                placeholder="youragency.com"
+                placeholder={t("settings.branding.websitePlaceholder")}
                 autoComplete="url"
                 error={show("website")}
               />
@@ -386,19 +387,19 @@ export default function BrandingSection({
             {canManage ? (
               <>
                 <span className="mr-auto text-[11px] text-muted" aria-live="polite">
-                  {dirty ? "You have unsaved changes." : "All changes saved."}
+                  {dirty ? t("settings.branding.unsavedChanges") : t("settings.branding.allSaved")}
                 </span>
                 {dirty && (
                   <Button variant="ghost" icon={RotateCcw} onClick={reset} disabled={save.busy}>
-                    Reset
+                    {t("settings.branding.reset")}
                   </Button>
                 )}
                 <Button type="submit" icon={Save} loading={save.busy} disabled={!dirty}>
-                  Save branding
+                  {t("settings.branding.save")}
                 </Button>
               </>
             ) : (
-              <AdminOnlyHint className="mr-auto">Only your agency admin can change branding.</AdminOnlyHint>
+              <AdminOnlyHint className="mr-auto">{t("settings.branding.adminOnly")}</AdminOnlyHint>
             )}
           </div>
         </form>

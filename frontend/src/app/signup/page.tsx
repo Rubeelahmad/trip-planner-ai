@@ -16,6 +16,7 @@ import { useApi } from "@/lib/useApi";
 import { ApiError } from "@/lib/api";
 import { homeForRole, publicApi, signup } from "@/lib/b2bApi";
 import { formatNumber } from "@/lib/format";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 type FieldName = "agencyName" | "website" | "phone" | "fullName" | "email" | "password" | "confirm";
 type FormValues = Record<FieldName, string>;
@@ -34,20 +35,28 @@ const FIELD_IDS: Record<FieldName, string> = {
 };
 
 /** Mirrors SignupRequest in app/platform/schemas.py. */
-function validate(v: FormValues): FormErrors {
+function validate(
+  v: FormValues,
+  t: (key: string) => string,
+): FormErrors {
   return {
-    agencyName: lengthError(v.agencyName, "your agency's name", 2, 120),
-    website: websiteError(v.website),
-    phone: phoneError(v.phone),
-    fullName: lengthError(v.fullName, "your full name", 2, 120),
-    email: emailError(v.email),
-    password: passwordError(v.password),
-    confirm: !v.confirm ? "Confirm your password." : v.confirm !== v.password ? "Passwords don't match." : null,
+    agencyName: lengthError(t, v.agencyName, t("authPages.signup.agencyNameFieldLabel"), 2, 120),
+    website: websiteError(t, v.website),
+    phone: phoneError(t, v.phone),
+    fullName: lengthError(t, v.fullName, t("authPages.signup.fullNameFieldLabel"), 2, 120),
+    email: emailError(t, v.email),
+    password: passwordError(t, v.password),
+    confirm: !v.confirm
+      ? t("authPages.signup.confirmRequired")
+      : v.confirm !== v.password
+        ? t("authPages.signup.passwordsDontMatch")
+        : null,
   };
 }
 
 export default function SignupPage() {
-  useDocumentTitle("Create your agency account — Plan To Travel");
+  const { t } = useLanguage();
+  useDocumentTitle(t("authPages.signup.documentTitle"));
   const plans = useApi(() => publicApi.plans(), []);
   // null while loading or if the plans endpoint failed — copy falls back to
   // "free trial credits" without a number rather than guessing one.
@@ -56,13 +65,13 @@ export default function SignupPage() {
   return (
     <AuthLayout
       wide
-      compactTagline="Add an AI trip planner to your agency's website."
+      compactTagline={t("authPages.signup.compactTagline")}
       panel={<NextStepsPanel trialCredits={trialCredits} loading={plans.loading && !plans.data} />}
       panelFooter={
         <p className="opacity-85">
-          Want the full tour first?{" "}
+          {t("authPages.signup.wantFullTour")}{" "}
           <Link href="/for-agencies" className="font-semibold underline underline-offset-4 hover:opacity-80">
-            See features and pricing
+            {t("authPages.signup.seeFeaturesPricing")}
           </Link>
         </p>
       }
@@ -75,20 +84,21 @@ export default function SignupPage() {
 }
 
 function SignedInNotice() {
+  const { t } = useLanguage();
   const { ready, user } = useStoredSession();
   if (!ready || !user) return null;
   return (
     <div className="mb-4">
       <Notice
         tone="brand"
-        title={`You're signed in as ${user.full_name}`}
+        title={`${t("authPages.signup.signedInPrefix")} ${user.full_name}`}
         action={
           <ButtonLink href={homeForRole(user.role)} size="md" variant="secondary">
-            Go to dashboard
+            {t("authPages.signup.goToDashboard")}
           </ButtonLink>
         }
       >
-        Creating a new agency account will sign you in as its owner instead.
+        {t("authPages.signup.signedInBody")}
       </Notice>
     </div>
   );
@@ -102,7 +112,7 @@ interface Step {
   body: string;
 }
 
-function steps(trialCredits: number | null, loadingNumber: ReactNode): Step[] {
+function steps(trialCredits: number | null, loadingNumber: ReactNode, t: (key: string) => string): Step[] {
   const credits =
     loadingNumber ??
     (trialCredits !== null ? (
@@ -111,39 +121,46 @@ function steps(trialCredits: number | null, loadingNumber: ReactNode): Step[] {
   return [
     {
       icon: ShieldCheck,
-      title: "Our team reviews your agency",
-      body: "We check every new agency before its planner goes live. You can sign in and explore your dashboard in the meantime.",
+      title: t("authPages.signup.step1Title"),
+      body: t("authPages.signup.step1Body"),
     },
     {
       icon: Gift,
-      title: credits ? <>You receive {credits} free trial credits</> : "You receive free trial credits",
-      body: "They're added to your balance as soon as you're approved — enough to try the planner on your own website.",
+      title: credits ? (
+        <>
+          {t("authPages.signup.step2TitleWithCreditsPrefix")} {credits} {t("authPages.signup.step2TitleWithCreditsSuffix")}
+        </>
+      ) : (
+        t("authPages.signup.step2TitleNoCredits")
+      ),
+      body: t("authPages.signup.step2Body"),
     },
     {
       icon: CodeXml,
-      title: "Add the planner and collect leads",
-      body: "Paste one line of code into your website. Visitors, AI searches, downloads and leads appear in your dashboard.",
+      title: t("authPages.signup.step3Title"),
+      body: t("authPages.signup.step3Body"),
     },
   ];
 }
 
 function NextStepsPanel({ trialCredits, loading }: { trialCredits: number | null; loading: boolean }) {
+  const { t } = useLanguage();
   const pulse = loading ? (
     <span aria-hidden className="inline-block h-4 w-7 animate-pulse rounded-md bg-brand-foreground/25 align-middle" />
   ) : null;
   return (
     <div className="max-w-md">
-      <p className="text-xs font-semibold uppercase tracking-[0.18em] opacity-80">Get started</p>
+      <p className="text-xs font-semibold uppercase tracking-[0.18em] opacity-80">{t("authPages.signup.panelEyebrow")}</p>
       <h2 className="mt-3 text-3xl font-bold leading-tight tracking-tight xl:text-4xl">
-        Turn website visitors into booked trips.
+        {t("authPages.signup.panelHeadline")}
       </h2>
       <p className="mt-4 text-[15px] leading-relaxed opacity-90">
-        Give travellers a 24/7 AI planner in your brand — and get every search, itinerary and lead in your dashboard.
+        {t("authPages.signup.panelBody")}
       </p>
 
-      <p className="mt-10 text-sm font-semibold">What happens next</p>
+      <p className="mt-10 text-sm font-semibold">{t("billing.whatHappensNext")}</p>
       <ol className="mt-4 space-y-6">
-        {steps(trialCredits, pulse).map((step, i, all) => (
+        {steps(trialCredits, pulse, t).map((step, i, all) => (
           <li key={i} className="relative flex gap-4">
             {/* The line connecting this step's number to the next one. */}
             {i < all.length - 1 && (
@@ -168,13 +185,14 @@ function NextStepsPanel({ trialCredits, loading }: { trialCredits: number | null
 
 /** The same steps under the form on phones/tablets, where the panel is hidden. */
 function NextStepsCompact({ trialCredits }: { trialCredits: number | null }) {
+  const { t } = useLanguage();
   return (
     <section aria-labelledby="next-steps-heading" className="mt-6 rounded-2xl border border-border bg-surface/60 p-5 lg:hidden">
       <h2 id="next-steps-heading" className="text-sm font-semibold">
-        What happens next
+        {t("billing.whatHappensNext")}
       </h2>
       <ol className="mt-4 space-y-4">
-        {steps(trialCredits, null).map((step, i) => (
+        {steps(trialCredits, null, t).map((step, i) => (
           <li key={i} className="flex gap-3">
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand/10 text-xs font-bold text-brand">
               {i + 1}
@@ -193,6 +211,7 @@ function NextStepsCompact({ trialCredits }: { trialCredits: number | null }) {
 // --- form ---------------------------------------------------------------------------
 
 function SignupForm() {
+  const { t } = useLanguage();
   const router = useRouter();
   const [values, setValues] = useState<FormValues>(EMPTY);
   const [errors, setErrors] = useState<FormErrors>({});
@@ -221,7 +240,7 @@ function SignupForm() {
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
-    const next = validate(values);
+    const next = validate(values, t);
     setErrors(next);
     setFormError(null);
     const firstInvalid = (Object.keys(FIELD_IDS) as FieldName[]).find((k) => next[k]);
@@ -245,11 +264,11 @@ function SignupForm() {
       router.replace("/agency");
     } catch (err) {
       setBusy(false);
-      const message = err instanceof Error ? err.message : "Could not create your account. Please try again.";
+      const message = err instanceof Error ? err.message : t("authPages.signup.genericError");
       const emailTaken = err instanceof ApiError && err.status === 409;
       setFormError({ message, emailTaken });
       if (emailTaken) {
-        setErrors((s) => ({ ...s, email: "An account with this email already exists." }));
+        setErrors((s) => ({ ...s, email: t("authPages.signup.emailTakenError") }));
         setTimeout(() => document.getElementById(FIELD_IDS.email)?.focus(), 0);
       }
     }
@@ -260,9 +279,9 @@ function SignupForm() {
       <span className="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl bg-brand/10 text-brand">
         <UserPlus className="h-5 w-5" aria-hidden />
       </span>
-      <h1 className="text-2xl font-bold tracking-tight">Create your agency account</h1>
+      <h1 className="text-2xl font-bold tracking-tight">{t("authPages.signup.heading")}</h1>
       <p className="mt-1.5 text-sm text-muted">
-        It takes about a minute. No payment details needed — you choose a plan later, from your dashboard.
+        {t("authPages.signup.subheading")}
       </p>
 
       <form onSubmit={onSubmit} noValidate className="mt-7">
@@ -278,7 +297,7 @@ function SignupForm() {
                 <>
                   {" "}
                   <Link href="/login" className="font-semibold underline underline-offset-2">
-                    Sign in instead
+                    {t("authPages.signup.signInInstead")}
                   </Link>
                 </>
               )}
@@ -286,16 +305,16 @@ function SignupForm() {
           </div>
         )}
 
-        <FormSection title="Your agency">
-          <Field label="Agency name" htmlFor={FIELD_IDS.agencyName} error={errors.agencyName}>
-            <Input {...bind("agencyName")} icon={Building2} autoComplete="organization" placeholder="e.g. Sunrise Holidays" maxLength={120} autoFocus />
+        <FormSection title={t("authPages.signup.sectionYourAgency")}>
+          <Field label={t("authPages.signup.agencyNameFieldLabel")} htmlFor={FIELD_IDS.agencyName} error={errors.agencyName}>
+            <Input {...bind("agencyName")} icon={Building2} autoComplete="organization" placeholder={t("authPages.signup.agencyNamePlaceholder")} maxLength={120} autoFocus />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field
-              label="Website"
+              label={t("authPages.signup.websiteLabel")}
               htmlFor={FIELD_IDS.website}
               error={errors.website}
-              hint="Where you'll add the planner."
+              hint={t("authPages.signup.websiteHint")}
             >
               <Input
                 {...bind("website")}
@@ -305,11 +324,11 @@ function SignupForm() {
                 autoComplete="url"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder="youragency.com"
+                placeholder={t("settings.branding.websitePlaceholder")}
                 maxLength={500}
               />
             </Field>
-            <Field label="Contact phone" htmlFor={FIELD_IDS.phone} error={errors.phone}>
+            <Field label={t("authPages.signup.contactPhoneLabel")} htmlFor={FIELD_IDS.phone} error={errors.phone}>
               <PhoneInput
                 id={FIELD_IDS.phone}
                 value={values.phone}
@@ -320,12 +339,12 @@ function SignupForm() {
           </div>
         </FormSection>
 
-        <FormSection title="Your login" className="mt-7">
+        <FormSection title={t("authPages.signup.sectionYourLogin")} className="mt-7">
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Your full name" htmlFor={FIELD_IDS.fullName} error={errors.fullName}>
-              <Input {...bind("fullName")} icon={User} autoComplete="name" placeholder="Jane Smith" maxLength={120} />
+            <Field label={t("authPages.signup.fullNameFieldLabel")} htmlFor={FIELD_IDS.fullName} error={errors.fullName}>
+              <Input {...bind("fullName")} icon={User} autoComplete="name" placeholder={t("authPages.signup.fullNamePlaceholder")} maxLength={120} />
             </Field>
-            <Field label="Work email" htmlFor={FIELD_IDS.email} error={errors.email}>
+            <Field label={t("authPages.signup.workEmailLabel")} htmlFor={FIELD_IDS.email} error={errors.email}>
               <Input
                 {...bind("email")}
                 icon={Mail}
@@ -334,38 +353,40 @@ function SignupForm() {
                 autoComplete="email"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder="you@youragency.com"
+                placeholder={t("authPages.login.emailPlaceholder")}
                 maxLength={254}
               />
             </Field>
           </div>
-          <Field label="Password" htmlFor={FIELD_IDS.password} error={errors.password}>
+          <Field label={t("authPages.signup.passwordLabel")} htmlFor={FIELD_IDS.password} error={errors.password}>
             <PasswordInput
               {...bind("password")}
               autoComplete="new-password"
-              placeholder="At least 8 characters"
+              placeholder={t("authPages.signup.passwordPlaceholder")}
               aria-describedby="signup-password-strength"
               maxLength={200}
             />
             {!errors.password && <PasswordStrengthMeter id="signup-password-strength" value={values.password} />}
           </Field>
-          <Field label="Confirm password" htmlFor={FIELD_IDS.confirm} error={errors.confirm}>
-            <PasswordInput {...bind("confirm")} autoComplete="new-password" placeholder="Type it again" maxLength={200} />
+          <Field label={t("authPages.signup.confirmPasswordLabel")} htmlFor={FIELD_IDS.confirm} error={errors.confirm}>
+            <PasswordInput {...bind("confirm")} autoComplete="new-password" placeholder={t("authPages.signup.confirmPasswordPlaceholder")} maxLength={200} />
           </Field>
         </FormSection>
 
         <Button type="submit" size="lg" loading={busy} className="mt-7 w-full">
-          {busy ? "Creating your account…" : "Create agency account"}
+          {busy ? t("authPages.signup.creatingAccount") : t("authPages.signup.createAccountButton")}
         </Button>
         <p className="mt-3 text-center text-xs text-muted">
-          New agencies start as <span className="font-semibold text-foreground">pending</span> until our team approves them.
+          {t("authPages.signup.pendingNotePrefix")}{" "}
+          <span className="font-semibold text-foreground">{t("authPages.signup.pendingNoteWord")}</span>{" "}
+          {t("authPages.signup.pendingNoteSuffix")}
         </p>
       </form>
 
       <div className="mt-7 border-t border-border pt-5 text-center text-sm text-muted">
-        Already have an account?{" "}
+        {t("authPages.signup.alreadyHaveAccount")}{" "}
         <Link href="/login" className="font-semibold text-brand hover:underline hover:underline-offset-4">
-          Sign in
+          {t("nav.signIn")}
         </Link>
       </div>
     </div>

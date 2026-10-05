@@ -11,9 +11,11 @@ import { PasswordInput } from "@/components/portal/marketing/PasswordInput";
 import { ROLE_LABELS, postLoginPath, useDocumentTitle, useStoredSession } from "@/components/portal/marketing/hooks";
 import { emailError, normalizeEmail } from "@/components/portal/marketing/validation";
 import { clearSession, login, type SessionUser } from "@/lib/b2bApi";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 export default function LoginPage() {
-  useDocumentTitle("Sign in — Plan To Travel");
+  const { t } = useLanguage();
+  useDocumentTitle(t("authPages.login.documentTitle"));
   const { ready, user } = useStoredSession();
   // Set once the person signs out of the remembered session on this page;
   // the stored-session snapshot then reads empty on the next render anyway.
@@ -22,13 +24,13 @@ export default function LoginPage() {
 
   return (
     <AuthLayout
-      compactTagline="Sign in to your agency or platform dashboard."
+      compactTagline={t("authPages.login.compactTagline")}
       panel={<LoginPanel />}
       panelFooter={
         <p className="opacity-85">
-          New to Plan To Travel?{" "}
+          {t("authPages.login.newToPlanner")}{" "}
           <Link href="/for-agencies" className="font-semibold underline underline-offset-4 hover:opacity-80">
-            See how it works for agencies
+            {t("authPages.login.seeHowAgencies")}
           </Link>
         </p>
       }
@@ -39,7 +41,7 @@ export default function LoginPage() {
           onSignOut={() => {
             clearSession();
             setSignedOut(true);
-            toast.info("You've been signed out.");
+            toast.info(t("authPages.login.signedOutToast"));
           }}
         />
       ) : (
@@ -50,27 +52,28 @@ export default function LoginPage() {
 }
 
 function LoginPanel() {
+  const { t } = useLanguage();
   return (
     <div className="max-w-md">
-      <p className="text-xs font-semibold uppercase tracking-[0.18em] opacity-80">Agency dashboard</p>
+      <p className="text-xs font-semibold uppercase tracking-[0.18em] opacity-80">{t("authPages.login.panelEyebrow")}</p>
       <h2 className="mt-3 text-3xl font-bold leading-tight tracking-tight xl:text-4xl">
-        Every visitor, search and lead — in one place.
+        {t("authPages.login.panelHeadline")}
       </h2>
       <p className="mt-4 text-[15px] leading-relaxed opacity-90">
-        See what travellers are planning on your website and follow up while they&apos;re still excited about the trip.
+        {t("authPages.login.panelBody")}
       </p>
       <ul className="mt-9 space-y-5">
-        <PanelPoint icon={ChartLine} title="Visitor journeys & analytics">
-          Sessions, AI searches, downloads and your top destinations at a glance.
+        <PanelPoint icon={ChartLine} title={t("authPages.login.panelPoint1Title")}>
+          {t("authPages.login.panelPoint1Body")}
         </PanelPoint>
-        <PanelPoint icon={Users} title="A leads CRM built in">
-          Trip details, a status pipeline, notes and CSV export for every lead.
+        <PanelPoint icon={Users} title={t("authPages.login.panelPoint2Title")}>
+          {t("authPages.login.panelPoint2Body")}
         </PanelPoint>
-        <PanelPoint icon={FileDown} title="Lead capture on every download">
-          Travellers share their name, email and phone to download their itinerary PDF.
+        <PanelPoint icon={FileDown} title={t("authPages.login.panelPoint3Title")}>
+          {t("authPages.login.panelPoint3Body")}
         </PanelPoint>
-        <PanelPoint icon={Package} title="Your packages, promoted">
-          Show your packages in your planner and on the Plan To Travel marketplace.
+        <PanelPoint icon={Package} title={t("authPages.login.panelPoint4Title")}>
+          {t("authPages.login.panelPoint4Body")}
         </PanelPoint>
       </ul>
     </div>
@@ -78,14 +81,17 @@ function LoginPanel() {
 }
 
 function ContinueCard({ user, onSignOut }: { user: SessionUser; onSignOut: () => void }) {
+  const { t } = useLanguage();
   const router = useRouter();
   const [going, setGoing] = useState(false);
   const firstName = user.full_name.split(/\s+/)[0] || user.full_name;
 
   return (
     <div className="rounded-2xl border border-border bg-surface p-6 shadow-sm sm:p-8">
-      <h1 className="text-2xl font-bold tracking-tight">Welcome back, {firstName}</h1>
-      <p className="mt-1.5 text-sm text-muted">You&apos;re already signed in on this browser.</p>
+      <h1 className="text-2xl font-bold tracking-tight">
+        {t("authPages.login.welcomeBackPrefix")} {firstName}
+      </h1>
+      <p className="mt-1.5 text-sm text-muted">{t("authPages.login.alreadySignedIn")}</p>
 
       <div className="mt-6 flex items-center gap-3 rounded-xl border border-border bg-background p-3.5">
         <Avatar name={user.full_name} className="h-11! w-11! text-sm!" />
@@ -107,19 +113,19 @@ function ContinueCard({ user, onSignOut }: { user: SessionUser; onSignOut: () =>
           router.replace(postLoginPath(user.role));
         }}
       >
-        Continue as {firstName}
+        {t("authPages.login.continueAsPrefix")} {firstName}
         {!going && <ArrowRight className="h-4 w-4" aria-hidden />}
       </Button>
 
       <div className="mt-4 flex flex-col items-center gap-1 text-center text-sm text-muted sm:flex-row sm:justify-center sm:gap-2">
-        <span>Not you?</span>
+        <span>{t("authPages.login.notYou")}</span>
         <button
           type="button"
           onClick={onSignOut}
           className="inline-flex items-center gap-1.5 rounded-md font-semibold text-foreground transition hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
         >
           <LogOut className="h-3.5 w-3.5" aria-hidden />
-          Sign out and use another account
+          {t("authPages.login.signOutOther")}
         </button>
       </div>
     </div>
@@ -127,6 +133,7 @@ function ContinueCard({ user, onSignOut }: { user: SessionUser; onSignOut: () =>
 }
 
 function LoginForm() {
+  const { t } = useLanguage();
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -138,8 +145,8 @@ function LoginForm() {
     e.preventDefault();
     if (busy) return;
     const next = {
-      email: emailError(email),
-      password: password ? null : "Enter your password.",
+      email: emailError(t, email),
+      password: password ? null : t("authPages.login.passwordRequired"),
     };
     setErrors(next);
     setFormError(null);
@@ -155,7 +162,7 @@ function LoginForm() {
       router.replace(postLoginPath(session.user.role));
     } catch (err) {
       setBusy(false);
-      setFormError(err instanceof Error ? err.message : "Could not sign you in. Please try again.");
+      setFormError(err instanceof Error ? err.message : t("authPages.login.genericError"));
       setPassword("");
       // The inputs are re-enabled on the next render — focus after it.
       setTimeout(() => document.getElementById("login-password")?.focus(), 0);
@@ -167,8 +174,8 @@ function LoginForm() {
       <span className="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl bg-brand/10 text-brand">
         <LogIn className="h-5 w-5" aria-hidden />
       </span>
-      <h1 className="text-2xl font-bold tracking-tight">Sign in</h1>
-      <p className="mt-1.5 text-sm text-muted">Welcome back. Sign in to your agency or platform dashboard.</p>
+      <h1 className="text-2xl font-bold tracking-tight">{t("nav.signIn")}</h1>
+      <p className="mt-1.5 text-sm text-muted">{t("authPages.login.subheading")}</p>
 
       <form onSubmit={onSubmit} noValidate className="mt-7 space-y-4">
         {formError && (
@@ -177,7 +184,7 @@ function LoginForm() {
           </div>
         )}
 
-        <Field label="Email" htmlFor="login-email" error={errors.email}>
+        <Field label={t("authPages.login.emailLabel")} htmlFor="login-email" error={errors.email}>
           <Input
             id="login-email"
             name="email"
@@ -187,7 +194,7 @@ function LoginForm() {
             autoCapitalize="none"
             spellCheck={false}
             icon={Mail}
-            placeholder="you@youragency.com"
+            placeholder={t("authPages.login.emailPlaceholder")}
             value={email}
             onChange={(e) => {
               setEmail(e.target.value);
@@ -200,12 +207,12 @@ function LoginForm() {
           />
         </Field>
 
-        <Field label="Password" htmlFor="login-password" error={errors.password}>
+        <Field label={t("authPages.login.passwordLabel")} htmlFor="login-password" error={errors.password}>
           <PasswordInput
             id="login-password"
             name="password"
             autoComplete="current-password"
-            placeholder="Your password"
+            placeholder={t("authPages.login.passwordPlaceholder")}
             value={password}
             onChange={(e) => {
               setPassword(e.target.value);
@@ -218,18 +225,18 @@ function LoginForm() {
         </Field>
 
         <Button type="submit" size="lg" loading={busy} className="w-full">
-          {busy ? "Signing in…" : "Sign in"}
+          {busy ? t("authPages.login.signingIn") : t("nav.signIn")}
         </Button>
 
         <p className="text-center text-xs text-muted">
-          Forgot your password? A Plan To Travel administrator can reset it for you.
+          {t("authPages.login.forgotPassword")}
         </p>
       </form>
 
       <div className="mt-7 border-t border-border pt-5 text-center text-sm text-muted">
-        New to Plan To Travel?{" "}
+        {t("authPages.login.newToPlanner")}{" "}
         <Link href="/signup" className="font-semibold text-brand hover:underline hover:underline-offset-4">
-          Create your agency account
+          {t("authPages.login.createAccount")}
         </Link>
       </div>
     </div>

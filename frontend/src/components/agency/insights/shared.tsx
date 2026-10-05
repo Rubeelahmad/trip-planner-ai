@@ -5,15 +5,16 @@
  * visitors, leads). Everything here composes the shared UI kit — nothing
  * re-implements it.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import Link from "next/link";
 import clsx from "clsx";
-import { ChevronLeft, ChevronRight, FileDown, Package, type LucideIcon } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileDown, Package, ScrollText, type LucideIcon } from "lucide-react";
 import { Badge, Button, Tabs, type BadgeTone } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { agencyApi, type LeadPlan, type LeadStatus } from "@/lib/b2bApi";
 import type { TripRequestData } from "@/lib/chatApi";
 import { formatNumber, formatTripDate, timeAgo } from "@/lib/format";
+import { ItineraryMarkdown } from "./ItineraryMarkdown";
 
 // --- period filter ---------------------------------------------------------------
 
@@ -274,6 +275,83 @@ export function PlanStatusBadge({ status }: { status: LeadPlan["status"] }) {
     <Badge tone={meta.tone} dot>
       {meta.label}
     </Badge>
+  );
+}
+
+/** The "Preview itinerary" / "Open PDF" footer row + expandable panel used
+ * on any card representing one trip search — the Leads drawer's Plans
+ * section and the Visitors drawer's trip list both show the exact same
+ * underlying trip_searches row, so this is shared rather than duplicated.
+ * "Open PDF" only appears once a PDF actually exists for this search
+ * (either the traveler downloaded one via the web widget, or the AI built
+ * one at the WhatsApp approval step — see routers/whatsapp._build_approval_reply) —
+ * never shown for a search nobody has a document for yet. */
+export function ItineraryPreview({
+  itinerary,
+  pdfUrl,
+  label,
+  failed,
+}: {
+  itinerary: string | null;
+  pdfUrl: string | null;
+  /** Used in the expanded panel's aria-label, e.g. "Itinerary for Rome". */
+  label: string;
+  /** Swaps the empty-state copy for "this search failed" instead of "not drafted yet". */
+  failed?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+
+  if (!itinerary) {
+    return (
+      <p className="border-t border-border px-4 py-2.5 text-[11px] text-muted">
+        {failed
+          ? "This search failed before an itinerary was drafted."
+          : "No itinerary has been drafted for this search yet."}
+      </p>
+    );
+  }
+
+  return (
+    <>
+      <div className="flex items-stretch border-t border-border">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={panelId}
+          onClick={() => setOpen((o) => !o)}
+          className="flex flex-1 items-center justify-between gap-2 bg-background/60 px-4 py-2.5 text-xs font-semibold text-brand transition hover:bg-brand/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/40"
+        >
+          <span className="flex items-center gap-1.5">
+            <ScrollText className="h-3.5 w-3.5" aria-hidden />
+            {open ? "Hide itinerary" : "Preview itinerary"}
+          </span>
+          <ChevronDown className={clsx("h-4 w-4 transition-transform", open && "rotate-180")} aria-hidden />
+        </button>
+        {pdfUrl && (
+          <a
+            href={pdfUrl}
+            target="_blank"
+            rel="noreferrer"
+            title="Open the itinerary PDF"
+            className="flex shrink-0 items-center gap-1.5 border-l border-border bg-background/60 px-4 py-2.5 text-xs font-semibold text-muted transition hover:bg-brand/5 hover:text-brand"
+          >
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+            Open PDF
+          </a>
+        )}
+      </div>
+      {open && (
+        <div
+          id={panelId}
+          className="max-h-110 overflow-y-auto border-t border-border bg-background px-4 py-4"
+          tabIndex={0}
+          aria-label={`Itinerary for ${label}`}
+        >
+          <ItineraryMarkdown markdown={itinerary} />
+        </div>
+      )}
+    </>
   );
 }
 

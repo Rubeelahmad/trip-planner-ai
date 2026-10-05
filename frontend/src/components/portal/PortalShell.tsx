@@ -8,17 +8,19 @@ import Logo, { LogoIcon } from "@/components/Logo";
 import { Spinner } from "@/components/ui";
 import { Toaster } from "@/components/ui/toast";
 import { useTenant } from "@/components/portal/TenantProvider";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 function Unavailable() {
   const { agency, reason } = useTenant();
+  const { t } = useLanguage();
   return (
     <div className="flex flex-1 items-center justify-center px-6 py-16">
       <div className="w-full max-w-md rounded-3xl border border-border bg-surface p-8 text-center shadow-sm">
         <span className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand/10 text-brand">
           <PlaneLanding className="h-7 w-7" />
         </span>
-        <h1 className="text-lg font-bold">Planner unavailable</h1>
-        <p className="mt-2 text-sm text-muted">{reason ?? "This planner is currently unavailable."}</p>
+        <h1 className="text-lg font-bold">{t("portal.unavailableTitle")}</h1>
+        <p className="mt-2 text-sm text-muted">{reason ?? t("portal.unavailableDefaultReason")}</p>
         {agency && (agency.contact_email || agency.contact_phone || agency.website || agency.whatsapp_number) && (
           <div className="mt-5 space-y-2 rounded-2xl bg-background p-4 text-left text-sm">
             {agency.whatsapp_number && (
@@ -28,7 +30,7 @@ function Unavailable() {
                 rel="noreferrer"
                 className="flex items-center gap-2 hover:text-brand"
               >
-                <MessageCircle className="h-4 w-4 text-muted" /> Message on WhatsApp
+                <MessageCircle className="h-4 w-4 text-muted" /> {t("portal.messageOnWhatsapp")}
               </a>
             )}
             {agency.contact_email && (
@@ -54,6 +56,7 @@ function Unavailable() {
 }
 
 function PoweredBy() {
+  const { t } = useLanguage();
   return (
     <Link
       href="/for-agencies?agency="
@@ -62,13 +65,14 @@ function PoweredBy() {
       className="inline-flex items-center gap-1.5 text-[11px] text-muted transition hover:text-foreground"
     >
       <LogoIcon className="h-4 w-4" />
-      Powered by <span className="font-semibold">Plan To Travel</span>
+      {t("portal.poweredByPrefix")} <span className="font-semibold">Plan To Travel</span>
     </Link>
   );
 }
 
 function PortalFooter() {
   const { agency } = useTenant();
+  const { t } = useLanguage();
   if (agency) {
     return (
       <footer className="border-t border-border px-6 py-5">
@@ -95,32 +99,28 @@ function PortalFooter() {
       <div className="mx-auto grid max-w-7xl gap-10 px-6 py-12 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.3fr)_repeat(3,minmax(0,1fr))]">
         <div className="sm:col-span-2 lg:col-span-1">
           <Logo />
-          <p className="mt-4 max-w-xs text-sm leading-relaxed text-muted">
-            Plan To Travel builds an agentic AI trip planner that travel agencies embed on their own website — so
-            travellers get instant, branded itineraries and agencies get every visitor, search and lead in one
-            dashboard.
-          </p>
+          <p className="mt-4 max-w-xs text-sm leading-relaxed text-muted">{t("portal.footerTagline")}</p>
         </div>
 
         <FooterColumn
-          title="Product"
+          title={t("portal.footerProduct")}
           links={[
-            { label: "For agencies", href: "/for-agencies" },
-            { label: "Pricing", href: "/for-agencies#pricing" },
-            { label: "FAQ", href: "/for-agencies#faq" },
-            { label: "Try the live planner", href: "/" },
+            { label: t("nav.forAgencies"), href: "/for-agencies" },
+            { label: t("portal.linkPricing"), href: "/for-agencies#pricing" },
+            { label: t("portal.linkFaq"), href: "/for-agencies#faq" },
+            { label: t("portal.linkTryPlanner"), href: "/" },
           ]}
         />
         <FooterColumn
-          title="Company"
+          title={t("portal.footerCompany")}
           links={[
-            { label: "Create an agency account", href: "/signup" },
-            { label: "Agency sign in", href: "/login" },
+            { label: t("portal.linkCreateAccount"), href: "/signup" },
+            { label: t("portal.linkAgencySignIn"), href: "/login" },
           ]}
         />
 
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted">Contact us</p>
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted">{t("portal.footerContact")}</p>
           <ul className="mt-4 space-y-2.5 text-sm">
             <li>
               <a href="mailto:dev.rubeel@gmail.com" className="flex items-center gap-2 text-muted hover:text-foreground">
@@ -136,7 +136,7 @@ function PortalFooter() {
             </li>
             <li className="flex items-center gap-2 text-muted">
               <MapPin className="h-4 w-4 shrink-0" aria-hidden />
-              Dubai, United Arab Emirates
+              {t("portal.location")}
             </li>
           </ul>
         </div>
@@ -144,8 +144,8 @@ function PortalFooter() {
 
       <div className="border-t border-border px-6 py-5">
         <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 text-xs text-muted sm:flex-row">
-          <span>© {year} Plan To Travel. All rights reserved.</span>
-          <span>AI trip planning for travellers and travel agencies.</span>
+          <span>{t("portal.copyright").replace("{year}", String(year))}</span>
+          <span>{t("portal.footerSlogan")}</span>
         </div>
       </div>
     </footer>

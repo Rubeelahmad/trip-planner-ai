@@ -7,8 +7,26 @@ from langgraph.types import Command
 
 from app.agents.state import AgentState
 
+_LANGUAGE_NAMES = {"en": "English", "ar": "Arabic"}
+
+
+def _language_instruction(language: str) -> str:
+    name = _LANGUAGE_NAMES.get(language, "English")
+    if language == "ar":
+        return (
+            f"Write the ENTIRE itinerary in {name} (Modern Standard Arabic) — "
+            "every heading, sentence and bullet point. Keep day headings in the "
+            "same `## Day N: <short title>` Markdown shape (the digits and `##`/`:` "
+            "stay as-is; translate the title itself), proper nouns like airline, "
+            "hotel and place names exactly as given in the data above, and all "
+            "numbers/prices/dates in their original digits and format.\n"
+        )
+    return ""
+
+
 _SYSTEM_TEMPLATE = """You are an expert trip-planning agent writing the final \
 itinerary. Trip details: {trip_request}
+{language_instruction}
 
 Data gathered by specialist agents (use ONLY these facts for anything \
 concrete like prices, flight numbers, hotel names, or temperatures — never \
@@ -132,7 +150,7 @@ def _fallback_draft(state: AgentState) -> str:
 
 async def draft_itinerary_text(
     *, trip_request: dict, weather_result: dict | None, flight: dict | None, hotel: dict | None,
-    revision_note: str = "", guardrail_note: str = "",
+    revision_note: str = "", guardrail_note: str = "", language: str = "en",
 ) -> str:
     """The reusable core of itinerary_agent — writes a day-by-day itinerary
     from already-gathered trip data, without needing a full graph
@@ -148,6 +166,7 @@ async def draft_itinerary_text(
 
     prompt = _SYSTEM_TEMPLATE.format(
         trip_request=json.dumps(trip_request, default=str),
+        language_instruction=_language_instruction(language),
         weather=json.dumps(weather_result or {"note": "not gathered"}, default=str),
         flight_hotel_data=_flight_hotel_data(flight, hotel),
         flight_hotel_sections=_flight_hotel_sections(flight, hotel),
@@ -186,6 +205,7 @@ async def itinerary_agent(state: AgentState) -> Command:
             weather_result=state.get("weather_result"),
             flight=flight, hotel=hotel,
             revision_note=revision_note, guardrail_note=guardrail_note,
+            language=state.get("language", "en"),
         )
     except Exception:  # noqa: BLE001 - degrade gracefully, don't lose gathered data
         draft = _fallback_draft(state)

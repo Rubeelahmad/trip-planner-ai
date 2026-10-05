@@ -5,6 +5,7 @@ import clsx from "clsx";
 import { ChevronLeft, ChevronRight, Quote, Star } from "lucide-react";
 import { Section, SectionHeading } from "./LandingSections";
 import Reveal from "./Reveal";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 interface Testimonial {
   quote: string;
@@ -37,6 +38,7 @@ const PLACEHOLDER_TESTIMONIALS: Testimonial[] = [
 ];
 
 export default function TestimonialsSection() {
+  const { t } = useLanguage();
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
 
@@ -47,16 +49,16 @@ export default function TestimonialsSection() {
     return () => clearInterval(id);
   }, [paused]);
 
-  const t = PLACEHOLDER_TESTIMONIALS[index];
+  const testimonial = PLACEHOLDER_TESTIMONIALS[index];
   const go = (delta: number) => setIndex((i) => (i + delta + PLACEHOLDER_TESTIMONIALS.length) % PLACEHOLDER_TESTIMONIALS.length);
 
   return (
     <Section id="testimonials" labelledBy="testimonials-heading" className="bg-surface/50">
       <SectionHeading
         id="testimonials-heading"
-        eyebrow="What agencies say"
-        title="Placeholder testimonials — replace with real feedback"
-        description="This carousel is wired up and ready — swap these sample quotes for real agency feedback before launch."
+        eyebrow={t("forAgencies.testimonials.eyebrow")}
+        title={t("forAgencies.testimonials.title")}
+        description={t("forAgencies.testimonials.description")}
       />
 
       <Reveal
@@ -69,7 +71,7 @@ export default function TestimonialsSection() {
         <div
           role="region"
           aria-roledescription="carousel"
-          aria-label="Agency testimonials"
+          aria-label={t("forAgencies.testimonials.ariaLabel")}
           className="relative overflow-hidden rounded-3xl border border-dashed border-brand/30 bg-surface p-8 shadow-sm sm:p-10"
         >
           <Quote className="h-8 w-8 text-brand/25" aria-hidden />
@@ -79,18 +81,18 @@ export default function TestimonialsSection() {
                 <Star key={i} className="h-3.5 w-3.5 fill-current" />
               ))}
             </div>
-            <p className="mt-4 text-lg leading-relaxed text-foreground/90">&ldquo;{t.quote}&rdquo;</p>
+            <p className="mt-4 text-lg leading-relaxed text-foreground/90">&ldquo;{testimonial.quote}&rdquo;</p>
             <div className="mt-5 flex items-center gap-3">
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand/10 text-sm font-bold text-brand">
-                {t.name
+                {testimonial.name
                   .split(" ")
                   .map((w) => w[0])
                   .join("")
                   .slice(0, 2)}
               </span>
               <div>
-                <p className="text-sm font-semibold">{t.name}</p>
-                <p className="text-xs text-muted">{t.role}</p>
+                <p className="text-sm font-semibold">{testimonial.name}</p>
+                <p className="text-xs text-muted">{testimonial.role}</p>
               </div>
             </div>
           </div>
@@ -101,7 +103,7 @@ export default function TestimonialsSection() {
                 <button
                   key={item.name + i}
                   onClick={() => setIndex(i)}
-                  aria-label={`Show testimonial ${i + 1}`}
+                  aria-label={t("forAgencies.testimonials.showTestimonial").replace("{n}", String(i + 1))}
                   aria-current={i === index || undefined}
                   className={clsx("h-1.5 rounded-full transition-all", i === index ? "w-6 bg-brand" : "w-1.5 bg-border")}
                 />
@@ -110,14 +112,14 @@ export default function TestimonialsSection() {
             <div className="flex gap-2">
               <button
                 onClick={() => go(-1)}
-                aria-label="Previous testimonial"
+                aria-label={t("forAgencies.testimonials.previousTestimonial")}
                 className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted transition hover:border-brand/40 hover:text-brand"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
               <button
                 onClick={() => go(1)}
-                aria-label="Next testimonial"
+                aria-label={t("forAgencies.testimonials.nextTestimonial")}
                 className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-muted transition hover:border-brand/40 hover:text-brand"
               >
                 <ChevronRight className="h-4 w-4" />

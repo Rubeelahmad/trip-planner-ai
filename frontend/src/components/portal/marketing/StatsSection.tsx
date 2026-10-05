@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Clock, CodeXml, Radio, ShieldCheck, type LucideIcon } from "lucide-react";
 import Reveal from "./Reveal";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 interface StatDef {
   icon: LucideIcon;
@@ -12,21 +13,23 @@ interface StatDef {
   label: string;
 }
 
-const STATS: StatDef[] = [
-  { icon: Clock, value: 24, suffix: "/7", label: "The AI planner never sleeps — evenings, weekends, holidays" },
-  { icon: CodeXml, value: 1, suffix: " line", label: "of code is all it takes to add it to your website" },
-  { icon: ShieldCheck, value: 100, suffix: "%", label: "of leads come from a real interaction — never bought or scraped" },
-  { icon: Radio, value: 2, suffix: " channels", label: "website widget and your own WhatsApp Business number" },
-];
-
 /** A quick-hit credibility strip right under the hero — counts each number
  * up from 0 once it scrolls into view, so the page feels alive within the
  * first scroll instead of a wall of static text. Every figure here is a
  * true product fact (not a claimed customer result), since there's no
  * real usage data to report yet. */
 export default function StatsSection() {
+  const { t } = useLanguage();
+
+  const STATS: StatDef[] = [
+    { icon: Clock, value: 24, suffix: t("forAgencies.stats.suffixHours"), label: t("forAgencies.stats.neverSleeps") },
+    { icon: CodeXml, value: 1, suffix: t("forAgencies.stats.suffixLine"), label: t("forAgencies.stats.oneLineOfCode") },
+    { icon: ShieldCheck, value: 100, suffix: "%", label: t("forAgencies.stats.realLeads") },
+    { icon: Radio, value: 2, suffix: t("forAgencies.stats.suffixChannels"), label: t("forAgencies.stats.twoChannels") },
+  ];
+
   return (
-    <section aria-label="Plan To Travel at a glance" className="px-4 py-14 sm:px-6">
+    <section aria-label={t("forAgencies.stats.ariaLabel")} className="px-4 py-14 sm:px-6">
       <div className="mx-auto max-w-6xl">
         <Reveal className="grid grid-cols-2 gap-4 rounded-3xl border border-border bg-surface/70 p-6 shadow-sm sm:p-8 lg:grid-cols-4 lg:gap-6">
           {STATS.map((stat, i) => (

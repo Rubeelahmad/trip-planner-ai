@@ -11,10 +11,11 @@ import EmbedSection from "@/components/agency/manage/settings/EmbedSection";
 import PublicKeySection from "@/components/agency/manage/settings/PublicKeySection";
 import BrandingSection from "@/components/agency/manage/settings/BrandingSection";
 import WhatsAppSection from "@/components/agency/manage/settings/WhatsAppSection";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
-function SettingsSkeleton() {
+function SettingsSkeleton({ loadingLabel }: { loadingLabel: string }) {
   return (
-    <div className="space-y-6" aria-busy="true" aria-label="Loading settings">
+    <div className="space-y-6" aria-busy="true" aria-label={loadingLabel}>
       <Card>
         <Skeleton className="mb-2 h-5 w-64" />
         <Skeleton className="mb-5 h-3 w-96 max-w-full" />
@@ -47,6 +48,7 @@ function SettingsSkeleton() {
 }
 
 export default function AgencySettingsPage() {
+  const { t } = useLanguage();
   const { isAgencyAdmin, setAgency } = useDashboard();
   const { data, error, reload, setData } = useApi(() => agencyApi.settings(), []);
   const agency = data?.agency;
@@ -61,8 +63,8 @@ export default function AgencySettingsPage() {
   return (
     <>
       <PageHeader
-        title="Embed & branding"
-        description="Put your AI trip planner on your website in minutes and make it look like yours."
+        title={t("dashboard.nav.settings")}
+        description={t("settings.description")}
         actions={
           plannerHref ? (
             <a
@@ -72,7 +74,7 @@ export default function AgencySettingsPage() {
               className="inline-flex h-9 items-center gap-2 rounded-xl border border-border bg-surface px-4 text-sm font-semibold text-foreground transition hover:border-brand/40 hover:text-brand"
             >
               <ExternalLink className="h-4 w-4" />
-              Open my planner
+              {t("settings.openMyPlanner")}
             </a>
           ) : undefined
         }
@@ -80,28 +82,26 @@ export default function AgencySettingsPage() {
 
       {!isAgencyAdmin && (
         <ViewOnlyNotice>
-          You can copy the snippets and links below. Only your agency admin can change branding or rotate the key.
+          {t("settings.viewOnlyNotice")}
         </ViewOnlyNotice>
       )}
 
       {error && !data ? (
         <ErrorNotice message={error} onRetry={reload} />
       ) : !agency ? (
-        <SettingsSkeleton />
+        <SettingsSkeleton loadingLabel={t("settings.loading")} />
       ) : (
         <div className="space-y-6">
           {error && <ErrorNotice message={error} onRetry={reload} />}
 
           {agency.status === "pending" && (
-            <Notice tone="warning" icon={Clock} title="Your planner goes live once your agency is approved">
-              You can add the snippet to your website now. Until approval, travellers who open it see a friendly
-              &ldquo;planner unavailable&rdquo; message with your contact details.
+            <Notice tone="warning" icon={Clock} title={t("settings.pendingTitle")}>
+              {t("settings.pendingBody")}
             </Notice>
           )}
           {agency.status === "suspended" && (
-            <Notice tone="danger" icon={ShieldAlert} title="Your planner is offline while your agency is suspended">
-              Snippets and links keep their place on your website and start working again as soon as your agency is
-              reactivated.
+            <Notice tone="danger" icon={ShieldAlert} title={t("settings.suspendedTitle")}>
+              {t("settings.suspendedBody")}
             </Notice>
           )}
 
@@ -114,7 +114,7 @@ export default function AgencySettingsPage() {
             canManage={isAgencyAdmin}
             onRotated={(updated) => {
               applyAgency(updated);
-              toast.success("New public key created — update your website with the new snippet.");
+              toast.success(t("settings.publicKeyRotatedToast"));
             }}
           />
 
@@ -125,7 +125,7 @@ export default function AgencySettingsPage() {
               canManage={isAgencyAdmin}
               onSaved={(updated) => {
                 applyAgency(updated);
-                toast.success("Branding saved — your planner is updated.");
+                toast.success(t("settings.brandingSavedToast"));
               }}
             />
           </div>

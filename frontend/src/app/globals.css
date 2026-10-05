@@ -67,6 +67,15 @@
   --font-sans: var(--font-inter);
 }
 
+/* Inter (the site's default font) has no Arabic glyphs. Declared directly
+   on body (rather than relying on overriding the --font-sans token, which
+   Tailwind v4's `@theme inline` may already have inlined into generated
+   utility CSS by build time) so it reliably cascades to everything under
+   RTL regardless of that. */
+:root[dir="rtl"] body {
+  font-family: var(--font-cairo), var(--font-inter), sans-serif;
+}
+
 body {
   background: var(--background);
   color: var(--foreground);

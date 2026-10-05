@@ -6,17 +6,11 @@ import { ArrowRight, BedDouble, Check, Coins, FileDown, Gift, MessageSquareText,
 import { Badge, EmptyState, ErrorNotice, Skeleton, Tabs } from "@/components/ui";
 import type { BillingType, Plan, PublicPlans } from "@/lib/b2bApi";
 import { BILLING_LABELS, formatMoney, formatNumber, planPriceSuffix } from "@/lib/format";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import ButtonLink from "./ButtonLink";
 import Reveal from "./Reveal";
 
 const TAB_ORDER: BillingType[] = ["monthly", "annual", "credits"];
-const TAB_LABELS: Record<BillingType, string> = { monthly: "Monthly", annual: "Annual", credits: "Credit packs" };
-
-const CREDIT_PERIOD: Record<BillingType, string> = {
-  monthly: "every month",
-  annual: "per year",
-  credits: "one-time",
-};
 
 /** Cost per credit needs more precision than formatMoney's 2 decimals
  * (e.g. $0.0993 would otherwise read as $0.10). */
@@ -54,10 +48,23 @@ export default function PricingSection({
   error: string | null;
   onRetry: () => void;
 }) {
+  const { t } = useLanguage();
   const [selected, setSelected] = useState<BillingType | null>(null);
 
+  const TAB_LABELS: Record<BillingType, string> = {
+    monthly: t("billing.monthly"),
+    annual: t("billing.annual"),
+    credits: t("billing.creditPacks"),
+  };
+
   if (!data) {
-    if (error) return <ErrorNotice message={`We couldn't load our plans right now. ${error}`} onRetry={onRetry} />;
+    if (error)
+      return (
+        <ErrorNotice
+          message={t("forAgencies.pricing.loadError").replace("{error}", error)}
+          onRetry={onRetry}
+        />
+      );
     return <PricingSkeleton />;
   }
 
@@ -65,18 +72,18 @@ export default function PricingSection({
   for (const plan of data.plans) {
     if (plan.is_active && groups[plan.billing_type]) groups[plan.billing_type].push(plan);
   }
-  const tabs = TAB_ORDER.filter((t) => groups[t].length > 0);
+  const tabs = TAB_ORDER.filter((bt) => groups[bt].length > 0);
 
   if (!tabs.length) {
     return (
       <div className="rounded-2xl border border-border bg-surface">
         <EmptyState
           icon={Tag}
-          title="Pricing is being updated"
-          description="Our plans are being refreshed. Create your agency account now — you'll get trial credits on approval and can choose a plan from your dashboard."
+          title={t("forAgencies.pricing.updatingTitle")}
+          description={t("forAgencies.pricing.updatingDescription")}
           action={
             <ButtonLink href="/signup" trailingIcon={ArrowRight}>
-              Create your agency account
+              {t("forAgencies.pricing.createAccount")}
             </ButtonLink>
           }
         />
@@ -102,7 +109,7 @@ export default function PricingSection({
           <Tabs
             value={active}
             onChange={setSelected}
-            options={tabs.map((t) => ({ value: t, label: TAB_LABELS[t], count: groups[t].length }))}
+            options={tabs.map((bt) => ({ value: bt, label: TAB_LABELS[bt], count: groups[bt].length }))}
             className="shadow-sm"
           />
         </div>
@@ -124,10 +131,7 @@ export default function PricingSection({
         ))}
       </div>
 
-      <p className="mt-6 text-center text-xs text-muted">
-        After approval you choose a plan in your dashboard. We send an invoice, and your credits are added as soon as
-        payment is confirmed.
-      </p>
+      <p className="mt-6 text-center text-xs text-muted">{t("forAgencies.pricing.approvalNote")}</p>
 
       <CreditExplainer data={data} />
     </div>
@@ -135,7 +139,13 @@ export default function PricingSection({
 }
 
 function PlanCard({ plan, recommended }: { plan: Plan; recommended: boolean }) {
+  const { t } = useLanguage();
   const billing = plan.billing_type;
+  const CREDIT_PERIOD: Record<BillingType, string> = {
+    monthly: t("forAgencies.pricing.everyMonth"),
+    annual: t("forAgencies.pricing.perYear"),
+    credits: t("forAgencies.pricing.oneTime"),
+  };
   return (
     <div
       className={clsx(
@@ -148,7 +158,7 @@ function PlanCard({ plan, recommended }: { plan: Plan; recommended: boolean }) {
       {recommended && (
         <span className="absolute -top-3 left-6 inline-flex items-center gap-1 rounded-full bg-brand px-2.5 py-1 text-[11px] font-semibold text-brand-foreground shadow-sm">
           <Star className="h-3 w-3 fill-current" aria-hidden />
-          Recommended
+          {t("forAgencies.pricing.recommended")}
         </span>
       )}
 
@@ -164,22 +174,25 @@ function PlanCard({ plan, recommended }: { plan: Plan; recommended: boolean }) {
       </div>
       <p className="mt-1 min-h-[1rem] text-xs text-muted tabular-nums">
         {billing === "annual"
-          ? `About ${formatMoney(Math.round(plan.price_cents / 12), plan.currency)}/month, billed yearly`
+          ? t("forAgencies.pricing.aboutPerMonthBilledYearly").replace(
+              "{amount}",
+              formatMoney(Math.round(plan.price_cents / 12), plan.currency)
+            )
           : billing === "credits"
-            ? "Pay once — no subscription"
-            : "Billed monthly"}
+            ? t("forAgencies.pricing.payOnceNoSubscription")
+            : t("forAgencies.pricing.billedMonthly")}
       </p>
 
       <dl className="mt-5 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border">
         <div className="bg-background px-3.5 py-3">
-          <dt className="text-[11px] font-medium text-muted">Included credits</dt>
+          <dt className="text-[11px] font-medium text-muted">{t("forAgencies.pricing.includedCredits")}</dt>
           <dd className="mt-0.5 text-sm font-semibold tabular-nums">
             {formatNumber(plan.included_credits)}{" "}
             <span className="text-xs font-normal text-muted">{CREDIT_PERIOD[billing]}</span>
           </dd>
         </div>
         <div className="bg-background px-3.5 py-3">
-          <dt className="text-[11px] font-medium text-muted">Cost per credit</dt>
+          <dt className="text-[11px] font-medium text-muted">{t("forAgencies.pricing.costPerCredit")}</dt>
           <dd className="mt-0.5 text-sm font-semibold tabular-nums">{perCredit(plan)}</dd>
         </div>
       </dl>
@@ -203,17 +216,18 @@ function PlanCard({ plan, recommended }: { plan: Plan; recommended: boolean }) {
         variant={recommended ? "primary" : "secondary"}
         trailingIcon={ArrowRight}
         className="mt-7 w-full"
-        aria-label={`Get started with ${plan.name}`}
+        aria-label={t("forAgencies.pricing.getStartedWith").replace("{plan}", plan.name)}
       >
-        Get started
+        {t("forAgencies.pricing.getStarted")}
       </ButtonLink>
     </div>
   );
 }
 
 function PricingSkeleton() {
+  const { t } = useLanguage();
   return (
-    <div aria-busy="true" aria-label="Loading plans">
+    <div aria-busy="true" aria-label={t("forAgencies.pricing.loadingPlans")}>
       <div className="mb-10 flex justify-center">
         <Skeleton className="h-10 w-72 rounded-xl" />
       </div>
@@ -238,42 +252,42 @@ function PricingSkeleton() {
   );
 }
 
-const CREDIT_ACTIONS: {
-  key: keyof PublicPlans["credit_costs"];
-  label: string;
-  hint: string;
-  icon: typeof Sparkles;
-}[] = [
-  { key: "trip_search", label: "AI trip search", hint: "A traveller asks the planner to build a trip", icon: Sparkles },
-  { key: "plan_download", label: "Plan download", hint: "A traveller downloads their itinerary as a PDF", icon: FileDown },
-  { key: "flight_search", label: "Flight search", hint: "A search in the Flights tab", icon: Plane },
-  { key: "hotel_search", label: "Hotel search", hint: "A search in the Hotels tab", icon: BedDouble },
-];
-
-function creditCost(n: number) {
-  return n === 0 ? "Free" : `${formatNumber(n)} ${n === 1 ? "credit" : "credits"}`;
+function creditCost(t: (key: string) => string, n: number) {
+  if (n === 0) return t("billing.free");
+  const key = n === 1 ? "forAgencies.pricing.creditCountOne" : "forAgencies.pricing.creditCount";
+  return t(key).replace("{n}", formatNumber(n));
 }
 
 function CreditExplainer({ data }: { data: PublicPlans }) {
+  const { t } = useLanguage();
+  const CREDIT_ACTIONS: {
+    key: keyof PublicPlans["credit_costs"];
+    label: string;
+    hint: string;
+    icon: typeof Sparkles;
+  }[] = [
+    { key: "trip_search", label: t("forAgencies.pricing.action.tripSearch"), hint: t("forAgencies.pricing.action.tripSearchHint"), icon: Sparkles },
+    { key: "plan_download", label: t("forAgencies.pricing.action.planDownload"), hint: t("forAgencies.pricing.action.planDownloadHint"), icon: FileDown },
+    { key: "flight_search", label: t("forAgencies.pricing.action.flightSearch"), hint: t("forAgencies.pricing.action.flightSearchHint"), icon: Plane },
+    { key: "hotel_search", label: t("forAgencies.pricing.action.hotelSearch"), hint: t("forAgencies.pricing.action.hotelSearchHint"), icon: BedDouble },
+  ];
   return (
     <div className="mt-14 grid gap-8 rounded-3xl border border-border bg-surface p-6 sm:p-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)] lg:gap-12 lg:p-10">
       <div>
         <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-accent/15 text-accent">
           <Coins className="h-5 w-5" aria-hidden />
         </span>
-        <h3 className="mt-4 text-xl font-bold tracking-tight">What&apos;s a credit?</h3>
-        <p className="mt-2 text-sm leading-relaxed text-muted">
-          Credits measure how much travellers use your planner. They&apos;re only used when a traveller does something
-          valuable — and they don&apos;t expire.
-        </p>
+        <h3 className="mt-4 text-xl font-bold tracking-tight">{t("forAgencies.pricing.whatsACredit")}</h3>
+        <p className="mt-2 text-sm leading-relaxed text-muted">{t("forAgencies.pricing.whatsACreditBody")}</p>
         {data.trial_credits > 0 && (
           <div className="mt-5 flex items-start gap-3 rounded-2xl border border-brand/20 bg-brand/5 p-4">
             <Gift className="mt-0.5 h-5 w-5 shrink-0 text-brand" aria-hidden />
             <p className="text-sm">
               <span className="font-semibold">
-                <span className="tabular-nums">{formatNumber(data.trial_credits)}</span> free trial credits
+                <span className="tabular-nums">{formatNumber(data.trial_credits)}</span>{" "}
+                {t("forAgencies.pricing.freeTrialCreditsSuffix")}
               </span>{" "}
-              <span className="text-muted">are added to every new agency when it&apos;s approved.</span>
+              <span className="text-muted">{t("forAgencies.pricing.addedOnApproval")}</span>
             </p>
           </div>
         )}
@@ -293,9 +307,9 @@ function CreditExplainer({ data }: { data: PublicPlans }) {
                   <p className="text-xs text-muted">{hint}</p>
                 </div>
                 {cost === 0 ? (
-                  <Badge tone="success">Free</Badge>
+                  <Badge tone="success">{t("billing.free")}</Badge>
                 ) : (
-                  <span className="shrink-0 text-sm font-semibold tabular-nums">{creditCost(cost)}</span>
+                  <span className="shrink-0 text-sm font-semibold tabular-nums">{creditCost(t, cost)}</span>
                 )}
               </li>
             );
@@ -305,10 +319,10 @@ function CreditExplainer({ data }: { data: PublicPlans }) {
               <MessageSquareText className="h-4 w-4" aria-hidden />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold">Package enquiry</p>
-              <p className="text-xs text-muted">A traveller asks about one of your packages</p>
+              <p className="text-sm font-semibold">{t("forAgencies.pricing.packageEnquiry")}</p>
+              <p className="text-xs text-muted">{t("forAgencies.pricing.packageEnquiryHint")}</p>
             </div>
-            <Badge tone="success">Free</Badge>
+            <Badge tone="success">{t("billing.free")}</Badge>
           </li>
         </ul>
       </div>

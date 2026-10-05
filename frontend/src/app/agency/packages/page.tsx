@@ -5,7 +5,6 @@ import { Lock, Package, Plus, Trash2 } from "lucide-react";
 import { Button, EmptyState, ErrorNotice, PageHeader, Tabs } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { useDashboard } from "@/components/dashboard/DashboardShell";
-import { PACKAGE_STATUS_META } from "@/components/dashboard/status";
 import { useApi, useMutation } from "@/lib/useApi";
 import { agencyApi, type PackageEffectiveStatus, type TravelPackage } from "@/lib/b2bApi";
 import { ConfirmModal, ViewOnlyNotice } from "@/components/agency/manage/shared";
@@ -15,35 +14,36 @@ import {
   PackageCardSkeleton,
 } from "@/components/agency/manage/packages/PackageParts";
 import PackageFormModal from "@/components/agency/manage/packages/PackageFormModal";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 type Filter = "all" | Extract<PackageEffectiveStatus, "pending" | "live" | "scheduled" | "expired" | "rejected">;
 
-const FILTERS: { value: Filter; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "pending", label: "In review" },
-  { value: "live", label: "Live" },
-  { value: "scheduled", label: "Scheduled" },
-  { value: "expired", label: "Expired" },
-  { value: "rejected", label: "Rejected" },
-];
-
-function withdrawConsequence(status: PackageEffectiveStatus): string {
+function withdrawConsequence(t: (key: string) => string, status: PackageEffectiveStatus): string {
   switch (status) {
     case "live":
-      return "It comes off your Packages tab and the Plan To Travel marketplace straight away";
+      return t("packages.withdrawLive");
     case "scheduled":
-      return "It won't go live on its scheduled start date";
+      return t("packages.withdrawScheduled");
     case "pending":
-      return "Its review request is cancelled";
+      return t("packages.withdrawPending");
     default:
-      return "It's archived";
+      return t("packages.withdrawDefault");
   }
 }
 
 export default function AgencyPackagesPage() {
+  const { t } = useLanguage();
   const { agency, isAgencyAdmin } = useDashboard();
   const { data, error, loading, reload, setData } = useApi(() => agencyApi.packages(), []);
   const [filter, setFilter] = useState<Filter>("all");
+  const FILTERS: { value: Filter; label: string }[] = [
+    { value: "all", label: t("packages.filterAll") },
+    { value: "pending", label: t("packageStatus.pending") },
+    { value: "live", label: t("packageStatus.live") },
+    { value: "scheduled", label: t("packageStatus.scheduled") },
+    { value: "expired", label: t("packageStatus.expired") },
+    { value: "rejected", label: t("packageStatus.rejected") },
+  ];
   // undefined = closed, null = creating, a package = editing it.
   const [editing, setEditing] = useState<TravelPackage | null | undefined>(undefined);
   const [withdrawing, setWithdrawing] = useState<TravelPackage | null>(null);
@@ -70,7 +70,7 @@ export default function AgencyPackagesPage() {
     });
     setEditing(undefined);
     if (filter !== "all" && filter !== saved.effective_status) setFilter("all");
-    toast.success(created ? "Package submitted for review" : "Changes saved — the package is back in review");
+    toast.success(created ? t("packages.toastSubmitted") : t("packages.toastResubmitted"));
   }
 
   function openWithdraw(pkg: TravelPackage) {
@@ -85,29 +85,29 @@ export default function AgencyPackagesPage() {
     if (!res) return;
     setData((prev) => ({ packages: (prev?.packages ?? []).filter((p) => p.id !== target.id) }));
     setWithdrawing(null);
-    toast.success(`“${target.title}” was withdrawn`);
+    toast.success(`“${target.title}” ${t("packages.toastWithdrawn")}`);
   }
 
   const newButton = isAgencyAdmin ? (
     <Button icon={Plus} onClick={openCreate}>
-      New package
+      {t("packages.newPackage")}
     </Button>
   ) : (
-    <Button icon={Lock} disabled title="Only your agency admin can add packages">
-      New package
+    <Button icon={Lock} disabled title={t("packages.adminOnlyAdd")}>
+      {t("packages.newPackage")}
     </Button>
   );
 
   return (
     <>
       <PageHeader
-        title="Travel packages"
-        description="Packages appear on your own Packages tab and on the Plan To Travel marketplace. Every new or edited package is reviewed by our team before it goes live."
+        title={t("packages.title")}
+        description={t("packages.description")}
         actions={newButton}
       />
 
       {!isAgencyAdmin && (
-        <ViewOnlyNotice>Only your agency admin can add, edit or withdraw packages.</ViewOnlyNotice>
+        <ViewOnlyNotice>{t("packages.viewOnlyNotice")}</ViewOnlyNotice>
       )}
 
       <LifecycleStrip />
@@ -115,7 +115,7 @@ export default function AgencyPackagesPage() {
       {error && !data ? (
         <ErrorNotice message={error} onRetry={reload} />
       ) : loading && !data ? (
-        <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3" aria-busy="true" aria-label="Loading packages">
+        <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3" aria-busy="true" aria-label={t("packages.loadingAria")}>
           {Array.from({ length: 3 }, (_, i) => (
             <PackageCardSkeleton key={i} />
           ))}
@@ -124,15 +124,15 @@ export default function AgencyPackagesPage() {
         <div className="rounded-2xl border border-dashed border-border bg-surface">
           <EmptyState
             icon={Package}
-            title="No packages yet"
-            description="Showcase your signature trips — honeymoons, group tours, city breaks. Travellers can enquire straight from your Packages tab, and every enquiry lands in your leads."
+            title={t("packages.emptyTitle")}
+            description={t("packages.emptyDescription")}
             action={
               isAgencyAdmin ? (
                 <Button icon={Plus} onClick={openCreate}>
-                  Create your first package
+                  {t("packages.createFirst")}
                 </Button>
               ) : (
-                <p className="text-xs text-muted">Ask your agency admin to add your first package.</p>
+                <p className="text-xs text-muted">{t("packages.askAdminFirst")}</p>
               )
             }
           />
@@ -151,7 +151,7 @@ export default function AgencyPackagesPage() {
               options={FILTERS.map((f) => ({ value: f.value, label: f.label, count: counts[f.value] }))}
             />
             {filter !== "all" && (
-              <p className="text-xs text-muted">{PACKAGE_STATUS_META[filter].hint}</p>
+              <p className="text-xs text-muted">{t(`packages.statusHint.${filter}`)}</p>
             )}
           </div>
 
@@ -159,11 +159,11 @@ export default function AgencyPackagesPage() {
             <div className="rounded-2xl border border-dashed border-border bg-surface">
               <EmptyState
                 icon={Package}
-                title={`No ${FILTERS.find((f) => f.value === filter)?.label.toLowerCase()} packages`}
-                description="Packages move between these stages as they're reviewed and as their promotion windows start and end."
+                title={`${t("packages.noPrefix")} ${FILTERS.find((f) => f.value === filter)?.label.toLowerCase()} ${t("packages.packagesWord")}`}
+                description={t("packages.filteredEmptyDescription")}
                 action={
                   <Button variant="secondary" onClick={() => setFilter("all")}>
-                    Show all packages
+                    {t("packages.showAll")}
                   </Button>
                 }
               />
@@ -197,20 +197,21 @@ export default function AgencyPackagesPage() {
       <ConfirmModal
         open={withdrawing !== null}
         onClose={() => setWithdrawing(null)}
-        title="Withdraw this package?"
+        title={t("packages.withdrawTitle")}
         description={withdrawing ? `“${withdrawing.title}”` : undefined}
-        confirmLabel="Withdraw package"
+        confirmLabel={t("packages.withdrawConfirm")}
         confirmVariant="danger"
         confirmIcon={Trash2}
-        cancelLabel="Keep package"
+        cancelLabel={t("packages.keepPackage")}
         busy={withdraw.busy}
         error={withdraw.error}
         onConfirm={confirmWithdraw}
       >
-        <p>{withdrawing && withdrawConsequence(withdrawing.effective_status)}, and it disappears from this list.</p>
-        <p className="text-muted">
-          This can&apos;t be undone — to promote the trip again you&apos;ll need to submit it as a new package.
+        <p>
+          {withdrawing && withdrawConsequence(t, withdrawing.effective_status)}
+          {t("packages.disappearsSuffix")}
         </p>
+        <p className="text-muted">{t("packages.withdrawUndoNote")}</p>
       </ConfirmModal>
     </>
   );

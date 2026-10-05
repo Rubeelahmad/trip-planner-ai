@@ -175,15 +175,17 @@ async def select_flight(state: AgentState) -> Command:
         selected = options[0] if options else None
         return Command(goto="supervisor", update={"selected_flight": selected})
 
+    language = state.get("language", "en")
     payload = {
         "type": "flight_selection",
-        "question": "Which flight would you like?",
+        "question": "أي رحلة جوية تود اختيارها؟" if language == "ar" else "Which flight would you like?",
         "options": options,
         "trip_request": state.get("trip_request", {}),
     }
     decision = interrupt(payload)
     while not (isinstance(decision, dict) and _find_option(options, decision.get("option_id"))):
-        payload = {**payload, "error": "Please pick one of the flight options above."}
+        error = "يرجى اختيار أحد خيارات الرحلات الجوية أعلاه." if language == "ar" else "Please pick one of the flight options above."
+        payload = {**payload, "error": error}
         decision = interrupt(payload)
 
     selected = _find_option(options, decision.get("option_id"))
@@ -207,15 +209,17 @@ async def select_hotel(state: AgentState) -> Command:
         selected = options[0] if options else None
         return Command(goto="supervisor", update={"selected_hotel": selected})
 
+    language = state.get("language", "en")
     payload = {
         "type": "hotel_selection",
-        "question": "Which hotel would you like?",
+        "question": "أي فندق تود اختياره؟" if language == "ar" else "Which hotel would you like?",
         "options": options,
         "trip_request": state.get("trip_request", {}),
     }
     decision = interrupt(payload)
     while not (isinstance(decision, dict) and _find_option(options, decision.get("option_id"))):
-        payload = {**payload, "error": "Please pick one of the hotel options above."}
+        error = "يرجى اختيار أحد خيارات الفنادق أعلاه." if language == "ar" else "Please pick one of the hotel options above."
+        payload = {**payload, "error": error}
         decision = interrupt(payload)
 
     selected = _find_option(options, decision.get("option_id"))

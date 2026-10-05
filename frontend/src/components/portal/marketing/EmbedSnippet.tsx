@@ -3,12 +3,14 @@
 import { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { toast } from "@/components/ui/toast";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { useOrigin } from "./hooks";
 
 const PLACEHOLDER_KEY = "pk_your_key";
 
 /** Syntax-highlighted, copyable `<script>` embed line (theme tokens only). */
 export default function EmbedSnippet() {
+  const { t } = useLanguage();
   const origin = useOrigin();
   const [copied, setCopied] = useState(false);
   const src = `${origin}/embed.js`;
@@ -18,10 +20,10 @@ export default function EmbedSnippet() {
     try {
       await navigator.clipboard.writeText(snippet);
       setCopied(true);
-      toast.success("Embed code copied to your clipboard.");
+      toast.success(t("forAgencies.embedSnippet.toastCopied"));
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      toast.error("Couldn't copy automatically — select the code and copy it instead.");
+      toast.error(t("forAgencies.embedSnippet.toastCopyFailed"));
     }
   }
 
@@ -39,12 +41,12 @@ export default function EmbedSnippet() {
         <button
           type="button"
           onClick={copy}
-          aria-label={copied ? "Embed code copied" : "Copy embed code"}
+          aria-label={copied ? t("forAgencies.embedSnippet.copiedAriaLabel") : t("forAgencies.embedSnippet.copyAriaLabel")}
           className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-semibold text-foreground transition hover:border-brand/40 hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 data-[copied=true]:border-success/40 data-[copied=true]:text-success"
           data-copied={copied}
         >
           {copied ? <Check className="h-3.5 w-3.5" aria-hidden /> : <Copy className="h-3.5 w-3.5" aria-hidden />}
-          {copied ? "Copied" : "Copy"}
+          {copied ? t("forAgencies.embedSnippet.copied") : t("forAgencies.embedSnippet.copy")}
         </button>
       </div>
 

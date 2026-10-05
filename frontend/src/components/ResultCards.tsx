@@ -18,6 +18,7 @@ import type {
   HotelsResult,
   WeatherResult,
 } from "@/lib/api";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 function Section({
   icon,
@@ -72,16 +73,17 @@ export function formatTime(iso: string): string {
 }
 
 export function FlightsSection({ result }: { result: FlightsResult }) {
+  const { t } = useLanguage();
   const offers = result.offers ?? result.mock?.offers ?? [];
 
   return (
-    <Section icon={<Plane className="h-4 w-4" />} title="Flight options">
+    <Section icon={<Plane className="h-4 w-4" />} title={t("results.flightOptions")}>
       {result.mock?.note && <MockNotice note={result.mock.note} />}
       {result.error && !result.mock && (
         <p className="text-sm text-danger">{result.error}</p>
       )}
       {offers.length === 0 && !result.error ? (
-        <p className="text-sm text-muted">No flight offers found.</p>
+        <p className="text-sm text-muted">{t("results.noFlightOffers")}</p>
       ) : (
         <ul className="space-y-3">
           {offers.map((offer, i) => (
@@ -94,7 +96,7 @@ export function FlightsSection({ result }: { result: FlightsResult }) {
                   {offer.currency} {offer.price}
                 </span>
                 <span className="rounded-full bg-background px-2.5 py-1 text-xs text-muted">
-                  {offer.itineraries.length > 1 ? "Round-trip" : "One-way"}
+                  {offer.itineraries.length > 1 ? t("results.roundTrip") : t("results.oneWay")}
                 </span>
               </div>
               <div className="mt-3 space-y-2">
@@ -131,16 +133,17 @@ export function FlightsSection({ result }: { result: FlightsResult }) {
 }
 
 export function HotelsSection({ result }: { result: HotelsResult }) {
+  const { t } = useLanguage();
   const hotels = result.hotels ?? result.mock?.hotels ?? [];
 
   return (
-    <Section icon={<Building2 className="h-4 w-4" />} title="Hotel options">
+    <Section icon={<Building2 className="h-4 w-4" />} title={t("results.hotelOptions")}>
       {result.mock?.note && <MockNotice note={result.mock.note} />}
       {result.error && !result.mock && (
         <p className="text-sm text-danger">{result.error}</p>
       )}
       {hotels.length === 0 && !result.error ? (
-        <p className="text-sm text-muted">No hotel offers found.</p>
+        <p className="text-sm text-muted">{t("results.noHotelOffers")}</p>
       ) : (
         <ul className="grid gap-3 sm:grid-cols-2">
           {hotels.map((hotel, i) => (
@@ -156,7 +159,7 @@ export function HotelsSection({ result }: { result: HotelsResult }) {
                 <p className="mt-2 text-base font-semibold text-brand">
                   {hotel.currency} {hotel.price}
                   <span className="ml-1 text-xs font-normal text-muted">
-                    / stay
+                    {t("results.perStay")}
                   </span>
                 </p>
               )}
@@ -181,9 +184,11 @@ const CONDITION_EMOJI: Record<string, string> = {
 };
 
 export function WeatherSection({ result }: { result: WeatherResult }) {
+  const { t } = useLanguage();
+
   if (result.error) {
     return (
-      <Section icon={<CloudSun className="h-4 w-4" />} title="Weather forecast">
+      <Section icon={<CloudSun className="h-4 w-4" />} title={t("results.weatherForecast")}>
         <p className="text-sm text-danger">{result.error}</p>
       </Section>
     );
@@ -194,11 +199,11 @@ export function WeatherSection({ result }: { result: WeatherResult }) {
   return (
     <Section
       icon={<CloudSun className="h-4 w-4" />}
-      title={result.preview ? "Nearest forecast preview" : "Weather forecast"}
+      title={result.preview ? t("results.nearestForecastPreview") : t("results.weatherForecast")}
     >
       {result.note && <MockNotice note={result.note} />}
       {days.length === 0 && !result.note ? (
-        <p className="text-sm text-muted">No forecast available.</p>
+        <p className="text-sm text-muted">{t("results.noForecastAvailable")}</p>
       ) : days.length === 0 ? null : (
         <div className="h-scroll-visible flex gap-3 overflow-x-auto pb-2.5">
           {days.map((day) => (
@@ -229,17 +234,18 @@ export function WeatherSection({ result }: { result: WeatherResult }) {
 }
 
 export function BudgetSection({ result }: { result: BudgetResult }) {
+  const { t } = useLanguage();
   if (result.error) return null;
   return (
-    <Section icon={<Wallet className="h-4 w-4" />} title="Estimated cost">
+    <Section icon={<Wallet className="h-4 w-4" />} title={t("results.estimatedCost")}>
       <p className="text-sm text-muted">
-        Cheapest flight ({result.amount} {result.from}) converts to
+        {t("results.cheapestFlightLabel")} ({result.amount} {result.from}) {t("results.convertsTo")}
       </p>
       <p className="mt-1 text-2xl font-bold text-brand">
         {result.converted?.toLocaleString()} {result.to}
       </p>
       <p className="mt-1 text-xs text-muted">
-        Rate: 1 {result.from} = {result.rate} {result.to}
+        {t("results.rateLabel")} 1 {result.from} = {result.rate} {result.to}
       </p>
     </Section>
   );
@@ -251,7 +257,17 @@ const LABEL_STYLE: Record<string, string> = {
   "Top rated": "bg-accent/10 text-accent border-accent/30",
 };
 
+/** Maps the fixed set of label strings the backend attaches to a
+ * confirmed flight/hotel pick to translation keys — see
+ * FlightSelectionCard.tsx for the same pattern. */
+const LABEL_I18N_KEY: Record<string, string> = {
+  Cheapest: "results.labelCheapest",
+  Fastest: "results.labelFastest",
+  "Top rated": "results.labelTopRated",
+};
+
 function PickBadges({ labels }: { labels: string[] }) {
+  const { t } = useLanguage();
   if (labels.length === 0) return null;
   return (
     <div className="flex flex-wrap gap-1">
@@ -262,7 +278,7 @@ function PickBadges({ labels }: { labels: string[] }) {
             LABEL_STYLE[label] ?? "border-border bg-background text-muted"
           }`}
         >
-          {label}
+          {t(LABEL_I18N_KEY[label] ?? label)}
         </span>
       ))}
     </div>
@@ -270,13 +286,14 @@ function PickBadges({ labels }: { labels: string[] }) {
 }
 
 function ConfirmedMark({ onEdit }: { onEdit?: () => void }) {
+  const { t } = useLanguage();
   return (
     <div className="flex shrink-0 items-center gap-1.5">
       {onEdit && (
         <button
           onClick={onEdit}
-          aria-label="Change this pick"
-          title="Change this pick"
+          aria-label={t("results.changeThisPick")}
+          title={t("results.changeThisPick")}
           className="flex h-6 w-6 items-center justify-center rounded-md text-muted transition hover:bg-brand/10 hover:text-brand"
         >
           <Pencil className="h-3.5 w-3.5" />
@@ -298,8 +315,9 @@ export function SelectedFlightCard({
   flight: FlightOfferOption;
   onEdit?: () => void;
 }) {
+  const { t } = useLanguage();
   return (
-    <Section icon={<Plane className="h-4 w-4" />} title="Your flight">
+    <Section icon={<Plane className="h-4 w-4" />} title={t("results.yourFlight")}>
       <div className="flex items-start justify-between gap-3">
         <div>
           <PickBadges labels={flight.labels} />
@@ -352,8 +370,9 @@ export function SelectedHotelCard({
   hotel: HotelOfferOption;
   onEdit?: () => void;
 }) {
+  const { t } = useLanguage();
   return (
-    <Section icon={<Building2 className="h-4 w-4" />} title="Your hotel">
+    <Section icon={<Building2 className="h-4 w-4" />} title={t("results.yourHotel")}>
       <div className="flex items-start justify-between gap-3">
         <div>
           <PickBadges labels={hotel.labels} />
@@ -363,7 +382,7 @@ export function SelectedHotelCard({
           {hotel.price && (
             <p className="mt-2 text-lg font-bold text-brand">
               {hotel.currency} {hotel.price}
-              <span className="ml-1 text-xs font-normal text-muted">/ stay</span>
+              <span className="ml-1 text-xs font-normal text-muted">{t("results.perStay")}</span>
             </p>
           )}
         </div>

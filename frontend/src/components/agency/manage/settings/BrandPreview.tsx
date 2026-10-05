@@ -2,6 +2,7 @@
 
 import { BedDouble, Package, Plane, Send, Sparkles } from "lucide-react";
 import { ImageWithFallback } from "@/components/agency/manage/shared";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 /** rgba() from a #rrggbb colour — for tints of the agency's chosen colour. */
 export function hexToRgba(hex: string, alpha: number): string {
@@ -35,13 +36,6 @@ function initials(name: string): string {
   );
 }
 
-const TABS = [
-  { label: "Plan with AI", icon: Sparkles },
-  { label: "Flights", icon: Plane },
-  { label: "Hotels", icon: BedDouble },
-  { label: "Packages", icon: Package },
-];
-
 /** A faithful miniature of the traveller-facing widget in the chosen colour. */
 export default function BrandPreview({
   name,
@@ -54,7 +48,14 @@ export default function BrandPreview({
   logoUrl: string | null;
   host: string | null;
 }) {
-  const displayName = name.trim() || "Your agency";
+  const { t } = useLanguage();
+  const TABS = [
+    { label: t("nav.planWithAi"), icon: Sparkles },
+    { label: t("nav.flights"), icon: Plane },
+    { label: t("nav.hotels"), icon: BedDouble },
+    { label: t("nav.packages"), icon: Package },
+  ];
+  const displayName = name.trim() || t("settings.branding.previewYourAgency");
   const mark = (
     <span
       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold text-white"
@@ -75,7 +76,7 @@ export default function BrandPreview({
             <span className="h-2 w-2 rounded-full bg-foreground/15" />
           </span>
           <span className="min-w-0 flex-1 truncate rounded-md bg-background px-2 py-0.5 text-center text-[10px] text-muted">
-            {host ?? "Your website"}
+            {host ?? t("settings.branding.previewYourWebsite")}
           </span>
         </div>
 
@@ -101,7 +102,7 @@ export default function BrandPreview({
               )}
               <div className="min-w-0">
                 <p className="truncate text-[13px] font-semibold leading-none">{displayName}</p>
-                <p className="mt-1 text-[10px] leading-none text-muted">AI travel planner</p>
+                <p className="mt-1 text-[10px] leading-none text-muted">{t("settings.branding.previewAiTravelPlanner")}</p>
               </div>
             </div>
             <div className="flex gap-1 overflow-hidden border-b border-border/70 px-2 py-1.5">
@@ -146,11 +147,11 @@ export default function BrandPreview({
             style={{ background: color, boxShadow: `0 10px 24px ${hexToRgba(color, 0.35)}` }}
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Plan with AI
+            {t("nav.planWithAi")}
           </span>
         </div>
       </div>
-      <p className="mt-2 text-center text-[11px] text-muted">Live preview — updates as you edit.</p>
+      <p className="mt-2 text-center text-[11px] text-muted">{t("settings.branding.livePreviewCaption")}</p>
     </div>
   );
 }

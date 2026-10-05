@@ -9,9 +9,12 @@ import { useApi, useMutation } from "@/lib/useApi";
 import { agencyApi, type TeamMember } from "@/lib/b2bApi";
 import { formatDate, timeAgo } from "@/lib/format";
 import { ConfirmModal } from "@/components/agency/manage/shared";
-import AddMemberModal, { ROLE_INFO } from "@/components/agency/manage/team/AddMemberModal";
+import AddMemberModal, { getRoleInfo } from "@/components/agency/manage/team/AddMemberModal";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 export default function AgencyTeamPage() {
+  const { t } = useLanguage();
+  const ROLE_INFO = getRoleInfo(t);
   const { user, isAgencyAdmin } = useDashboard();
   const { data, error, loading, reload, setData } = useApi(() => agencyApi.team(), []);
   const [adding, setAdding] = useState(false);
@@ -35,22 +38,27 @@ export default function AgencyTeamPage() {
       members: (prev?.members ?? []).map((m) => (m.id === updated.id ? updated : m)),
     }));
     setToggling(null);
-    toast.success(nextActive ? `${target.full_name || target.email} was reactivated` : `${target.full_name || target.email} was deactivated`);
+    const name = target.full_name || target.email;
+    toast.success(
+      nextActive
+        ? t("team.reactivatedToast").replace("{name}", name)
+        : t("team.deactivatedToast").replace("{name}", name)
+    );
   }
 
   return (
     <>
       <PageHeader
-        title="Team"
-        description="Everyone who can sign in to your Plan To Travel dashboard."
+        title={t("team.title")}
+        description={t("team.description")}
         actions={
           isAgencyAdmin ? (
             <Button icon={UserPlus} onClick={() => setAdding(true)}>
-              Add member
+              {t("team.addMember")}
             </Button>
           ) : (
-            <Button icon={Lock} disabled title="Only your agency admin can add team members">
-              Add member
+            <Button icon={Lock} disabled title={t("team.addMemberAdminOnly")}>
+              {t("team.addMember")}
             </Button>
           )
         }
@@ -80,7 +88,7 @@ export default function AgencyTeamPage() {
       {error && !data ? (
         <ErrorNotice message={error} onRetry={reload} />
       ) : loading && !data ? (
-        <div className="overflow-hidden rounded-2xl border border-border bg-surface" aria-busy="true" aria-label="Loading team">
+        <div className="overflow-hidden rounded-2xl border border-border bg-surface" aria-busy="true" aria-label={t("team.loadingAriaLabel")}>
           <div className="animate-pulse divide-y divide-border">
             {Array.from({ length: 3 }, (_, i) => (
               <div key={i} className="flex items-center gap-3 px-4 py-4">
@@ -94,15 +102,15 @@ export default function AgencyTeamPage() {
         <div className="rounded-2xl border border-dashed border-border bg-surface">
           <EmptyState
             icon={UsersRound}
-            title="It's just you so far"
-            description="Add colleagues so they can help manage leads, packages and enquiries."
+            title={t("team.emptyTitle")}
+            description={t("team.emptyDesc")}
             action={
               isAgencyAdmin ? (
                 <Button icon={UserPlus} onClick={() => setAdding(true)}>
-                  Add your first team member
+                  {t("team.addFirstMember")}
                 </Button>
               ) : (
-                <p className="text-xs text-muted">Ask your agency admin to add teammates.</p>
+                <p className="text-xs text-muted">{t("team.askAdminToAddTeammates")}</p>
               )
             }
           />
@@ -117,12 +125,12 @@ export default function AgencyTeamPage() {
           <div className="overflow-hidden rounded-2xl border border-border bg-surface">
             <Table>
               <THead>
-                <TH>Member</TH>
-                <TH>Role</TH>
-                <TH>Status</TH>
-                <TH>Last sign-in</TH>
-                <TH>Joined</TH>
-                {isAgencyAdmin && <TH className="text-right">Actions</TH>}
+                <TH>{t("team.colMember")}</TH>
+                <TH>{t("team.colRole")}</TH>
+                <TH>{t("team.colStatus")}</TH>
+                <TH>{t("team.colLastSignIn")}</TH>
+                <TH>{t("team.colJoined")}</TH>
+                {isAgencyAdmin && <TH className="text-right">{t("team.colActions")}</TH>}
               </THead>
               <tbody>
                 {members.map((member) => {
@@ -138,7 +146,7 @@ export default function AgencyTeamPage() {
                               {member.full_name || member.email}
                               {isSelf && (
                                 <Badge tone="brand" className="shrink-0">
-                                  You
+                                  {t("team.youBadge")}
                                 </Badge>
                               )}
                             </p>
@@ -151,14 +159,14 @@ export default function AgencyTeamPage() {
                       </TD>
                       <TD>
                         <Badge tone={member.is_active ? "success" : "danger"} dot>
-                          {member.is_active ? "Active" : "Deactivated"}
+                          {member.is_active ? t("team.statusActive") : t("team.statusDeactivated")}
                         </Badge>
                       </TD>
                       <TD>
                         {member.last_login_at ? (
                           <span title={formatDate(member.last_login_at)}>{timeAgo(member.last_login_at)}</span>
                         ) : (
-                          <span className="text-muted">Never</span>
+                          <span className="text-muted">{t("team.never")}</span>
                         )}
                       </TD>
                       <TD>{formatDate(member.created_at)}</TD>
@@ -175,7 +183,7 @@ export default function AgencyTeamPage() {
                                 setToggling(member);
                               }}
                             >
-                              {member.is_active ? "Deactivate" : "Reactivate"}
+                              {member.is_active ? t("team.deactivate") : t("team.reactivate")}
                             </Button>
                           )}
                         </TD>
@@ -194,18 +202,18 @@ export default function AgencyTeamPage() {
       <ConfirmModal
         open={toggling !== null}
         onClose={() => setToggling(null)}
-        title={toggling?.is_active ? "Deactivate this team member?" : "Reactivate this team member?"}
+        title={toggling?.is_active ? t("team.confirmDeactivateTitle") : t("team.confirmReactivateTitle")}
         description={toggling ? toggling.full_name || toggling.email : undefined}
-        confirmLabel={toggling?.is_active ? "Deactivate" : "Reactivate"}
+        confirmLabel={toggling?.is_active ? t("team.deactivate") : t("team.reactivate")}
         confirmVariant={toggling?.is_active ? "danger" : "primary"}
         busy={toggle.busy}
         error={toggle.error}
         onConfirm={confirmToggle}
       >
         {toggling?.is_active ? (
-          <p>They&apos;ll be signed out immediately and won&apos;t be able to sign back in until reactivated.</p>
+          <p>{t("team.deactivateWarning")}</p>
         ) : (
-          <p>They&apos;ll be able to sign in again with their existing email and password.</p>
+          <p>{t("team.reactivateInfo")}</p>
         )}
       </ConfirmModal>
     </>

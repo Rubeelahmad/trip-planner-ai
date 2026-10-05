@@ -4,10 +4,20 @@ import { AlertTriangle, CheckCircle2, Loader2, Plane } from "lucide-react";
 import type { FlightSelectionInterrupt } from "@/lib/chatApi";
 import type { FlightOfferOption } from "@/lib/api";
 import { formatDuration, formatTime } from "@/components/ResultCards";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 const LABEL_STYLE: Record<string, string> = {
   Cheapest: "bg-success/10 text-success border-success/30",
   Fastest: "bg-accent/10 text-accent border-accent/30",
+};
+
+/** Maps the fixed set of label strings the backend attaches to offers
+ * (`offer.labels`) to translation keys, so the badge text can be
+ * localized while the underlying data/style lookups stay keyed on the
+ * original English strings. */
+const LABEL_I18N_KEY: Record<string, string> = {
+  Cheapest: "results.labelCheapest",
+  Fastest: "results.labelFastest",
 };
 
 /** The bare grid of selectable flight-offer cards — shared between the
@@ -25,6 +35,7 @@ export function FlightOptionsGrid({
   /** Visually marks the currently-picked option, if it's among these. */
   selectedOptionId?: string;
 }) {
+  const { t } = useLanguage();
   return (
     <div className="grid gap-3 sm:grid-cols-3">
       {options.map((offer) => {
@@ -40,7 +51,7 @@ export function FlightOptionsGrid({
               <div className="mb-2 flex flex-wrap gap-1">
                 {isCurrent && (
                   <span className="rounded-full border border-brand/30 bg-brand/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-brand">
-                    Current pick
+                    {t("results.currentPick")}
                   </span>
                 )}
                 {offer.labels.map((label) => (
@@ -50,7 +61,7 @@ export function FlightOptionsGrid({
                       LABEL_STYLE[label] ?? "border-border bg-background text-muted"
                     }`}
                   >
-                    {label}
+                    {t(LABEL_I18N_KEY[label] ?? label)}
                   </span>
                 ))}
               </div>
@@ -58,7 +69,7 @@ export function FlightOptionsGrid({
                 {offer.currency} {offer.price}
               </p>
               <p className="mt-0.5 text-xs text-muted">
-                {offer.itineraries.length > 1 ? "Round-trip" : "One-way"}
+                {offer.itineraries.length > 1 ? t("results.roundTrip") : t("results.oneWay")}
               </p>
               <div className="mt-3 space-y-1.5">
                 {offer.itineraries.map((itin, j) => (
@@ -84,7 +95,7 @@ export function FlightOptionsGrid({
               ) : (
                 <CheckCircle2 className="h-3.5 w-3.5" />
               )}
-              {isCurrent ? "Selected" : "Select this flight"}
+              {isCurrent ? t("results.selected") : t("results.selectFlight")}
             </button>
           </div>
         );

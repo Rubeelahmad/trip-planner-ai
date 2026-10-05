@@ -1,16 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   Award,
   Bot,
-  ChevronDown,
   DollarSign,
   Eye,
   ExternalLink,
   FileText,
   Hotel,
+  Link as LinkIcon,
   Mail,
   MapPin,
   MessageCircle,
@@ -38,6 +38,7 @@ import { useWhatsAppRealtime } from "@/lib/whatsappRealtime";
 import { ItineraryMarkdown } from "./ItineraryMarkdown";
 import {
   ButtonLink,
+  ItineraryPreview,
   LeadSourceBadge,
   PlanStatusBadge,
   RelativeTime,
@@ -89,6 +90,7 @@ function LeadDrawerContent({
   const statusSelectId = useId();
   const lead: Lead | undefined = data ?? preview;
   const [bookingModalOpen, setBookingModalOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
 
   async function applyStatus(next: LeadStatus, bookingValueCents?: number, bookingCurrency?: string) {
     if (!data) return;
@@ -160,7 +162,25 @@ function LeadDrawerContent({
               Follow-up
             </h3>
             <Field
-              label="Pipeline status"
+              label={
+                <span className="flex items-center justify-between gap-2">
+                  <span>Pipeline status</span>
+                  <button
+                    type="button"
+                    onClick={() => setNotesOpen((v) => !v)}
+                    className={clsx(
+                      "flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold normal-case tracking-normal transition",
+                      notesOpen ? "bg-brand/12 text-brand" : "text-muted hover:bg-foreground/6 hover:text-foreground"
+                    )}
+                  >
+                    <NotebookPen className="h-3 w-3" aria-hidden />
+                    {data.notes ? "Notes" : "Add notes"}
+                    {!notesOpen && data.notes && (
+                      <span className="inline-flex h-1.5 w-1.5 rounded-full bg-brand" aria-hidden />
+                    )}
+                  </button>
+                </span>
+              }
               htmlFor={statusSelectId}
               hint="Changes are saved as soon as you pick a new status."
             >
@@ -201,7 +221,14 @@ function LeadDrawerContent({
               </div>
             )}
 
-            <NotesEditor leadId={data.id} saved={data.notes ?? ""} onSaved={handleNotesSaved} />
+            {notesOpen && (
+              <NotesEditor
+                leadId={data.id}
+                saved={data.notes ?? ""}
+                onSaved={handleNotesSaved}
+                onCancel={() => setNotesOpen(false)}
+              />
+            )}
           </section>
 
           <BookingValueModal
@@ -388,7 +415,10 @@ function WhatsAppConversationSection({
   const resumeMutation = useMutation(agencyApi.resumeLeadWhatsAppAi);
   const proposalsMutation = useMutation(agencyApi.generateLeadProposals);
   const sendProposalMutation = useMutation(agencyApi.sendLeadProposal);
+  const sendAllProposalsMutation = useMutation(agencyApi.sendAllLeadProposals);
   const [draft, setDraft] = useState("");
+  const [waTab, setWaTab] = useState<"chat" | "links">("chat");
+  const links = useMemo(() => extractConversationLinks(data?.messages ?? []), [data?.messages]);
   const [proposals, setProposals] = useState<TripProposal[] | null>(null);
   const [sendingProposal, setSendingProposal] = useState<number | null>(null);
   const [previewProposal, setPreviewProposal] = useState<TripProposal | null>(null);
@@ -460,14 +490,36 @@ function WhatsAppConversationSection({
     }
   }
 
+  async function sendAllProposals() {
+    if (!proposals || !data) return;
+    const message = await sendAllProposalsMutation.run(leadId, destination || "your trip", proposals);
+    if (!message) {
+      toast.error("Could not send those proposals on WhatsApp.");
+      return;
+    }
+    setData({ ...data, human_takeover: true, messages: [...data.messages, message] });
+    toast.success(`Sent all ${proposals.length} options as links to the traveller.`);
+  }
+
   return (
     <section aria-labelledby="lead-whatsapp" className="space-y-3">
-      <div className="flex items-center justify-between">
-        <h3 id="lead-whatsapp" className="flex items-center gap-2 text-sm font-semibold">
-          <MessageCircle className="h-4 w-4 text-success" aria-hidden />
-          WhatsApp conversation
-          <span className="inline-flex h-1.5 w-1.5 rounded-full bg-success" title="Live" aria-hidden />
-        </h3>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 id="lead-whatsapp" className="flex items-center gap-2 text-sm font-semibold">
+            <MessageCircle className="h-4 w-4 text-success" aria-hidden />
+            {data ? data.contact_name || leadPhone : "WhatsApp conversation"}
+            <span className="inline-flex h-1.5 w-1.5 rounded-full bg-success" title="Live" aria-hidden />
+          </h3>
+          {data && (
+            <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 pl-6 text-[11px] text-muted">
+              <span className="tabular-nums">{leadPhone}</span>
+              <span aria-hidden>·</span>
+              <span>
+                Active <RelativeTime iso={data.last_inbound_at} />
+              </span>
+            </p>
+          )}
+        </div>
         {data?.human_takeover && (
           <Button size="sm" variant="ghost" icon={RotateCcw} loading={resumeMutation.busy} onClick={resumeAi}>
             Resume AI
@@ -494,13 +546,65 @@ function WhatsAppConversationSection({
         <Skeleton className="h-32 w-full rounded-xl" />
       ) : (
         <>
-          <div className="max-h-80 space-y-2.5 overflow-y-auto rounded-xl border border-border bg-background p-3">
-            {data.messages.length === 0 ? (
-              <p className="py-4 text-center text-xs text-muted">No messages yet.</p>
-            ) : (
-              data.messages.map((m) => <WhatsAppBubble key={m.id} message={m} />)
-            )}
+          <div className="flex gap-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setWaTab("chat")}
+              className={clsx(
+                "rounded-lg px-2.5 py-1 font-medium",
+                waTab === "chat" ? "bg-brand/12 text-brand" : "text-muted hover:bg-foreground/6 hover:text-foreground"
+              )}
+            >
+              Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => setWaTab("links")}
+              className={clsx(
+                "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium",
+                waTab === "links" ? "bg-brand/12 text-brand" : "text-muted hover:bg-foreground/6 hover:text-foreground"
+              )}
+            >
+              <LinkIcon className="h-3 w-3" aria-hidden />
+              Links &amp; files
+              {links.length > 0 && <span className="tabular-nums">({links.length})</span>}
+            </button>
           </div>
+          {waTab === "chat" ? (
+            <div className="max-h-128 min-h-50 space-y-2.5 overflow-y-auto rounded-xl border border-border bg-background p-3">
+              {data.messages.length === 0 ? (
+                <p className="py-4 text-center text-xs text-muted">No messages yet.</p>
+              ) : (
+                data.messages.map((m) => (
+                  <WhatsAppBubble key={m.id} message={m} contactName={data.contact_name} />
+                ))
+              )}
+            </div>
+          ) : (
+            <div className="max-h-128 min-h-50 space-y-1.5 overflow-y-auto rounded-xl border border-border bg-background p-3">
+              {links.length === 0 ? (
+                <p className="py-4 text-center text-xs text-muted">No links or files shared in this conversation yet.</p>
+              ) : (
+                links.map((link, i) => (
+                  <a
+                    key={`${link.url}-${i}`}
+                    href={link.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-xs hover:bg-foreground/6"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-foreground">{link.label}</span>
+                      <span className="text-[10px] text-muted">
+                        <RelativeTime iso={link.created_at} />
+                      </span>
+                    </span>
+                    <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-brand" aria-hidden />
+                  </a>
+                ))
+              )}
+            </div>
+          )}
           <div className="flex items-end gap-2">
             <Textarea
               value={draft}
@@ -528,12 +632,30 @@ function WhatsAppConversationSection({
           )}
 
           <div className="border-t border-border pt-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-semibold">AI trip proposals</p>
-              <Button size="sm" variant="secondary" icon={Sparkles} loading={proposalsMutation.busy} onClick={generateProposals}>
-                {proposals ? "Regenerate" : "Generate proposals"}
-              </Button>
+              <div className="flex items-center gap-2">
+                {proposals && proposals.length > 1 && (
+                  <Button
+                    size="sm"
+                    icon={Send}
+                    loading={sendAllProposalsMutation.busy}
+                    onClick={sendAllProposals}
+                  >
+                    Send all {proposals.length} as links
+                  </Button>
+                )}
+                <Button size="sm" variant="secondary" icon={Sparkles} loading={proposalsMutation.busy} onClick={generateProposals}>
+                  {proposals ? "Regenerate" : "Generate proposals"}
+                </Button>
+              </div>
             </div>
+            {proposals && proposals.length > 1 && (
+              <p className="mt-1.5 text-[11px] text-muted">
+                Bundles all {proposals.length} options into one message — each clearly labeled with its category,
+                title and price, so the traveller can compare and reply with their pick.
+              </p>
+            )}
             {!proposals && (
               <p className="mt-1.5 text-[11px] text-muted">
                 Drafts 2-3 priced options (budget/comfort/premium) from this traveller&apos;s flight and hotel search —
@@ -712,7 +834,78 @@ function ProposalPreviewModal({
   );
 }
 
-function WhatsAppBubble({ message }: { message: WhatsAppMessage }) {
+const URL_SPLIT_RE = /(https?:\/\/\S+)/g;
+
+/** Turns any raw http(s) URL in a message's text into a clickable link
+ * (opens in a new tab) — the AI's own itinerary-ready/proposal messages
+ * only ever embed the PDF link as plain text in the content (see
+ * app/platform/whatsapp_gateway.py's reply builders), so this is what
+ * lets an agent actually open it from the dashboard instead of having to
+ * copy/paste the raw URL. */
+function linkifyContent(content: string): ReactNode[] {
+  return content.split(URL_SPLIT_RE).map((part, i) =>
+    part.startsWith("http://") || part.startsWith("https://") ? (
+      <a
+        key={i}
+        href={part}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center gap-1 break-all font-medium text-brand underline underline-offset-2 hover:text-brand-hover"
+      >
+        {part}
+        <ExternalLink className="h-3 w-3 shrink-0" aria-hidden />
+      </a>
+    ) : (
+      <span key={i}>{part}</span>
+    )
+  );
+}
+
+interface ConversationLink {
+  url: string;
+  label: string;
+  created_at: string;
+}
+
+/** Pulls every link the AI or an agent has sent in this conversation
+ * (itinerary PDFs, single/bundled proposal PDFs, Stripe checkout links)
+ * straight out of the message history, newest first — so an agent can
+ * jump to any of them without scrolling back through the whole chat or
+ * re-reading long itinerary/proposal text that's already just a link. The
+ * label is whatever text sat right before the URL (same line, or the
+ * nearest preceding non-empty line), stripped of list numbering/markdown
+ * bold markers — covers every link-sending message in whatsapp.py/
+ * agency.py without needing each one to carry separate structured data. */
+function extractConversationLinks(messages: WhatsAppMessage[]): ConversationLink[] {
+  const links: ConversationLink[] = [];
+  const seen = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    const lines = message.content.split("\n");
+    lines.forEach((line, i) => {
+      const match = line.match(/https?:\/\/\S+/);
+      if (!match) return;
+      const url = match[0];
+      if (seen.has(url)) return;
+      let label = line.slice(0, match.index).replace(/[:\s—-]+$/, "").trim();
+      if (!label) {
+        for (let j = i - 1; j >= 0; j--) {
+          const prev = lines[j].trim();
+          if (prev) {
+            label = prev;
+            break;
+          }
+        }
+      }
+      label = label.replace(/^\d+[.)]\s*/, "").replace(/\*/g, "").trim() || "Link";
+      seen.add(url);
+      links.push({ url, label, created_at: message.created_at });
+    });
+  }
+  return links.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+}
+
+function WhatsAppBubble({ message, contactName }: { message: WhatsAppMessage; contactName: string | null }) {
   const fromTraveler = message.role === "user";
   const fromAgent = message.metadata?.sent_by === "agent";
   return (
@@ -723,10 +916,10 @@ function WhatsAppBubble({ message }: { message: WhatsAppMessage }) {
           fromTraveler ? "bg-foreground/6 text-foreground" : "bg-brand/12 text-foreground"
         )}
       >
-        <p className="whitespace-pre-line">{message.content}</p>
+        <p className="whitespace-pre-line">{linkifyContent(message.content)}</p>
         <p className="mt-1 flex items-center gap-1 text-[10px] text-muted">
           {!fromTraveler && (fromAgent ? <UserRound className="h-3 w-3" aria-hidden /> : <Bot className="h-3 w-3" aria-hidden />)}
-          {fromTraveler ? "Traveller" : fromAgent ? "You" : "AI"} · <RelativeTime iso={message.created_at} />
+          {fromTraveler ? contactName || "Traveller" : fromAgent ? "You" : "AI"} · <RelativeTime iso={message.created_at} />
         </p>
       </div>
     </div>
@@ -864,10 +1057,15 @@ function NotesEditor({
   leadId,
   saved,
   onSaved,
+  onCancel,
 }: {
   leadId: number;
   saved: string;
   onSaved: (lead: LeadDetail) => void;
+  /** Collapses the editor back out of view — from the "Notes" toggle
+   * button next to Pipeline status (see LeadDrawerContent). Warns first if
+   * there's an unsaved draft rather than silently discarding it. */
+  onCancel: () => void;
 }) {
   const id = useId();
   const [draft, setDraft] = useState(saved);
@@ -889,13 +1087,28 @@ function NotesEditor({
     }
   }
 
+  function cancel() {
+    if (dirty && !confirm("Discard your unsaved notes?")) return;
+    onCancel();
+  }
+
   return (
     <div>
       <Field
         label={
-          <span className="flex items-center gap-1.5">
-            <NotebookPen className="h-3.5 w-3.5 text-muted" aria-hidden />
-            Notes
+          <span className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5">
+              <NotebookPen className="h-3.5 w-3.5 text-muted" aria-hidden />
+              Notes
+            </span>
+            <button
+              type="button"
+              onClick={cancel}
+              aria-label="Close notes"
+              className="rounded-md p-0.5 text-muted transition hover:bg-foreground/6 hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden />
+            </button>
           </span>
         }
         htmlFor={id}
@@ -928,6 +1141,9 @@ function NotesEditor({
               Discard
             </Button>
           )}
+          <Button variant="ghost" size="sm" onClick={cancel} disabled={mutation.busy}>
+            Cancel
+          </Button>
           <Button size="sm" icon={Save} loading={mutation.busy} disabled={!dirty || tooLong} onClick={save}>
             Save notes
           </Button>
@@ -938,8 +1154,6 @@ function NotesEditor({
 }
 
 function PlanCard({ plan }: { plan: LeadPlan }) {
-  const [open, setOpen] = useState(false);
-  const panelId = useId();
   const tr = plan.trip_request;
   const dates = tripDateRange(tr?.start_date, tr?.end_date);
   const duration = tr?.duration_days ? `${tr.duration_days} day${tr.duration_days === 1 ? "" : "s"}` : null;
@@ -994,53 +1208,12 @@ function PlanCard({ plan }: { plan: LeadPlan }) {
         )}
       </div>
 
-      {plan.itinerary ? (
-        <>
-          <div className="flex items-stretch border-t border-border">
-            <button
-              type="button"
-              aria-expanded={open}
-              aria-controls={panelId}
-              onClick={() => setOpen((o) => !o)}
-              className="flex flex-1 items-center justify-between gap-2 bg-background/60 px-4 py-2.5 text-xs font-semibold text-brand transition hover:bg-brand/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/40"
-            >
-              <span className="flex items-center gap-1.5">
-                <ScrollText className="h-3.5 w-3.5" aria-hidden />
-                {open ? "Hide itinerary" : "Preview itinerary"}
-              </span>
-              <ChevronDown className={clsx("h-4 w-4 transition-transform", open && "rotate-180")} aria-hidden />
-            </button>
-            {plan.pdf_url && (
-              <a
-                href={plan.pdf_url}
-                target="_blank"
-                rel="noreferrer"
-                title="Open the exact PDF the traveller downloaded"
-                className="flex shrink-0 items-center gap-1.5 border-l border-border bg-background/60 px-4 py-2.5 text-xs font-semibold text-muted transition hover:bg-brand/5 hover:text-brand"
-              >
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-                Open PDF
-              </a>
-            )}
-          </div>
-          {open && (
-            <div
-              id={panelId}
-              className="max-h-110 overflow-y-auto border-t border-border bg-background px-4 py-4"
-              tabIndex={0}
-              aria-label={`Itinerary for ${tripDestination(tr)}`}
-            >
-              <ItineraryMarkdown markdown={plan.itinerary} />
-            </div>
-          )}
-        </>
-      ) : (
-        <p className="border-t border-border px-4 py-2.5 text-[11px] text-muted">
-          {plan.status === "failed"
-            ? "This search failed before an itinerary was drafted."
-            : "No itinerary has been drafted for this search yet."}
-        </p>
-      )}
+      <ItineraryPreview
+        itinerary={plan.itinerary}
+        pdfUrl={plan.pdf_url}
+        label={tripDestination(tr)}
+        failed={plan.status === "failed"}
+      />
     </li>
   );
 }

@@ -243,7 +243,7 @@ export async function getSearches(threadId: string): Promise<TripSearch[]> {
 
 export async function sendTurn(
   threadId: string,
-  body: { message?: string; resume?: Record<string, unknown> }
+  body: { message?: string; resume?: Record<string, unknown>; language?: string }
 ): Promise<TurnResult> {
   const res = await fetchJson(`/api/threads/${threadId}/turn`, {
     method: "POST",
@@ -257,7 +257,7 @@ export async function sendTurn(
  * one `{type:"final", ...}` event. */
 export async function* streamTurn(
   threadId: string,
-  body: { message?: string; resume?: Record<string, unknown> },
+  body: { message?: string; resume?: Record<string, unknown>; language?: string },
   signal?: AbortSignal
 ): AsyncGenerator<StreamEvent> {
   let res: Response;

@@ -15,7 +15,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from app.config import settings
 from app.platform import crypto, repo, stripe_gateway
-from app.platform.whatsapp_gateway import WhatsAppSendError, send_text_message
+from app.platform.whatsapp_gateway import WhatsAppSendError, send_post_booking_menu, send_text_message
 
 logger = logging.getLogger("trip_planner.platform.stripe_webhook")
 
@@ -60,6 +60,9 @@ async def _apply_lead_booking_payment(session: dict, event: dict) -> None:
             await send_text_message(
                 phone_number_id=channel["phone_number_id"], access_token=access_token, to=conversation["wa_id"],
                 text="Payment received — your trip is booked! ✅ We'll be in touch with your confirmation details shortly.",
+            )
+            await send_post_booking_menu(
+                phone_number_id=channel["phone_number_id"], access_token=access_token, to=conversation["wa_id"],
             )
     except (WhatsAppSendError, ValueError):
         logger.exception("failed to send WhatsApp booking confirmation for lead_id=%s", lead["id"])

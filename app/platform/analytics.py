@@ -15,9 +15,43 @@ pairs rather than distinct physical browsers — a traveler who used two
 different agencies' widgets counts twice. That's the intended trade for
 making the refs themselves useless for cross-agency correlation.
 """
+import time
 from datetime import datetime, timedelta, timezone
+from functools import wraps
+from typing import Any, Callable, TypeVar
 
 from app.db.pool import get_pool
+
+_T = TypeVar("_T")
+_DASHBOARD_CACHE_TTL_SECONDS = 60.0
+_dashboard_cache: dict[tuple, tuple[float, Any]] = {}
+
+
+def _ttl_cached(fn: Callable[..., _T]) -> Callable[..., _T]:
+    """Caches a dashboard-overview query in process memory for a short TTL
+    — these are read on every dashboard page load but only need to be
+    fresh to within about a minute, and recompute several aggregate
+    queries each time (see agency_overview/platform_overview/agency_stats
+    below) that get linearly more expensive as activity_events/invoices
+    grow. Not shared across instances (see the in-memory-state notes
+    elsewhere in this app, e.g. ws_manager.py) — fine for a single-instance
+    deployment; a multi-instance one would just see each instance compute
+    its own cache independently, which is still correct, just not shared.
+    The natural cache key space (per agency_id × days) stays small, so no
+    eviction/bound is needed here the way the rate limiter needs one."""
+
+    @wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> _T:
+        key = (fn.__name__, args, tuple(sorted(kwargs.items())))
+        now = time.monotonic()
+        cached = _dashboard_cache.get(key)
+        if cached is not None and now - cached[0] < _DASHBOARD_CACHE_TTL_SECONDS:
+            return cached[1]
+        result = await fn(*args, **kwargs)
+        _dashboard_cache[key] = (now, result)
+        return result
+
+    return wrapper
 
 _FUNNEL_SQL = """
     SELECT
@@ -115,6 +149,7 @@ async def recent_activity(agency_id: int | None, limit: int = 12) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+@_ttl_cached
 async def agency_overview(agency_id: int, days: int = 30) -> dict:
     prev_start, start, now = _window(days)
     pool = get_pool()
@@ -233,7 +268,8 @@ async def get_visitor(agency_id: int, visitor_ref_value: str) -> dict | None:
         """
         SELECT ts.id, ts.thread_id, t.title AS thread_title, ts.query, ts.trip_request, ts.status,
                ts.lead_id, ts.created_at, ts.completed_at,
-               (ts.itinerary IS NOT NULL) AS has_itinerary
+               (ts.itinerary IS NOT NULL) AS has_itinerary,
+               ts.itinerary, ts.pdf_url
         FROM trip_searches ts JOIN threads t ON t.id = ts.thread_id
         WHERE t.agency_id = $1 AND t.visitor_ref = $2
         ORDER BY ts.created_at DESC LIMIT 100
@@ -257,6 +293,7 @@ async def get_visitor(agency_id: int, visitor_ref_value: str) -> dict | None:
     }
 
 
+@_ttl_cached
 async def platform_overview(days: int = 30) -> dict:
     prev_start, start, now = _window(days)
     pool = get_pool()
@@ -358,6 +395,7 @@ async def platform_overview(days: int = 30) -> dict:
     }
 
 
+@_ttl_cached
 async def agency_stats(agency_id: int, days: int = 30) -> dict:
     """Compact numbers for the super admin's agency detail page."""
     _, start, now = _window(days)

@@ -1,5 +1,6 @@
 import clsx from "clsx";
 import { CheckCheck, MessageCircle, Sparkles, UserRoundCheck } from "lucide-react";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 /**
  * A code-built illustration of the AI planner running natively inside
@@ -8,12 +9,11 @@ import { CheckCheck, MessageCircle, Sparkles, UserRoundCheck } from "lucide-reac
  * screen readers get a one-line summary. All colours are theme tokens.
  */
 export default function WhatsAppMock() {
+  const { t } = useLanguage();
+  const MENU_OPTIONS = [t("nav.planWithAi"), t("forAgencies.whatsappMock.searchHotels"), t("forAgencies.whatsappMock.searchFlights")];
   return (
     <div className="relative mx-auto w-full max-w-sm lg:max-w-none">
-      <p className="sr-only">
-        Illustration: a traveller chatting with an agency&apos;s AI planner directly on WhatsApp — the AI greets them
-        with a menu, then plans their trip and captures them as a lead.
-      </p>
+      <p className="sr-only">{t("forAgencies.whatsappMock.srDescription")}</p>
 
       <div aria-hidden className="relative select-none">
         <div className="absolute -inset-4 -z-10 rounded-[2.5rem] bg-linear-to-br from-success/25 via-brand/15 to-transparent blur-2xl sm:-inset-8" />
@@ -25,21 +25,21 @@ export default function WhatsAppMock() {
               YA
             </span>
             <div className="min-w-0 flex-1">
-              <p className="truncate text-[13px] font-semibold leading-tight">Your Agency</p>
-              <p className="text-[10px] leading-tight text-white/70">Business Account · online</p>
+              <p className="truncate text-[13px] font-semibold leading-tight">{t("forAgencies.whatsappMock.yourAgency")}</p>
+              <p className="text-[10px] leading-tight text-white/70">{t("forAgencies.whatsappMock.businessAccountOnline")}</p>
             </div>
             <MessageCircle className="h-4 w-4 text-white/70" />
           </div>
 
           <div className="space-y-2.5 bg-[#0b141a] p-3.5 text-[12px] leading-snug sm:p-4">
             {/* Traveller's first message */}
-            <Bubble side="in">Hi! I want to plan a 5 day trip to Bali for 2 people</Bubble>
+            <Bubble side="in">{t("forAgencies.whatsappMock.travelerMsg1")}</Bubble>
 
             {/* AI greeting menu */}
             <Bubble side="out">
-              <p>I can help you plan your next trip! Choose an option, or just tell me more.</p>
+              <p>{t("forAgencies.whatsappMock.aiGreeting")}</p>
               <div className="mt-2 space-y-1 border-t border-white/15 pt-2">
-                {["Plan with AI", "Search Hotels", "Search Flights"].map((label) => (
+                {MENU_OPTIONS.map((label) => (
                   <p key={label} className="rounded-lg bg-white/10 px-2.5 py-1.5 text-center text-[11px] font-semibold text-[#53bdeb]">
                     {label}
                   </p>
@@ -49,14 +49,11 @@ export default function WhatsAppMock() {
 
             {/* Traveller taps a button */}
             <Bubble side="in" tick>
-              Selected: Plan with AI
+              {t("forAgencies.whatsappMock.selectedOption")}
             </Bubble>
 
             {/* AI itinerary reply */}
-            <Bubble side="out">
-              Great choice! Based on real flights and hotels, I&apos;ve got 3 options ready — from a smart budget pick
-              to a luxury villa stay. Want me to send them over?
-            </Bubble>
+            <Bubble side="out">{t("forAgencies.whatsappMock.aiItineraryReply")}</Bubble>
           </div>
         </div>
 
@@ -64,15 +61,15 @@ export default function WhatsAppMock() {
           className="-right-8 top-16 sm:-right-12"
           icon={UserRoundCheck}
           tone="success"
-          title="New WhatsApp lead"
-          detail="Captured automatically — no form"
+          title={t("forAgencies.whatsappMock.newWhatsappLead")}
+          detail={t("forAgencies.whatsappMock.newWhatsappLeadDetail")}
         />
         <FloatingEvent
           className="-left-8 bottom-10 sm:-left-12"
           icon={Sparkles}
           tone="brand"
-          title="AI proposal sent"
-          detail="Budget · Comfort · Premium"
+          title={t("forAgencies.whatsappMock.aiProposalSent")}
+          detail={t("forAgencies.whatsappMock.aiProposalSentDetail")}
         />
       </div>
     </div>

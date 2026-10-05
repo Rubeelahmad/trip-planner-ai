@@ -27,6 +27,7 @@ from app.platform.schemas import (
     PackageCreate,
     PackageUpdate,
     ProposalSend,
+    ProposalSendAll,
     TeamMemberCreate,
     WhatsAppChannelConnect,
     WhatsAppRequestCreate,
@@ -34,7 +35,7 @@ from app.platform.schemas import (
 )
 from app.platform.security import decode_access_token, hash_password
 from app.platform.stripe_gateway import StripeGatewayError
-from app.platform.whatsapp_gateway import WhatsAppSendError, send_text_message
+from app.platform.whatsapp_gateway import WhatsAppSendError, send_post_booking_menu, send_text_message
 
 logger = logging.getLogger("trip_planner.platform.agency")
 
@@ -171,6 +172,7 @@ async def lead_detail(lead_id: int, user: CurrentUser = Depends(require_agency_u
 
 @router.patch("/leads/{lead_id}")
 async def update_lead(lead_id: int, req: LeadUpdate, user: CurrentUser = Depends(require_agency_user)):
+    previous = await repo.get_agency_lead(user.agency_id, lead_id)
     commission_cents = None
     if req.booking_value_cents is not None and req.booking_value_cents > 0 and settings.booking_commission_bps > 0:
         commission_cents = round(req.booking_value_cents * settings.booking_commission_bps / 10_000)
@@ -182,6 +184,22 @@ async def update_lead(lead_id: int, req: LeadUpdate, user: CurrentUser = Depends
     )
     if lead is None:
         raise HTTPException(status_code=404, detail="Lead not found")
+
+    if req.status == "booked" and previous is not None and previous.get("status") != "booked":
+        # An agent marking a lead "booked" by hand (the Stripe self-serve
+        # path gets the same follow-up from stripe_webhook.py) — offer a
+        # new booking right away instead of leaving the chat to just go
+        # quiet once this one's done.
+        try:
+            channel = await repo.get_whatsapp_channel_by_agency(user.agency_id)
+            conversation = await repo.get_whatsapp_conversation_by_lead(user.agency_id, lead_id)
+            if channel and channel["is_active"] and conversation:
+                access_token = crypto.decrypt_secret(channel["access_token_encrypted"])
+                await send_post_booking_menu(
+                    phone_number_id=channel["phone_number_id"], access_token=access_token, to=conversation["wa_id"],
+                )
+        except (WhatsAppSendError, ValueError):
+            logger.exception("failed to send post-booking WhatsApp menu for lead_id=%s", lead_id)
 
     if req.phone is not None:
         # A lead's phone can be corrected after the fact (e.g. one first
@@ -277,6 +295,7 @@ async def lead_whatsapp_conversation(lead_id: int, user: CurrentUser = Depends(r
         "wa_id": conversation["wa_id"],
         "contact_name": conversation["contact_name"],
         "human_takeover": conversation["human_takeover"],
+        "last_inbound_at": conversation["last_inbound_at"],
         "messages": messages,
     }
 
@@ -397,6 +416,72 @@ async def send_lead_proposal(lead_id: int, req: ProposalSend, user: CurrentUser 
     await repo.set_whatsapp_conversation_takeover(user.agency_id, lead_id, True)
     await ws_manager.manager.broadcast(user.agency_id, {"type": "whatsapp_message", "wa_id": conversation["wa_id"]})
     return {**message, "pdf_url": url}
+
+
+@router.post("/leads/{lead_id}/proposals/send-all", status_code=201)
+async def send_all_lead_proposals(lead_id: int, req: ProposalSendAll, user: CurrentUser = Depends(require_agency_user)):
+    """Same as send_lead_proposal, but renders and uploads a PDF for every
+    tier and bundles all the links into a single WhatsApp message instead
+    of one message per tier — so the traveler can see and compare Budget /
+    Comfort / Premium at a glance, each clearly labeled with its category,
+    title and price, rather than getting sent three separate texts."""
+    lead = await repo.get_agency_lead(user.agency_id, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    conversation = await _ensure_whatsapp_conversation(user.agency_id, lead)
+    channel = await repo.get_whatsapp_channel_by_agency(user.agency_id)
+    if channel is None or not channel["is_active"]:
+        raise HTTPException(status_code=409, detail="Your WhatsApp channel isn't connected.")
+    agency = await repo.get_agency(user.agency_id)
+    logo_bytes = await storage.fetch_bytes(agency.get("logo_url"))
+
+    lines = [f"Here are {len(req.proposals)} trip options for {req.destination} — take a look and let us know which one you'd like:", ""]
+    pending_proposals = []
+    for idx, proposal in enumerate(req.proposals, start=1):
+        pdf_bytes = proposal_pdf.build_proposal_pdf(
+            agency=agency, destination=req.destination, proposal=proposal.model_dump(), logo_bytes=logo_bytes,
+        )
+        try:
+            url = storage.save_bytes(
+                pdf_bytes, content_type="application/pdf", category=f"proposal-{lead_id}",
+                filename_hint=f"{proposal.label.lower()}-proposal.pdf",
+            )
+        except storage.StorageError as e:
+            raise HTTPException(status_code=502, detail=str(e)) from e
+        lines.append(
+            f"{idx}. *{proposal.label.upper()}* — {proposal.title} ({proposal.currency} {proposal.total_price:,.2f})\n{url}"
+        )
+        lines.append("")
+        pending_proposals.append({
+            "label": proposal.label, "title": proposal.title,
+            "currency": proposal.currency, "total_price": proposal.total_price, "pdf_url": url,
+        })
+    # Numbered so the traveler has an obvious, low-effort way to answer
+    # (just "1", "2" or "3") instead of having to type out a whole option
+    # by name — mirrors the tap-to-select pattern used for flights/hotels.
+    lines.append(f"Reply with a number (1-{len(req.proposals)}) to pick one, or ask us anything about them.")
+    text = "\n".join(lines).rstrip()
+
+    try:
+        access_token = crypto.decrypt_secret(channel["access_token_encrypted"])
+        await send_text_message(
+            phone_number_id=channel["phone_number_id"], access_token=access_token,
+            to=conversation["wa_id"], text=text,
+        )
+    except (WhatsAppSendError, ValueError) as e:
+        raise HTTPException(status_code=502, detail="Could not send that message on WhatsApp — please try again.") from e
+
+    message = await repository.add_message(
+        conversation["thread_id"], "assistant", text,
+        metadata={"sent_by": "agent", "agent_user_id": user.id},
+    )
+    await repo.set_whatsapp_conversation_takeover(user.agency_id, lead_id, True)
+    # Lets a reply that's just picking one of these ("1", "comfort", ...)
+    # be handled by the AI immediately instead of sitting in human_takeover
+    # until an agent gets to it — see whatsapp.py's _match_proposal_selection.
+    await repo.set_whatsapp_conversation_proposal_selection(conversation["id"], True, pending_proposals)
+    await ws_manager.manager.broadcast(user.agency_id, {"type": "whatsapp_message", "wa_id": conversation["wa_id"]})
+    return message
 
 
 @router.post("/leads/{lead_id}/whatsapp/resume-ai")

@@ -46,13 +46,13 @@ export default function AdminWhatsAppCard({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!values.phoneNumberId.trim() || !values.accessToken.trim()) return;
+    if (!values.phoneNumberId.trim() || !values.accessToken.trim() || !values.appSecret.trim()) return;
     const res = await connect.run(agencyId, {
       phone_number_id: values.phoneNumberId.trim(),
       access_token: values.accessToken.trim(),
       waba_id: values.wabaId.trim() || undefined,
       display_phone_number: values.displayPhoneNumber.trim() || undefined,
-      app_secret: values.appSecret.trim() || undefined,
+      app_secret: values.appSecret.trim(),
     });
     if (!res) return;
     onChanged(res.channel);
@@ -145,14 +145,14 @@ export default function AdminWhatsAppCard({
                 placeholder="+1 555 010 0000"
               />
             </Field>
-            <Field label="App secret" htmlFor={id("secret")} hint="Optional — enables signature verification.">
+            <Field label="App secret" htmlFor={id("secret")} hint="Required — enables inbound webhook signature verification.">
               <Input
                 id={id("secret")}
                 icon={ShieldCheck}
                 type="password"
                 value={values.appSecret}
                 onChange={(e) => setValues((v) => ({ ...v, appSecret: e.target.value }))}
-                placeholder="Optional"
+                required
               />
             </Field>
           </div>

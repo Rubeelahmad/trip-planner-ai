@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Sparkles } from "lucide-react";
 import LeadCaptureModal from "@/components/chat/LeadCaptureModal";
 import { Button, Spinner } from "@/components/ui";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { getStoredLeadInfo, hasCompleteLeadInfo, setStoredLeadInfo, type LeadInfo } from "@/lib/leadInfo";
 
 /**
@@ -19,13 +20,14 @@ import { getStoredLeadInfo, hasCompleteLeadInfo, setStoredLeadInfo, type LeadInf
  */
 export default function RequireLeadInfo({
   children,
-  title = "Let's get started",
-  description = "Tell us who you are so we can personalise your planning and keep you posted on your trip.",
+  title,
+  description,
 }: {
   children: React.ReactNode;
   title?: string;
   description?: string;
 }) {
+  const { t } = useLanguage();
   // Undetermined until the client-only localStorage check runs (avoids a
   // hydration mismatch — server and first client paint both show the
   // loading state; the real answer only exists in the browser). One state
@@ -67,20 +69,17 @@ export default function RequireLeadInfo({
           <span className="flex h-12 w-12 items-center justify-center rounded-full bg-brand/10 text-brand">
             <Sparkles className="h-5 w-5" />
           </span>
-          <p className="max-w-sm text-sm text-muted">
-            Tell us a little about yourself to start planning — it only takes a moment, and you won&apos;t be asked
-            again.
-          </p>
-          <Button onClick={() => setShowModal(true)}>Get started</Button>
+          <p className="max-w-sm text-sm text-muted">{t("requireLeadInfo.prompt")}</p>
+          <Button onClick={() => setShowModal(true)}>{t("requireLeadInfo.getStarted")}</Button>
         </div>
         {showModal && (
           <LeadCaptureModal
             initial={getStoredLeadInfo()}
             onCancel={() => setShowModal(false)}
             onSubmit={handleSubmit}
-            title={title}
-            description={description}
-            submitLabel="Continue"
+            title={title ?? t("requireLeadInfo.title")}
+            description={description ?? t("requireLeadInfo.description")}
+            submitLabel={t("leadCapture.continue")}
           />
         )}
       </>

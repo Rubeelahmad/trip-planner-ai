@@ -113,8 +113,19 @@ class AgentState(TypedDict):
     final_response: str | None
     trip_search_id: int | None
 
+    # The traveler's UI language ("en"/"ar") — set from the HTTP request on
+    # every turn (see runner.py), not just at thread creation, so a
+    # mid-conversation language switch is picked up by the next itinerary
+    # draft and clarifying question. Always "en" or "ar"; never None.
+    language: str
 
-def new_state(thread_id: str, trip_request: dict | None = None, client_location_hint: str | None = None) -> dict:
+
+def new_state(
+    thread_id: str,
+    trip_request: dict | None = None,
+    client_location_hint: str | None = None,
+    language: str = "en",
+) -> dict:
     """Fields to seed on the *first* turn of a thread. On subsequent turns
     the checkpointer restores the previous state and we only merge in the
     new user message, so this is only used when a thread has no checkpoint
@@ -140,5 +151,6 @@ def new_state(thread_id: str, trip_request: dict | None = None, client_location_
         "output_retries": 0,
         "awaiting_human": False,
         "final_response": None,
+        "language": language if language in ("en", "ar") else "en",
         "trip_search_id": None,
     }

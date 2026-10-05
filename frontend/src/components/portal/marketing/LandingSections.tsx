@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import type { PublicPlans } from "@/lib/b2bApi";
 import { formatNumber } from "@/lib/format";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { Button } from "@/components/ui";
 import ButtonLink from "./ButtonLink";
 import DemoRequestModal from "./DemoRequestModal";
@@ -106,76 +107,6 @@ export function IconTile({ icon: Icon, tone = "brand", className }: { icon: Luci
 
 // --- problems ------------------------------------------------------------------------
 
-const PROBLEMS: {
-  problemIcon: LucideIcon;
-  problem: string;
-  problemBody: string;
-  solutionIcon: LucideIcon;
-  solution: string;
-  solutionBody: string;
-}[] = [
-  {
-    problemIcon: DoorOpen,
-    problem: "Visitors leave without enquiring",
-    problemBody:
-      "Travellers browse your site in the evening or at the weekend, can't get a quick answer, and go and book somewhere else.",
-    solutionIcon: Bot,
-    solution: "A 24/7 AI planner that engages them",
-    solutionBody:
-      "The planner greets every visitor in your brand, asks about dates, budget and interests, and builds a real trip with them — at any hour.",
-  },
-  {
-    problemIcon: Clock,
-    problem: "Hours spent building itineraries by hand",
-    problemBody:
-      "Every quote means researching flights, hotels and day plans across a dozen tabs before you even know if the traveller is serious.",
-    solutionIcon: FileDown,
-    solution: "Itineraries and PDFs in seconds",
-    solutionBody:
-      "The planner picks flights and hotels and writes a weather-aware, day-by-day itinerary the traveller can download as a polished PDF.",
-  },
-  {
-    problemIcon: EyeOff,
-    problem: "No idea who is browsing or what they want",
-    problemBody:
-      "Website analytics show page views, not the trips people are dreaming about — so you can't tell which destinations to push.",
-    solutionIcon: ChartLine,
-    solution: "Visitor journeys, top destinations and lead capture",
-    solutionBody:
-      "See each visitor's searches, itineraries and downloads, your most-searched destinations, and a lead on every PDF download.",
-  },
-  {
-    problemIcon: Megaphone,
-    problem: "Promoting your packages is hard",
-    problemBody:
-      "Your best packages sit on a page few people find, and paying for extra exposure is expensive and hard to measure.",
-    solutionIcon: Package,
-    solution: "A Packages tab plus marketplace promotion",
-    solutionBody:
-      "Show your packages right inside your planner and submit them for promotion on the Plan To Travel marketplace, with start and end dates.",
-  },
-  {
-    problemIcon: PhoneOff,
-    problem: "Agents chasing cold leads",
-    problemBody:
-      "Enquiries arrive scattered across inboxes and spreadsheets with no context, so follow-ups are slow and leads go cold.",
-    solutionIcon: SquareKanban,
-    solution: "An AI sales CRM with a status pipeline",
-    solutionBody:
-      "Every lead lands in one place, scored by real intent, with the trip they planned. Move them from New to Contacted, Quoted and Booked, add notes, and export to CSV.",
-  },
-  {
-    problemIcon: MessageCircle,
-    problem: "Your WhatsApp is an unmanaged, 24/7 inbox",
-    problemBody:
-      "Travellers message your business number asking about trips, but replying manually means slow responses, missed messages overnight, and zero record of what was said.",
-    solutionIcon: Bot,
-    solution: "The same AI planner, automated on your own WhatsApp",
-    solutionBody:
-      "Connect your existing WhatsApp Business number — the AI qualifies every traveller, plans their trip and captures them as a lead automatically. Jump into any chat yourself whenever you want, and hand it back with one click.",
-  },
-];
-
 /** Interactive pain-point explorer: a rail of clickable problems that
  * auto-advances (paused on hover/focus, and skipped entirely for
  * prefers-reduced-motion) so an agency lands here and immediately sees
@@ -186,15 +117,74 @@ const PROBLEMS: {
 const PROBLEMS_INTERVAL_MS = 4000;
 
 export function ProblemsSection() {
+  const { t } = useLanguage();
   const [active, setActive] = useState(0);
   const [paused, setPaused] = useState(false);
+
+  const PROBLEMS: {
+    problemIcon: LucideIcon;
+    problem: string;
+    problemBody: string;
+    solutionIcon: LucideIcon;
+    solution: string;
+    solutionBody: string;
+  }[] = [
+    {
+      problemIcon: DoorOpen,
+      problem: t("forAgencies.problems.item1Problem"),
+      problemBody: t("forAgencies.problems.item1ProblemBody"),
+      solutionIcon: Bot,
+      solution: t("forAgencies.problems.item1Solution"),
+      solutionBody: t("forAgencies.problems.item1SolutionBody"),
+    },
+    {
+      problemIcon: Clock,
+      problem: t("forAgencies.problems.item2Problem"),
+      problemBody: t("forAgencies.problems.item2ProblemBody"),
+      solutionIcon: FileDown,
+      solution: t("forAgencies.problems.item2Solution"),
+      solutionBody: t("forAgencies.problems.item2SolutionBody"),
+    },
+    {
+      problemIcon: EyeOff,
+      problem: t("forAgencies.problems.item3Problem"),
+      problemBody: t("forAgencies.problems.item3ProblemBody"),
+      solutionIcon: ChartLine,
+      solution: t("forAgencies.problems.item3Solution"),
+      solutionBody: t("forAgencies.problems.item3SolutionBody"),
+    },
+    {
+      problemIcon: Megaphone,
+      problem: t("forAgencies.problems.item4Problem"),
+      problemBody: t("forAgencies.problems.item4ProblemBody"),
+      solutionIcon: Package,
+      solution: t("forAgencies.problems.item4Solution"),
+      solutionBody: t("forAgencies.problems.item4SolutionBody"),
+    },
+    {
+      problemIcon: PhoneOff,
+      problem: t("forAgencies.problems.item5Problem"),
+      problemBody: t("forAgencies.problems.item5ProblemBody"),
+      solutionIcon: SquareKanban,
+      solution: t("forAgencies.problems.item5Solution"),
+      solutionBody: t("forAgencies.problems.item5SolutionBody"),
+    },
+    {
+      problemIcon: MessageCircle,
+      problem: t("forAgencies.problems.item6Problem"),
+      problemBody: t("forAgencies.problems.item6ProblemBody"),
+      solutionIcon: Bot,
+      solution: t("forAgencies.problems.item6Solution"),
+      solutionBody: t("forAgencies.problems.item6SolutionBody"),
+    },
+  ];
 
   useEffect(() => {
     if (paused || typeof window === "undefined") return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const id = setInterval(() => setActive((i) => (i + 1) % PROBLEMS.length), PROBLEMS_INTERVAL_MS);
     return () => clearInterval(id);
-  }, [paused]);
+  }, [paused, PROBLEMS.length]);
 
   const current = PROBLEMS[active];
 
@@ -212,9 +202,9 @@ export function ProblemsSection() {
 
       <SectionHeading
         id="problems-heading"
-        eyebrow="The problems we solve"
-        title="Built around the ways agencies lose bookings"
-        description="Each of these quietly costs you bookings. Pick one — here's how Plan To Travel turns it around."
+        eyebrow={t("forAgencies.problems.eyebrow")}
+        title={t("forAgencies.problems.title")}
+        description={t("forAgencies.problems.description")}
       />
 
       <div
@@ -283,7 +273,7 @@ export function ProblemsSection() {
           <div className="flex gap-4 bg-danger/4 p-6 sm:p-7">
             <IconTile icon={current.problemIcon} tone="danger" className="pulse-ring" />
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">Problem</p>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">{t("forAgencies.problems.problemLabel")}</p>
               <h3 className="mt-1 text-base font-semibold">{current.problem}</h3>
               <p className="mt-1.5 text-sm leading-relaxed text-muted">{current.problemBody}</p>
             </div>
@@ -298,7 +288,7 @@ export function ProblemsSection() {
             </span>
             <IconTile icon={current.solutionIcon} tone="success" />
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-success">How we solve it</p>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-success">{t("forAgencies.problems.solutionLabel")}</p>
               <h3 className="mt-1 text-base font-semibold">{current.solution}</h3>
               <p className="mt-1.5 text-sm leading-relaxed text-muted">{current.solutionBody}</p>
             </div>
@@ -312,7 +302,9 @@ export function ProblemsSection() {
           <button
             key={p.problem}
             onClick={() => setActive(i)}
-            aria-label={`Show problem ${i + 1}: ${p.problem}`}
+            aria-label={t("forAgencies.problems.showProblemAria")
+              .replace("{num}", String(i + 1))
+              .replace("{problem}", p.problem)}
             className={clsx(
               "h-1.5 rounded-full transition-all",
               i === active ? "w-6 bg-brand" : "w-1.5 bg-border"
@@ -327,31 +319,34 @@ export function ProblemsSection() {
 // --- how it works -------------------------------------------------------------------
 
 export function HowItWorksSection({ trialCredits }: { trialCredits: number | null }) {
+  const { t } = useLanguage();
   const steps: { icon: LucideIcon; title: string; body: ReactNode }[] = [
     {
       icon: UserPlus,
-      title: "Sign up and get approved",
+      title: t("forAgencies.howItWorks.step1Title"),
       body: (
         <>
-          Create your agency account in a minute. Our team reviews it and adds{" "}
+          {t("forAgencies.howItWorks.step1BodyPrefix")}{" "}
           {trialCredits !== null ? (
-            <span className="font-semibold text-foreground tabular-nums">{formatNumber(trialCredits)} free trial credits</span>
+            <span className="font-semibold text-foreground tabular-nums">
+              {formatNumber(trialCredits)} {t("forAgencies.howItWorks.freeTrialCredits")}
+            </span>
           ) : (
-            "free trial credits"
+            t("forAgencies.howItWorks.freeTrialCredits")
           )}{" "}
-          when you&apos;re approved.
+          {t("forAgencies.howItWorks.step1BodySuffix")}
         </>
       ),
     },
     {
       icon: CodeXml,
-      title: "Paste one line of code",
-      body: "Copy your snippet from the dashboard into your website. A “Plan with AI” button appears — or share your direct planner link.",
+      title: t("forAgencies.howItWorks.step2Title"),
+      body: t("forAgencies.howItWorks.step2Body").replace("{button}", t("nav.planWithAi")),
     },
     {
       icon: Inbox,
-      title: "Watch leads arrive",
-      body: "Follow visitors, AI searches and downloads in your dashboard, and pick up every lead while their trip is still fresh.",
+      title: t("forAgencies.howItWorks.step3Title"),
+      body: t("forAgencies.howItWorks.step3Body"),
     },
   ];
 
@@ -359,9 +354,9 @@ export function HowItWorksSection({ trialCredits }: { trialCredits: number | nul
     <Section id="how-it-works" labelledBy="how-heading">
       <SectionHeading
         id="how-heading"
-        eyebrow="How it works"
-        title="Live on your website in three steps"
-        description="No developers, no integrations to maintain. If you can edit your website, you can install Plan To Travel."
+        eyebrow={t("forAgencies.howItWorks.eyebrow")}
+        title={t("forAgencies.howItWorks.title")}
+        description={t("forAgencies.howItWorks.description")}
       />
       <ol className="relative mt-14 grid gap-6 md:grid-cols-3">
         {/* Dashed line joining the three step badges on wide screens. */}
@@ -389,73 +384,81 @@ export function HowItWorksSection({ trialCredits }: { trialCredits: number | nul
 // --- features ---------------------------------------------------------------------------
 
 export function FeaturesSection({ costs }: { costs: PublicPlans["credit_costs"] | null }) {
-  const credits = (n: number) => (n === 0 ? "free" : `${formatNumber(n)} ${n === 1 ? "credit" : "credits"}`);
+  const { t } = useLanguage();
+  const credits = (n: number) =>
+    n === 0
+      ? t("forAgencies.features.free")
+      : `${formatNumber(n)} ${n === 1 ? t("forAgencies.features.creditSingular") : t("forAgencies.features.creditPlural")}`;
   const freeTabs = costs && costs.flight_search === 0 && costs.hotel_search === 0;
 
   const features: { icon: LucideIcon; title: string; body: string }[] = [
     {
       icon: Sparkles,
-      title: "AI trip planner",
-      body: "A chat planner that understands dates, budgets and interests, picks flights and hotels, and writes a weather-aware day-by-day itinerary.",
+      title: t("forAgencies.features.item1Title"),
+      body: t("forAgencies.features.item1Body"),
     },
     {
       icon: Plane,
-      title: "Flights & Hotels search tabs",
-      body: "Dedicated search tabs let travellers compare flight and hotel options on their own, without starting a chat.",
+      title: t("forAgencies.features.item2Title"),
+      body: t("forAgencies.features.item2Body"),
     },
     {
       icon: Package,
-      title: "Packages & marketplace promotion",
-      body: "Show your packages in the Packages tab and get them promoted on the marketplace during scheduled date windows.",
+      title: t("forAgencies.features.item3Title"),
+      body: t("forAgencies.features.item3Body"),
     },
     {
       icon: FileDown,
-      title: "Itinerary PDFs with lead capture",
-      body: "Travellers download their trip as a PDF after sharing their name, email and phone — every download becomes a lead.",
+      title: t("forAgencies.features.item4Title"),
+      body: t("forAgencies.features.item4Body"),
     },
     {
       icon: MessageCircle,
-      title: "WhatsApp AI automation",
-      body: "Connect your agency's own WhatsApp Business number — the AI planner chats, qualifies and captures leads there natively, with a one-click handoff to your team any time.",
+      title: t("forAgencies.features.item5Title"),
+      body: t("forAgencies.features.item5Body"),
     },
     {
       icon: Target,
-      title: "AI lead scoring & stale-lead alerts",
-      body: "Every lead is scored by real engagement and intent, and you're nudged the moment a conversation or pipeline stage goes quiet — nothing slips through.",
+      title: t("forAgencies.features.item6Title"),
+      body: t("forAgencies.features.item6Body"),
     },
     {
       icon: FileSignature,
-      title: "AI-drafted trip proposals",
-      body: "Generate 2-3 priced proposals — budget, comfort, premium — from real flights and hotels already found, and send the one you pick straight to the traveller.",
+      title: t("forAgencies.features.item7Title"),
+      body: t("forAgencies.features.item7Body"),
     },
     {
       icon: ChartLine,
-      title: "Visitor journeys & analytics",
-      body: "A dashboard of visitors, AI searches, downloads, conversion funnel and top destinations, plus every visitor's full timeline.",
+      title: t("forAgencies.features.item8Title"),
+      body: t("forAgencies.features.item8Body"),
     },
     {
       icon: Users,
-      title: "Authentic, verified leads",
-      body: "Every lead comes from a real interaction — a WhatsApp number, a plan download or a package enquiry — never a scraped list or a bought contact.",
+      title: t("forAgencies.features.item9Title"),
+      body: t("forAgencies.features.item9Body"),
     },
     {
       icon: UsersRound,
-      title: "Team logins with roles",
-      body: "Add colleagues as admins — who manage packages, billing, settings and the team — or as agents who work visitors and leads.",
+      title: t("forAgencies.features.item10Title"),
+      body: t("forAgencies.features.item10Body"),
     },
     {
       icon: Palette,
-      title: "Your brand colour & logo",
-      body: "The planner shows your agency's name, logo and brand colour, so it feels like part of your own website.",
+      title: t("forAgencies.features.item11Title"),
+      body: t("forAgencies.features.item11Body"),
     },
     {
       icon: Coins,
-      title: "Credits-based usage",
+      title: t("forAgencies.features.item12Title"),
       body: costs
-        ? `Pay for what travellers use: ${credits(costs.trip_search)} per AI trip search and ${credits(costs.plan_download)} per plan download${
-            freeTabs ? "; flight and hotel searches are free." : "."
-          }`
-        : "Pay for what travellers use — credits are spent on AI trip searches and plan downloads, and they don't expire.",
+        ? t("forAgencies.features.creditsBodyWithCosts")
+            .replace("{tripCost}", credits(costs.trip_search))
+            .replace("{planCost}", credits(costs.plan_download))
+            .replace(
+              "{tail}",
+              freeTabs ? t("forAgencies.features.creditsBodyFreeTail") : t("forAgencies.features.creditsBodyPaidTail")
+            )
+        : t("forAgencies.features.creditsBodyFallback"),
     },
   ];
 
@@ -463,9 +466,9 @@ export function FeaturesSection({ costs }: { costs: PublicPlans["credit_costs"] 
     <Section id="features" labelledBy="features-heading" className="bg-surface/50">
       <SectionHeading
         id="features-heading"
-        eyebrow="Features"
-        title="Everything you need to convert travellers online"
-        description="One widget for your travellers, one dashboard for your team."
+        eyebrow={t("forAgencies.features.eyebrow")}
+        title={t("forAgencies.features.title")}
+        description={t("forAgencies.features.description")}
       />
       <ul className="mt-14 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
         {features.map((f, i) => (
@@ -488,26 +491,27 @@ export function FeaturesSection({ costs }: { costs: PublicPlans["credit_costs"] 
 // --- WhatsApp automation ---------------------------------------------------------------------
 
 export function WhatsAppAutomationSection() {
+  const { t } = useLanguage();
   const points = [
     {
       icon: Bot,
-      title: "It's the same AI, not a separate bot",
-      body: "Whatever a traveller asks on WhatsApp runs through the exact planner that powers your website widget — real flights, real hotels, real weather-aware itineraries.",
+      title: t("forAgencies.whatsapp.point1Title"),
+      body: t("forAgencies.whatsapp.point1Body"),
     },
     {
       icon: Target,
-      title: "Every conversation becomes a scored lead",
-      body: "Name and phone come straight from WhatsApp, no form needed — and every chat is captured, scored and visible in your CRM the moment it starts.",
+      title: t("forAgencies.whatsapp.point2Title"),
+      body: t("forAgencies.whatsapp.point2Body"),
     },
     {
       icon: FileSignature,
-      title: "Draft and send AI proposals in one tap",
-      body: "Once the AI has found flights and hotels, generate 2-3 priced proposals and send the one you like straight back over WhatsApp.",
+      title: t("forAgencies.whatsapp.point3Title"),
+      body: t("forAgencies.whatsapp.point3Body"),
     },
     {
       icon: UsersRound,
-      title: "Take over any chat, any time",
-      body: "Jump into a conversation yourself whenever you want — the AI steps aside instantly, and hands back with one click when you're done.",
+      title: t("forAgencies.whatsapp.point4Title"),
+      body: t("forAgencies.whatsapp.point4Body"),
     },
   ];
   return (
@@ -517,9 +521,9 @@ export function WhatsAppAutomationSection() {
           <SectionHeading
             id="whatsapp-heading"
             align="left"
-            eyebrow="New — WhatsApp AI automation"
-            title="Your agency's WhatsApp, now an AI sales channel"
-            description="Connect your existing WhatsApp Business number — travellers get instant, branded trip planning wherever they already are, and every message becomes a qualified lead."
+            eyebrow={t("forAgencies.whatsapp.eyebrow")}
+            title={t("forAgencies.whatsapp.title")}
+            description={t("forAgencies.whatsapp.description")}
           />
           <ul className="mt-8 space-y-5">
             {points.map((p, i) => (
@@ -545,6 +549,12 @@ export function WhatsAppAutomationSection() {
 
 export function InstallSection() {
   const origin = useOrigin();
+  const { t } = useLanguage();
+  const lines = [
+    t("forAgencies.install.line1"),
+    t("forAgencies.install.line2"),
+    t("forAgencies.install.line3"),
+  ];
   return (
     <Section id="install" labelledBy="install-heading">
       <div className="grid items-center gap-12 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
@@ -552,16 +562,12 @@ export function InstallSection() {
           <SectionHeading
             id="install-heading"
             align="left"
-            eyebrow="Installation"
-            title="One line of code. That's the whole install."
-            description="Paste the snippet into any page of your website — before the closing </body> tag is perfect. A floating “Plan with AI” button appears and opens your branded planner."
+            eyebrow={t("forAgencies.install.eyebrow")}
+            title={t("forAgencies.install.title")}
+            description={t("forAgencies.install.description").replace("{button}", t("nav.planWithAi"))}
           />
           <ul className="mt-8 space-y-3.5 text-sm">
-            {[
-              "Works on any website where you can add a custom HTML snippet.",
-              "Your public key only identifies your agency — it's safe to publish.",
-              "Your own key is in your dashboard — the planner goes live once your agency is approved.",
-            ].map((line, i) => (
+            {lines.map((line, i) => (
               <Reveal as="li" key={line} delay={i * 80} className="flex items-start gap-2.5">
                 <CircleCheck className="mt-0.5 h-4.5 w-4.5 shrink-0 text-success" aria-hidden />
                 <span>{line}</span>
@@ -570,11 +576,11 @@ export function InstallSection() {
             <li className="flex items-start gap-2.5">
               <Link2 className="mt-0.5 h-4.5 w-4.5 shrink-0 text-brand" aria-hidden />
               <span>
-                Prefer a link? Share{" "}
+                {t("forAgencies.install.linkPrefix")}{" "}
                 <code className="rounded-md bg-foreground/5 px-1.5 py-0.5 font-mono text-xs wrap-anywhere">
                   {origin}/?agency=pk_your_key
                 </code>{" "}
-                or load it in an iframe.
+                {t("forAgencies.install.linkSuffix")}
               </span>
             </li>
           </ul>
@@ -583,7 +589,7 @@ export function InstallSection() {
         <Reveal delay={150}>
           <EmbedSnippet />
           <div className="mt-5 rounded-2xl border border-border bg-surface p-5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-muted">Optional attributes</p>
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted">{t("forAgencies.install.optionalAttributes")}</p>
             <dl className="mt-3 space-y-3">
               {EMBED_OPTIONS.map((o) => (
                 <div key={o.name} className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-4">
@@ -593,7 +599,7 @@ export function InstallSection() {
                   <dd className="text-sm text-muted">
                     {o.description}{" "}
                     <span className="whitespace-nowrap text-xs">
-                      e.g. <code className="font-mono text-foreground/80">&quot;{o.value}&quot;</code>
+                      {t("forAgencies.install.eg")} <code className="font-mono text-foreground/80">&quot;{o.value}&quot;</code>
                     </span>
                   </dd>
                 </div>
@@ -608,25 +614,25 @@ export function InstallSection() {
 
 // --- partners --------------------------------------------------------------------------------
 
-/** Placeholder logo slots — swap PLACEHOLDER_PARTNERS for real partner/client
- * names (and real logo images) before this goes live. */
-const PLACEHOLDER_PARTNERS = [
-  "Partner One",
-  "Partner Two",
-  "Partner Three",
-  "Partner Four",
-  "Partner Five",
-  "Partner Six",
-];
-
 export function PartnersSection() {
+  const { t } = useLanguage();
+  /** Placeholder logo slots — swap PLACEHOLDER_PARTNERS for real partner/client
+   * names (and real logo images) before this goes live. */
+  const PLACEHOLDER_PARTNERS = [
+    t("forAgencies.partners.partnerOne"),
+    t("forAgencies.partners.partnerTwo"),
+    t("forAgencies.partners.partnerThree"),
+    t("forAgencies.partners.partnerFour"),
+    t("forAgencies.partners.partnerFive"),
+    t("forAgencies.partners.partnerSix"),
+  ];
   return (
     <Section id="partners" labelledBy="partners-heading">
       <SectionHeading
         id="partners-heading"
-        eyebrow="Our partners"
-        title="Trusted by agencies and platforms we work with"
-        description="Placeholder logos — swap in your real partner and client agencies here."
+        eyebrow={t("forAgencies.partners.eyebrow")}
+        title={t("forAgencies.partners.title")}
+        description={t("forAgencies.partners.description")}
       />
       <Reveal className="mt-12 overflow-hidden mask-[linear-gradient(to_right,transparent,black_8%,black_92%,transparent)]">
         <ul className="marquee-track flex w-max gap-4">
@@ -648,6 +654,7 @@ export function PartnersSection() {
 // --- final CTA ------------------------------------------------------------------------------
 
 export function FinalCta({ trialCredits }: { trialCredits: number | null }) {
+  const { t } = useLanguage();
   const [demoOpen, setDemoOpen] = useState(false);
   return (
     <section aria-labelledby="final-cta-heading" className="px-4 pb-24 pt-4 sm:px-6">
@@ -660,20 +667,20 @@ export function FinalCta({ trialCredits }: { trialCredits: number | null }) {
         />
         <ShieldCheck className="mx-auto h-9 w-9 opacity-90" aria-hidden />
         <h2 id="final-cta-heading" className="mx-auto mt-4 max-w-2xl text-3xl font-bold tracking-tight sm:text-4xl">
-          Ready to turn browsers into booked trips?
+          {t("forAgencies.finalCta.title")}
         </h2>
         <p className="mx-auto mt-4 max-w-xl text-base leading-relaxed opacity-90">
-          Create your agency account today.{" "}
+          {t("forAgencies.finalCta.intro")}{" "}
           {trialCredits !== null && trialCredits > 0
-            ? `Once approved, you'll get ${formatNumber(trialCredits)} free credits to try the planner on your own website.`
-            : "Once approved, you can add the planner to your website straight away."}
+            ? t("forAgencies.finalCta.withCredits").replace("{credits}", formatNumber(trialCredits))
+            : t("forAgencies.finalCta.withoutCredits")}
         </p>
         <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <ButtonLink href="/signup" size="lg" variant="inverse" trailingIcon={ArrowRight} className="w-full sm:w-auto">
-            Create your agency account
+            {t("forAgencies.finalCta.createAccount")}
           </ButtonLink>
           <ButtonLink href="/login" size="lg" variant="outline-inverse" className="w-full sm:w-auto">
-            I already have an account
+            {t("forAgencies.finalCta.haveAccount")}
           </ButtonLink>
         </div>
         <Button
@@ -682,7 +689,7 @@ export function FinalCta({ trialCredits }: { trialCredits: number | null }) {
           onClick={() => setDemoOpen(true)}
           className="mx-auto mt-5 text-brand-foreground/85 hover:bg-brand-foreground/10 hover:text-brand-foreground"
         >
-          Not ready yet? Request a live demo instead
+          {t("forAgencies.finalCta.requestDemo")}
         </Button>
       </div>
       {demoOpen && <DemoRequestModal onClose={() => setDemoOpen(false)} />}

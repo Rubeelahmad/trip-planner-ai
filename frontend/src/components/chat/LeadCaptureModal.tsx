@@ -4,14 +4,15 @@ import { useState } from "react";
 import { X } from "lucide-react";
 import { isValidEmail, isValidPhone, type LeadInfo } from "@/lib/leadInfo";
 import PhoneInput from "@/components/ui/PhoneInput";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 export default function LeadCaptureModal({
   initial,
   onCancel,
   onSubmit,
-  title = "Before you download",
-  description = "Tell us who this trip is for — we'll personalize the PDF and can follow up if anything changes.",
-  submitLabel = "Continue to download",
+  title,
+  description,
+  submitLabel,
 }: {
   initial: LeadInfo;
   onCancel: () => void;
@@ -20,24 +21,25 @@ export default function LeadCaptureModal({
   description?: string;
   submitLabel?: string;
 }) {
+  const { t } = useLanguage();
   const [name, setName] = useState(initial.name);
   const [email, setEmail] = useState(initial.email);
   const [phone, setPhone] = useState(initial.phone);
   const [touched, setTouched] = useState(false);
 
-  const nameError = touched && !name.trim() ? "Name is required" : null;
+  const nameError = touched && !name.trim() ? t("leadCapture.nameRequired") : null;
   const emailError = touched
     ? !email.trim()
-      ? "Email is required"
+      ? t("leadCapture.emailRequired")
       : !isValidEmail(email)
-      ? "Enter a valid email address"
+      ? t("leadCapture.emailInvalid")
       : null
     : null;
   const phoneError = touched
     ? !phone.trim()
-      ? "Phone number is required"
+      ? t("leadCapture.phoneRequired")
       : !isValidPhone(phone)
-      ? "Enter a valid phone number"
+      ? t("leadCapture.phoneInvalid")
       : null
     : null;
 
@@ -62,21 +64,21 @@ export default function LeadCaptureModal({
       >
         <div className="mb-1 flex items-center justify-between">
           <h3 id="lead-capture-title" className="text-base font-semibold">
-            {title}
+            {title ?? t("leadCapture.title")}
           </h3>
           <button
             onClick={onCancel}
-            aria-label="Close"
+            aria-label={t("common.close")}
             className="rounded-md p-1 text-muted transition hover:text-foreground"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <p className="mb-4 text-xs text-muted">{description}</p>
+        <p className="mb-4 text-xs text-muted">{description ?? t("leadCapture.description")}</p>
         <form onSubmit={submit} noValidate className="space-y-3">
           <div>
             <label htmlFor="lead-name" className="mb-1 block text-xs font-medium text-muted">
-              Full name
+              {t("leadCapture.name")}
             </label>
             <input
               id="lead-name"
@@ -94,7 +96,7 @@ export default function LeadCaptureModal({
           </div>
           <div>
             <label htmlFor="lead-email" className="mb-1 block text-xs font-medium text-muted">
-              Email
+              {t("leadCapture.email")}
             </label>
             <input
               id="lead-email"
@@ -112,7 +114,7 @@ export default function LeadCaptureModal({
           </div>
           <div>
             <label htmlFor="lead-phone" className="mb-1 block text-xs font-medium text-muted">
-              Phone number
+              {t("leadCapture.phone")}
             </label>
             <PhoneInput id="lead-phone" value={phone} onChange={setPhone} error={Boolean(phoneError)} />
             {phoneError && <p className="mt-1 text-[11px] text-danger">{phoneError}</p>}
@@ -122,14 +124,14 @@ export default function LeadCaptureModal({
               type="submit"
               className="flex-1 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-brand-foreground shadow-sm transition hover:bg-brand-hover"
             >
-              {submitLabel}
+              {submitLabel ?? t("leadCapture.submit")}
             </button>
             <button
               type="button"
               onClick={onCancel}
               className="rounded-lg border border-border px-3 py-2 text-sm text-muted transition hover:text-foreground"
             >
-              Cancel
+              {t("leadCapture.cancel")}
             </button>
           </div>
         </form>

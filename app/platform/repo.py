@@ -977,9 +977,10 @@ async def count_whatsapp_needs_reply(agency_id: int, idle_hours: int = 2) -> int
     """A human agent took over this WhatsApp conversation (see
     set_whatsapp_conversation_takeover) and the customer's most recent
     message has gone unanswered for a while — the "you're expected to
-    reply personally, and haven't" count. Manual takeover is deliberate
-    (see the human_takeover column's docstring): this only nudges, it
-    never auto-hands the conversation back to the AI."""
+    reply personally, and haven't" count, purely a dashboard nudge. The
+    separate whatsapp_takeover_idle_hours below is what actually hands a
+    conversation back to the AI (on the traveler's *next* message) once
+    it's been idle long enough — see settings.whatsapp_takeover_auto_release_hours."""
     return await get_pool().fetchval(
         """
         SELECT count(*)
@@ -993,6 +994,86 @@ async def count_whatsapp_needs_reply(agency_id: int, idle_hours: int = 2) -> int
         """,
         agency_id, idle_hours,
     )
+
+
+async def whatsapp_takeover_idle_minutes(conversation_id: int) -> float | None:
+    """Minutes since the traveler's latest message in this conversation's
+    thread, if that latest message is still unanswered (role 'user' with
+    nothing from the AI or a human after it) — None if someone has already
+    replied since (not idle) or the thread has no messages at all. Used to
+    decide whether a human takeover has gone stale enough to automatically
+    hand the conversation back to the AI (see routers/whatsapp.py)."""
+    row = await get_pool().fetchrow(
+        """
+        SELECT role, created_at FROM messages
+        WHERE thread_id = (SELECT thread_id FROM whatsapp_conversations WHERE id = $1)
+        ORDER BY created_at DESC LIMIT 1
+        """,
+        conversation_id,
+    )
+    if row is None or row["role"] != "user":
+        return None
+    return (datetime.now(timezone.utc) - row["created_at"]).total_seconds() / 60
+
+
+async def list_stale_whatsapp_takeovers(idle_minutes: int) -> list[dict]:
+    """Every conversation, across every agency, currently in human_takeover
+    where the traveler's latest message has gone unanswered for at least
+    idle_minutes — fed to the periodic background sweep (see
+    app.platform.whatsapp_takeover_sweeper) that proactively hands a
+    forgotten conversation back to the AI even if the traveler never sends
+    a follow-up message themselves. Joined with the agency's active
+    WhatsApp channel (needed to actually send a reply) and the stale
+    message's own text (what the AI replies to)."""
+    wa_conv_cols = ", ".join(f"wc.{c}" for c in _WA_CONV_COLUMNS.split(", "))
+    rows = await get_pool().fetch(
+        f"""
+        SELECT {wa_conv_cols}, ch.phone_number_id, ch.access_token_encrypted,
+               last_msg.content AS last_message_content
+        FROM whatsapp_conversations wc
+        JOIN agency_whatsapp_channels ch ON ch.agency_id = wc.agency_id AND ch.is_active
+        JOIN LATERAL (
+            SELECT role, content, created_at FROM messages WHERE thread_id = wc.thread_id ORDER BY created_at DESC LIMIT 1
+        ) last_msg ON TRUE
+        WHERE wc.human_takeover AND NOT wc.awaiting_custom_proposal
+          AND last_msg.role = 'user'
+          AND last_msg.created_at < now() - make_interval(mins => $1)
+        """,
+        idle_minutes,
+    )
+    return [dict(r) for r in rows]
+
+
+async def list_stale_custom_proposal_requests(idle_minutes: int) -> list[dict]:
+    """Every conversation where a traveler asked for a custom proposal and
+    was handed to a human agent, but no genuine agent reply (a message
+    tagged sent_by=agent — see routers/agency.reply_to_whatsapp_lead) has
+    arrived since, for at least idle_minutes. Deliberately NOT based on
+    "the traveler's last message is unanswered" like
+    list_stale_whatsapp_takeovers — the AI's own "an agent will be with you
+    shortly" confirmation already counts as a reply by that measure, even
+    though no human has actually done anything yet. Fed to the same
+    periodic sweep, which then generates and sends a real proposal instead
+    of just handing the conversation back to generic AI chat."""
+    wa_conv_cols = ", ".join(f"wc.{c}" for c in _WA_CONV_COLUMNS.split(", "))
+    rows = await get_pool().fetch(
+        f"""
+        SELECT {wa_conv_cols}, ch.phone_number_id, ch.access_token_encrypted
+        FROM whatsapp_conversations wc
+        JOIN agency_whatsapp_channels ch ON ch.agency_id = wc.agency_id AND ch.is_active
+        WHERE wc.human_takeover AND wc.awaiting_custom_proposal
+          AND wc.human_takeover_at IS NOT NULL
+          AND wc.human_takeover_at < now() - make_interval(mins => $1)
+          AND NOT EXISTS (
+              SELECT 1 FROM messages m
+              WHERE m.thread_id = wc.thread_id
+                AND m.created_at > wc.human_takeover_at
+                AND m.metadata->>'sent_by' = 'agent'
+          )
+        """,
+        idle_minutes,
+    )
+    return [dict(r) for r in rows]
 
 
 async def get_agency_lead(agency_id: int, lead_id: int) -> dict | None:
@@ -1206,8 +1287,10 @@ async def resolve_whatsapp_setup_request(agency_id: int, status: str) -> None:
 # --- WhatsApp conversations -------------------------------------------------
 
 _WA_CONV_COLUMNS = (
-    "id, agency_id, wa_id, thread_id, lead_id, contact_name, human_takeover, menu_pending, "
-    "awaiting_email, pending_ai_message, booking_offer_pending, itinerary_review_pending, "
+    "id, agency_id, wa_id, thread_id, lead_id, contact_name, human_takeover, human_takeover_at, menu_pending, "
+    "awaiting_email, email_asked, pending_ai_message, booking_offer_pending, itinerary_review_pending, "
+    "awaiting_reference, awaiting_packages_destination, awaiting_custom_proposal, "
+    "awaiting_proposal_selection, pending_proposals, awaiting_feedback, feedback_requested, "
     "last_inbound_at, last_read_at, created_at"
 )
 
@@ -1280,7 +1363,8 @@ async def set_whatsapp_conversation_takeover(agency_id: int, lead_id: int, takeo
     to the AI."""
     row = await get_pool().fetchrow(
         """
-        UPDATE whatsapp_conversations SET human_takeover = $1
+        UPDATE whatsapp_conversations
+        SET human_takeover = $1, human_takeover_at = CASE WHEN $1 THEN now() ELSE human_takeover_at END
         WHERE agency_id = $2 AND lead_id = $3
         RETURNING id
         """,
@@ -1299,7 +1383,11 @@ async def set_whatsapp_conversation_menu_pending(conversation_id: int, pending: 
 
 async def set_whatsapp_conversation_email_gate(conversation_id: int, *, awaiting: bool, pending_message: str | None) -> None:
     await get_pool().execute(
-        "UPDATE whatsapp_conversations SET awaiting_email = $1, pending_ai_message = $2 WHERE id = $3",
+        """
+        UPDATE whatsapp_conversations
+        SET awaiting_email = $1, pending_ai_message = $2, email_asked = email_asked OR $1
+        WHERE id = $3
+        """,
         awaiting, pending_message, conversation_id,
     )
 
@@ -1313,6 +1401,52 @@ async def set_whatsapp_conversation_booking_offer(conversation_id: int, pending:
 async def set_whatsapp_conversation_itinerary_review(conversation_id: int, pending: bool) -> None:
     await get_pool().execute(
         "UPDATE whatsapp_conversations SET itinerary_review_pending = $1 WHERE id = $2", pending, conversation_id
+    )
+
+
+async def set_whatsapp_conversation_awaiting_reference(conversation_id: int, awaiting: bool) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET awaiting_reference = $1 WHERE id = $2", awaiting, conversation_id
+    )
+
+
+async def set_whatsapp_conversation_awaiting_packages(conversation_id: int, awaiting: bool) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET awaiting_packages_destination = $1 WHERE id = $2", awaiting, conversation_id
+    )
+
+
+async def set_whatsapp_conversation_awaiting_custom_proposal(conversation_id: int, awaiting: bool) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET awaiting_custom_proposal = $1 WHERE id = $2", awaiting, conversation_id
+    )
+
+
+async def set_whatsapp_conversation_proposal_selection(
+    conversation_id: int, awaiting: bool, proposals: list[dict] | None = None
+) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET awaiting_proposal_selection = $1, pending_proposals = $2 WHERE id = $3",
+        awaiting, proposals, conversation_id,
+    )
+
+
+async def set_whatsapp_conversation_awaiting_feedback(conversation_id: int, awaiting: bool) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET awaiting_feedback = $1, feedback_requested = TRUE WHERE id = $2",
+        awaiting, conversation_id,
+    )
+
+
+async def add_whatsapp_feedback(
+    agency_id: int, lead_id: int | None, thread_id: str, rating: int | None, comment: str
+) -> None:
+    await get_pool().execute(
+        """
+        INSERT INTO whatsapp_feedback (agency_id, lead_id, thread_id, rating, comment)
+        VALUES ($1, $2, $3, $4, $5)
+        """,
+        agency_id, lead_id, thread_id, rating, comment,
     )
 
 

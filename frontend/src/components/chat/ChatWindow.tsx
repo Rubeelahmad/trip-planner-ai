@@ -28,6 +28,7 @@ import {
   WeatherSection,
 } from "@/components/ResultCards";
 import { DestinationSummary } from "@/components/ItineraryPanel";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 let tempIdCounter = -1;
 
@@ -46,12 +47,6 @@ function makeMessage(
     created_at: new Date().toISOString(),
   };
 }
-
-const SUGGESTIONS = [
-  "Plan for me a trip for 7 days to Japan",
-  "Weekend getaway to Rome for 2 people",
-  "10-day budget backpacking trip through Vietnam",
-];
 
 // How long a chat can sit untouched before it's considered "abandoned" —
 // the traveler may well have changed their mind and be coming back to
@@ -76,6 +71,7 @@ export default function ChatWindow({
   /** Pre-fills the message box (not sent) — see the `?q=` hand-off in app/page.tsx. */
   initialDraft?: string;
 }) {
+  const { t, locale } = useLanguage();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
@@ -84,6 +80,7 @@ export default function ChatWindow({
   const [latestData, setLatestData] = useState<TripData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const approvalAnchorRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   // Cancel any in-flight stream when this ChatWindow instance goes away
@@ -133,6 +130,15 @@ export default function ChatWindow({
   }, [threadId]);
 
   useEffect(() => {
+    // The itinerary approval card is expanded (shows the full day-by-day
+    // plan) right away, which can be taller than the whole chat window —
+    // scrolling straight to the bottom would jump the traveler past its
+    // "ready" header into the middle of the plan. Scroll that header into
+    // view instead and let them scroll down themselves from there.
+    if (pendingInterrupt?.type === "approval" && approvalAnchorRef.current) {
+      approvalAnchorRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, liveSteps, pendingInterrupt]);
 
@@ -171,7 +177,7 @@ export default function ChatWindow({
     setError(null);
     try {
       let final: TurnResult | null = null;
-      for await (const event of streamTurn(threadId, body, controller.signal)) {
+      for await (const event of streamTurn(threadId, { ...body, language: locale }, controller.signal)) {
         if (event.type === "step") {
           setLiveSteps((prev) => (prev[prev.length - 1] === event.node ? prev : [...prev, event.node]));
         } else {
@@ -330,14 +336,11 @@ export default function ChatWindow({
               <Sparkles className="h-7 w-7" />
             </div>
             <div>
-              <h2 className="text-lg font-semibold">Where shall we plan your trip?</h2>
-              <p className="mt-1.5 text-sm text-muted">
-                Tell me a destination, dates or trip length, and I&apos;ll route it through
-                weather, flight, and hotel agents before drafting an itinerary for your approval.
-              </p>
+              <h2 className="text-lg font-semibold">{t("chat.emptyTitle")}</h2>
+              <p className="mt-1.5 text-sm text-muted">{t("chat.emptyDescription")}</p>
             </div>
             <div className="flex flex-wrap justify-center gap-2">
-              {SUGGESTIONS.map((s) => (
+              {[t("chat.suggestionJapan"), t("chat.suggestionRome"), t("chat.suggestionVietnam")].map((s) => (
                 <button
                   key={s}
                   onClick={() => handleSend(s)}
@@ -369,12 +372,14 @@ export default function ChatWindow({
         )}
 
         {pendingInterrupt?.type === "approval" && (
-          <ApprovalCard
-            interrupt={pendingInterrupt}
-            onDecision={handleApprovalDecision}
-            onDownloaded={handleDownloaded}
-            sending={sending}
-          />
+          <div ref={approvalAnchorRef}>
+            <ApprovalCard
+              interrupt={pendingInterrupt}
+              onDecision={handleApprovalDecision}
+              onDownloaded={handleDownloaded}
+              sending={sending}
+            />
+          </div>
         )}
 
         {pendingInterrupt?.type === "flight_selection" && (
@@ -423,11 +428,7 @@ export default function ChatWindow({
           onSend={handleSend}
           initialValue={initialDraft}
           disabled={sending || !!pendingInterrupt}
-          placeholder={
-            pendingInterrupt
-              ? "Answer above to continue…"
-              : "Plan for me a trip for 7 days to Japan…"
-          }
+          placeholder={pendingInterrupt ? t("chat.answerToContinue") : t("chat.placeholder")}
         />
       </div>
     </div>

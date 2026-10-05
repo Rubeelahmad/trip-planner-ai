@@ -115,6 +115,22 @@ async def list_threads(visitor_id: str | None, agency_id: int | None, limit: int
     return [_row_to_dict(r) for r in rows]
 
 
+async def get_trip_search(search_id: int) -> dict | None:
+    """The full saved record of one trip search, by its id — the same id
+    shown to travelers as a "trip reference number" (see
+    routers/whatsapp._resolve_edit_reference)."""
+    pool = get_pool()
+    row = await pool.fetchrow(
+        """
+        SELECT id, thread_id, query, trip_request, flights_result, hotels_result,
+               weather_result, itinerary, status, guardrail_notes, pdf_url, created_at, completed_at
+        FROM trip_searches WHERE id = $1
+        """,
+        search_id,
+    )
+    return _row_to_dict(row)
+
+
 async def get_trip_search_owner(search_id: int) -> dict | None:
     """The thread-level tenancy of a trip search — used to authorize and
     attribute lead submissions against it."""

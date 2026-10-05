@@ -23,7 +23,7 @@ import {
 } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { useDashboard } from "@/components/dashboard/DashboardShell";
-import { LEAD_STATUSES, LEAD_STATUS_META, LeadScoreBadge, LeadStatusBadge } from "@/components/dashboard/status";
+import { LEAD_STATUSES, LeadScoreBadge, LeadStatusBadge } from "@/components/dashboard/status";
 import { LeadDrawer } from "@/components/agency/insights/LeadDrawer";
 import {
   ButtonLink,
@@ -38,6 +38,7 @@ import {
   useInitialQueryParam,
 } from "@/components/agency/insights/shared";
 import { agencyApi, type Lead, type LeadDetail, type LeadStatus } from "@/lib/b2bApi";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { useApi, useMutation } from "@/lib/useApi";
 import { useWhatsAppRealtime } from "@/lib/whatsappRealtime";
 import { formatNumber } from "@/lib/format";
@@ -53,6 +54,7 @@ function parseLeadId(raw: string | null | undefined): number | null {
 }
 
 export default function LeadsPage() {
+  const { t } = useLanguage();
   const { agency } = useDashboard();
   const [status, setStatus] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
@@ -150,10 +152,10 @@ export default function LeadsPage() {
   const refreshing = leads.loading && !!leads.data;
 
   const tabOptions: { value: StatusFilter; label: string; count?: number }[] = [
-    { value: "all", label: "All", count: allCount },
+    { value: "all", label: t("leads.all"), count: allCount },
     ...LEAD_STATUSES.map((s) => ({
       value: s,
-      label: LEAD_STATUS_META[s].label,
+      label: t(`leadStatus.${s}`),
       count: counts.data ? (counts.data[s] ?? 0) : undefined,
     })),
   ];
@@ -161,17 +163,17 @@ export default function LeadsPage() {
   return (
     <div>
       <PageHeader
-        title="Leads"
-        description="Travellers who shared their contact details when downloading a plan or enquiring about a package."
+        title={t("leads.title")}
+        description={t("leads.description")}
         actions={
           <Button
             variant="secondary"
             icon={Download}
             loading={exporter.busy}
             onClick={exportCsv}
-            title="Download every lead as a CSV file"
+            title={t("leads.exportHint")}
           >
-            Export CSV
+            {t("leads.exportCsv")}
           </Button>
         }
       />
@@ -184,8 +186,8 @@ export default function LeadsPage() {
 
       {!!leads.data?.stale_count && (
         <div className="mb-4">
-          <Notice tone="warning" icon={Clock} title={`${leads.data.stale_count} lead${leads.data.stale_count === 1 ? "" : "s"} need${leads.data.stale_count === 1 ? "s" : ""} a follow-up`}>
-            No status change in 5+ days — a quick check-in now can be the difference between a booking and a lost lead.
+          <Notice tone="warning" icon={Clock} title={`${leads.data.stale_count} ${t("leads.needFollowUp")}`}>
+            {t("leads.staleBody")}
           </Notice>
         </div>
       )}
@@ -195,10 +197,9 @@ export default function LeadsPage() {
           <Notice
             tone="danger"
             icon={MessageCircle}
-            title={`${leads.data.whatsapp_needs_reply_count} WhatsApp ${leads.data.whatsapp_needs_reply_count === 1 ? "chat" : "chats"} waiting on your reply`}
+            title={`${leads.data.whatsapp_needs_reply_count} ${t("leads.whatsappWaiting")}`}
           >
-            You took over from the AI on these conversations — the customer&apos;s latest message hasn&apos;t been
-            answered in a while. Open the lead to reply, or hand it back to the AI.
+            {t("leads.whatsappWaitingBody")}
           </Notice>
         </div>
       )}
@@ -209,7 +210,7 @@ export default function LeadsPage() {
           <div className="flex items-center gap-2 lg:w-80">
             <div className="relative flex-1">
               <label htmlFor="lead-search" className="sr-only">
-                Search leads
+                {t("leads.searchLabel")}
               </label>
               <Input
                 id="lead-search"
@@ -218,7 +219,7 @@ export default function LeadsPage() {
                 value={search}
                 maxLength={SEARCH_MAX}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search name, email or phone"
+                placeholder={t("leads.searchPlaceholder")}
                 className="pr-9 [&::-webkit-search-cancel-button]:hidden"
                 autoComplete="off"
               />
@@ -226,7 +227,7 @@ export default function LeadsPage() {
                 <button
                   type="button"
                   onClick={() => setSearch("")}
-                  aria-label="Clear search"
+                  aria-label={t("leads.clearSearch")}
                   className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted transition hover:bg-foreground/5 hover:text-foreground"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -239,7 +240,7 @@ export default function LeadsPage() {
 
         {!leads.data ? (
           leads.error ? (
-            <EmptyState title="Leads couldn't be loaded" description="Check the message above and retry." />
+            <EmptyState title={t("leads.loadErrorTitle")} description={t("leads.loadErrorBody")} />
           ) : (
             <TableSkeleton />
           )
@@ -247,37 +248,37 @@ export default function LeadsPage() {
           filtered ? (
             <EmptyState
               icon={Search}
-              title="No leads match your filters"
+              title={t("leads.noMatchTitle")}
               description={
                 q
-                  ? `Nothing found for “${q}”${status !== "all" ? ` in ${LEAD_STATUS_META[status].label}` : ""}.`
-                  : `You have no leads marked ${LEAD_STATUS_META[status as LeadStatus]?.label ?? status} yet.`
+                  ? `${t("leads.noneFor")} "${q}"${status !== "all" ? ` ${t("leads.in")} ${t(`leadStatus.${status}`)}` : ""}.`
+                  : `${t("leads.noneMarked")} ${t(`leadStatus.${status as LeadStatus}`) ?? status}.`
               }
               action={
                 <Button variant="secondary" size="sm" onClick={clearFilters}>
-                  Clear filters
+                  {t("leads.clearFilters")}
                 </Button>
               }
             />
           ) : offset > 0 ? (
             <EmptyState
-              title="No more leads"
-              description="You've reached the end of the list."
+              title={t("leads.noMoreTitle")}
+              description={t("leads.noMoreBody")}
               action={
                 <Button variant="secondary" size="sm" onClick={() => setOffset(0)}>
-                  Back to the first page
+                  {t("leads.backToFirstPage")}
                 </Button>
               }
             />
           ) : (
             <EmptyState
               icon={UserRoundCheck}
-              title="No leads yet"
-              description="When a traveller downloads a plan or enquires about one of your packages, their name, email and phone land here — ready for you to follow up."
+              title={t("leads.noLeadsYetTitle")}
+              description={t("leads.noLeadsYetBody")}
               action={
                 agency ? (
                   <ButtonLink href={plannerUrl(agency.public_key)} newTab size="sm" icon={ExternalLink}>
-                    Open my AI planner
+                    {t("overview.openPlanner")}
                   </ButtonLink>
                 ) : undefined
               }
@@ -287,13 +288,13 @@ export default function LeadsPage() {
           <div className={clsx("transition-opacity", refreshing && "opacity-60")} aria-busy={refreshing}>
             <Table>
               <THead>
-                <TH>Lead</TH>
-                <TH>Contact</TH>
-                <TH>Trip interest</TH>
-                <TH className="text-right">Plans</TH>
-                <TH>Score</TH>
-                <TH>Status</TH>
-                <TH>Last activity</TH>
+                <TH>{t("leads.colLead")}</TH>
+                <TH>{t("leads.colContact")}</TH>
+                <TH>{t("leads.colTripInterest")}</TH>
+                <TH className="text-right">{t("leads.colPlans")}</TH>
+                <TH>{t("leads.colScore")}</TH>
+                <TH>{t("leads.colStatus")}</TH>
+                <TH>{t("leads.colLastActivity")}</TH>
               </THead>
               <tbody>
                 {rows.map((lead) => (
@@ -312,7 +313,7 @@ export default function LeadsPage() {
               total={total}
               onChange={setOffset}
               busy={leads.loading}
-              noun={total === 1 ? "lead" : "leads"}
+              noun={total === 1 ? t("overview.lead") : t("overview.leads")}
             />
           </div>
         )}
@@ -324,6 +325,7 @@ export default function LeadsPage() {
 }
 
 function LeadRow({ lead, selected, onOpen }: { lead: Lead; selected: boolean; onOpen: () => void }) {
+  const { t } = useLanguage();
   const dates = tripDateRange(lead.last_start_date, lead.last_end_date);
   const travellers = travellersLabel(lead.last_adults);
   return (
@@ -343,7 +345,7 @@ function LeadRow({ lead, selected, onOpen }: { lead: Lead; selected: boolean; on
               <span className="truncate">{lead.name}</span>
               {lead.whatsapp_unread && (
                 <span
-                  title="New WhatsApp message"
+                  title={t("leads.newWhatsappMessage")}
                   className="inline-flex h-2 w-2 shrink-0 animate-pulse rounded-full bg-success"
                 />
               )}
@@ -353,7 +355,7 @@ function LeadRow({ lead, selected, onOpen }: { lead: Lead; selected: boolean; on
               {lead.whatsapp_unread && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-success/12 px-1.5 py-0.5 text-[10px] font-semibold text-success">
                   <MessageCircle className="h-2.5 w-2.5" aria-hidden />
-                  New message
+                  {t("leads.newMessage")}
                 </span>
               )}
             </div>
@@ -362,11 +364,11 @@ function LeadRow({ lead, selected, onOpen }: { lead: Lead; selected: boolean; on
       </TD>
       <TD>
         <div className="max-w-60 text-xs">
-          {lead.email ? <p className="truncate">{lead.email}</p> : <p className="text-muted">No email</p>}
+          {lead.email ? <p className="truncate">{lead.email}</p> : <p className="text-muted">{t("leads.noEmail")}</p>}
           {lead.phone ? (
             <p className="truncate text-muted tabular-nums">{lead.phone}</p>
           ) : (
-            <p className="text-muted">No phone</p>
+            <p className="text-muted">{t("leads.noPhone")}</p>
           )}
         </div>
       </TD>
@@ -406,7 +408,7 @@ function LeadRow({ lead, selected, onOpen }: { lead: Lead; selected: boolean; on
         <div className="flex items-center gap-1.5">
           <RelativeTime iso={lead.updated_at} />
           {lead.is_stale && (
-            <span title="No status change in 5+ days" className="text-warning">
+            <span title={t("leads.noStatusChange")} className="text-warning">
               <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
             </span>
           )}

@@ -432,6 +432,15 @@ ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS menu_pending BOOLEAN
 ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS awaiting_email BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS pending_ai_message TEXT;
 
+-- Permanent "we already asked" memory, separate from awaiting_email (which
+-- clears the moment they reply, whatever they said). Without this, a
+-- traveler who skips the email ask (or whose conversation later falls
+-- through to the generic dispatch path again — e.g. right after a
+-- flight/hotel-selection interrupt resolves, which isn't gated by any of
+-- these columns) gets asked for their email again on every subsequent
+-- un-gated message, since `not lead.get("email")` alone is still true.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS email_asked BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- True right after the AI sends a finished, approved itinerary — the next
 -- inbound message is checked against "book now" / "talk to an agent"
 -- before falling through to the graph as an ordinary turn (see
@@ -456,6 +465,74 @@ ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS itinerary_review_pen
 -- message after that does.
 ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS last_read_at TIMESTAMPTZ NOT NULL DEFAULT now();
 
+-- True right after a traveler taps "Edit an existing trip" from the
+-- greeting menu — the next inbound message is read as a trip reference
+-- number (a trip_searches.id) rather than a new trip request. See
+-- routers/whatsapp._resolve_edit_reference.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS awaiting_reference BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- True right after a traveler taps "Offers & packages" — the next inbound
+-- message is read as a destination to search packages for, rather than a
+-- new trip request. See routers/whatsapp._resolve_offers_packages.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS awaiting_packages_destination BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- True right after a traveler asks for a custom proposal (see
+-- parse_itinerary_review_choice's "custom" choice) and the conversation is
+-- handed to a human agent — if no agent replies before
+-- settings.whatsapp_takeover_auto_release_minutes elapses, the AI
+-- generates and sends a real priced proposal itself instead of leaving
+-- the traveler waiting indefinitely. See
+-- routers/whatsapp._auto_send_lowest_proposal / run_whatsapp_takeover_sweep.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS awaiting_custom_proposal BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- When human_takeover last turned on — distinct from last_inbound_at
+-- (which moves on every inbound message) and from "the traveler's last
+-- message is unanswered" (which the AI's own automated "an agent will be
+-- with you shortly" confirmation already satisfies, even though no human
+-- has actually done anything yet). Used to measure genuine staleness for
+-- awaiting_custom_proposal specifically — see
+-- repo.list_stale_custom_proposal_requests.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS human_takeover_at TIMESTAMPTZ;
+
+-- Set when an agent sends a priced proposal (or a bundle of them) from the
+-- dashboard, alongside pending_proposals (the sent options, so a reply can
+-- be matched back to one). An agent sending a proposal also sets
+-- human_takeover, since the traveler is now mid-conversation with that
+-- agent — but a reply that's clearly just picking one of the options
+-- ("1", "comfort", ...) is handled by the AI immediately rather than
+-- sitting unanswered until the agent gets to it (see
+-- whatsapp.py's _match_proposal_selection).
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS awaiting_proposal_selection BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS pending_proposals JSONB;
+
+-- Asked once per conversation, at a clear sign-off (a closing phrase like
+-- "thanks, that's all" — see whatsapp_gateway.is_closing_message — or
+-- tapping "I'm all set" on the post-booking follow-up). feedback_requested
+-- prevents asking again later in the same conversation once answered or
+-- skipped; awaiting_feedback is the actual gate the next reply resolves
+-- (see whatsapp.py's _resolve_feedback). Feedback itself lives in
+-- whatsapp_feedback below, not on this row, since a traveler could in
+-- theory be asked and answer more than once across a long-lived thread.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS awaiting_feedback BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS feedback_requested BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- Traveler satisfaction captured at the end of a WhatsApp conversation —
+-- feeds the agency ranking/quality score planned for the future (see
+-- repo.compute_lead_score for the existing lead-value scoring this will
+-- sit alongside). rating is nullable since a traveler can reply with just
+-- a comment and no number, or vice versa.
+CREATE TABLE IF NOT EXISTS whatsapp_feedback (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    lead_id BIGINT REFERENCES leads(id) ON DELETE SET NULL,
+    thread_id UUID REFERENCES threads(id) ON DELETE SET NULL,
+    rating SMALLINT CHECK (rating IS NULL OR (rating BETWEEN 1 AND 5)),
+    comment TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_whatsapp_feedback_agency ON whatsapp_feedback (agency_id, created_at DESC);
+
 -- An agency owner asking the platform team for a live walkthrough (the
 -- "Request a demo" button on the /for-agencies landing page) — not tied
 -- to any agencies row, since the person submitting it doesn't have an
@@ -477,3 +554,17 @@ CREATE TABLE IF NOT EXISTS demo_requests (
 );
 
 CREATE INDEX IF NOT EXISTS idx_demo_requests_status_created ON demo_requests (status, created_at DESC);
+
+-- --- Performance: indexes for filters that were previously unindexed ---
+-- list_agency_leads/list_all_leads (repo.py) filter by status and source —
+-- idx_leads_agency_updated covers agency_id+recency but not a status/source
+-- filter on its own, which the cross-tenant admin list (no agency_id at
+-- all) especially needs to avoid a full table scan.
+CREATE INDEX IF NOT EXISTS idx_leads_status ON leads (status);
+CREATE INDEX IF NOT EXISTS idx_leads_source ON leads (source);
+
+-- list_live_packages (repo.py) filters by agency_id + status together for
+-- an agency's own widget — idx_packages_agency and idx_packages_status
+-- exist separately, but Postgres can only use one of them per scan without
+-- a combined index covering both.
+CREATE INDEX IF NOT EXISTS idx_packages_agency_status ON packages (agency_id, status);

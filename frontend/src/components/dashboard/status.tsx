@@ -1,7 +1,11 @@
 "use client";
 
-/** Consistent status badges + labels used across the agency and admin dashboards. */
+/** Consistent status badges + labels used across the agency and admin dashboards.
+ * The *_META label fields stay English (used for non-component contexts like
+ * <option> text in filter dropdowns) — the badge components below translate
+ * via t("...Status.<key>") instead, since hooks only work inside components. */
 import { Badge, type BadgeTone } from "@/components/ui";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import type {
   AgencyStatus,
   InvoiceStatus,
@@ -21,10 +25,11 @@ export const LEAD_STATUS_META: Record<LeadStatus, { label: string; tone: BadgeTo
 };
 
 export function LeadStatusBadge({ status }: { status: LeadStatus }) {
+  const { t } = useLanguage();
   const meta = LEAD_STATUS_META[status] ?? LEAD_STATUS_META.new;
   return (
     <Badge tone={meta.tone} dot>
-      {meta.label}
+      {t(`leadStatus.${status}`)}
     </Badge>
   );
 }
@@ -40,10 +45,11 @@ const LEAD_SCORE_META: Record<Lead["score_label"], { label: string; tone: BadgeT
  * repo._lead_score. High-intent uses the "danger" tone deliberately: red
  * reads as "act now," which is the point here, not an error state. */
 export function LeadScoreBadge({ score, label }: { score: number; label: Lead["score_label"] }) {
+  const { t } = useLanguage();
   const meta = LEAD_SCORE_META[label] ?? LEAD_SCORE_META.cold;
   return (
     <Badge tone={meta.tone} dot>
-      {meta.label} · {score}
+      {t(`leadScore.${label}`)} · {score}
     </Badge>
   );
 }
@@ -58,10 +64,11 @@ export const PACKAGE_STATUS_META: Record<PackageEffectiveStatus, { label: string
 };
 
 export function PackageStatusBadge({ status }: { status: PackageEffectiveStatus }) {
+  const { t } = useLanguage();
   const meta = PACKAGE_STATUS_META[status] ?? PACKAGE_STATUS_META.pending;
   return (
     <Badge tone={meta.tone} dot>
-      {meta.label}
+      {t(`packageStatus.${status}`)}
     </Badge>
   );
 }
@@ -73,10 +80,11 @@ export const INVOICE_STATUS_META: Record<InvoiceStatus, { label: string; tone: B
 };
 
 export function InvoiceStatusBadge({ status }: { status: InvoiceStatus }) {
+  const { t } = useLanguage();
   const meta = INVOICE_STATUS_META[status];
   return (
     <Badge tone={meta.tone} dot>
-      {meta.label}
+      {t(`invoiceStatus.${status}`)}
     </Badge>
   );
 }
@@ -88,10 +96,11 @@ export const AGENCY_STATUS_META: Record<AgencyStatus, { label: string; tone: Bad
 };
 
 export function AgencyStatusBadge({ status }: { status: AgencyStatus }) {
+  const { t } = useLanguage();
   const meta = AGENCY_STATUS_META[status];
   return (
     <Badge tone={meta.tone} dot>
-      {meta.label}
+      {t(`agencyStatus.${status}`)}
     </Badge>
   );
 }

@@ -9,19 +9,9 @@ import { useMutation } from "@/lib/useApi";
 import { ApiError } from "@/lib/api";
 import { agencyApi, type PackageInput, type TravelPackage } from "@/lib/b2bApi";
 import { normalizeUrl, UrlImagePreview } from "@/components/agency/manage/shared";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
-export const PACKAGE_CURRENCIES: { code: string; name: string }[] = [
-  { code: "USD", name: "US dollar" },
-  { code: "EUR", name: "Euro" },
-  { code: "GBP", name: "British pound" },
-  { code: "AED", name: "UAE dirham" },
-  { code: "SAR", name: "Saudi riyal" },
-  { code: "INR", name: "Indian rupee" },
-  { code: "PKR", name: "Pakistani rupee" },
-  { code: "TRY", name: "Turkish lira" },
-  { code: "CAD", name: "Canadian dollar" },
-  { code: "AUD", name: "Australian dollar" },
-];
+const CURRENCY_CODES = ["USD", "EUR", "GBP", "AED", "SAR", "INR", "PKR", "TRY", "CAD", "AUD"] as const;
 
 const LIMITS = {
   title: [3, 140],
@@ -33,6 +23,10 @@ const LIMITS = {
 } as const;
 
 type FieldName = "title" | "destination" | "duration" | "price" | "currency" | "summary" | "highlights" | "image";
+
+function packageCurrencies(t: (key: string) => string): { code: string; name: string }[] {
+  return CURRENCY_CODES.map((code) => ({ code, name: t(`packages.currency.${code.toLowerCase()}`) }));
+}
 
 interface FormValues {
   title: string;
@@ -67,49 +61,53 @@ function highlightLines(raw: string): string[] {
     .filter(Boolean);
 }
 
-function validate(v: FormValues, allowedCurrencies: string[]) {
+function validate(t: (key: string) => string, v: FormValues, allowedCurrencies: string[]) {
   const errors: Partial<Record<FieldName, string>> = {};
+  const maxSuffix = t("packages.errMaxSuffix");
 
   const title = v.title.trim();
-  if (!title) errors.title = "Give the package a title.";
-  else if (title.length < LIMITS.title[0]) errors.title = "Use at least 3 characters.";
-  else if (title.length > LIMITS.title[1]) errors.title = `Keep the title to ${LIMITS.title[1]} characters or fewer.`;
+  if (!title) errors.title = t("packages.errTitleRequired");
+  else if (title.length < LIMITS.title[0]) errors.title = t("packages.errAtLeast3");
+  else if (title.length > LIMITS.title[1])
+    errors.title = `${t("packages.errTitleMaxPrefix")} ${LIMITS.title[1]} ${maxSuffix}`;
 
   const destination = v.destination.trim();
-  if (!destination) errors.destination = "Where does this trip go?";
-  else if (destination.length < LIMITS.destination[0]) errors.destination = "Use at least 2 characters.";
+  if (!destination) errors.destination = t("packages.errDestinationRequired");
+  else if (destination.length < LIMITS.destination[0]) errors.destination = t("packages.errAtLeast2");
   else if (destination.length > LIMITS.destination[1])
-    errors.destination = `Keep the destination to ${LIMITS.destination[1]} characters or fewer.`;
+    errors.destination = `${t("packages.errDestinationMaxPrefix")} ${LIMITS.destination[1]} ${maxSuffix}`;
 
   const duration = Number(v.duration);
   if (!v.duration.trim() || !Number.isInteger(duration) || duration < 1 || duration > 90) {
-    errors.duration = "Enter a whole number of days from 1 to 90.";
+    errors.duration = t("packages.errDuration");
   }
 
   const price = Number(v.price);
-  if (!v.price.trim() || !Number.isFinite(price) || price < 0) errors.price = "Enter a price of 0 or more.";
-  else if (price > LIMITS.maxPrice) errors.price = "That price is higher than we can accept.";
+  if (!v.price.trim() || !Number.isFinite(price) || price < 0) errors.price = t("packages.errPriceRequired");
+  else if (price > LIMITS.maxPrice) errors.price = t("packages.errPriceMax");
 
-  if (!allowedCurrencies.includes(v.currency)) errors.currency = "Choose a currency.";
+  if (!allowedCurrencies.includes(v.currency)) errors.currency = t("packages.errCurrency");
 
   const summary = v.summary.trim();
-  if (!summary) errors.summary = "Describe the trip in a sentence or two.";
-  else if (summary.length < LIMITS.summary[0]) errors.summary = "Write at least 10 characters.";
+  if (!summary) errors.summary = t("packages.errSummaryRequired");
+  else if (summary.length < LIMITS.summary[0]) errors.summary = t("packages.errSummaryMin");
   else if (summary.length > LIMITS.summary[1])
-    errors.summary = `Keep the summary to ${LIMITS.summary[1].toLocaleString("en-US")} characters or fewer.`;
+    errors.summary = `${t("packages.errSummaryMaxPrefix")} ${LIMITS.summary[1].toLocaleString("en-US")} ${maxSuffix}`;
 
   const highlights = highlightLines(v.highlights);
   if (highlights.length > LIMITS.highlights) {
-    errors.highlights = `Add up to ${LIMITS.highlights} highlights — you have ${highlights.length}.`;
+    errors.highlights = `${t("packages.errHighlightsMaxPrefix")} ${LIMITS.highlights} ${t("packages.errHighlightsMaxMid")} ${highlights.length}.`;
   } else {
     const longIndex = highlights.findIndex((h) => h.length > LIMITS.highlightLength);
     if (longIndex >= 0) {
-      errors.highlights = `Highlight ${longIndex + 1} is ${highlights[longIndex].length} characters — keep each to ${LIMITS.highlightLength}.`;
+      errors.highlights = `${t("packages.errHighlightLenPrefix")} ${longIndex + 1} ${t("packages.errHighlightLenMid1")} ${
+        highlights[longIndex].length
+      } ${t("packages.errHighlightLenMid2")} ${LIMITS.highlightLength}.`;
     }
   }
 
   const image = normalizeUrl(v.image);
-  if (image.error) errors.image = "Enter a full image link, e.g. https://… ending in .jpg or .png.";
+  if (image.error) errors.image = t("packages.errImage");
 
   const valid = Object.keys(errors).length === 0;
   const payload: PackageInput | null = valid
@@ -148,11 +146,11 @@ async function savePackage(id: number | null, body: Partial<PackageInput>): Prom
 }
 
 function EditNotice({ pkg }: { pkg: TravelPackage | null }) {
+  const { t } = useLanguage();
   if (!pkg) {
     return (
-      <Notice tone="brand" icon={Info} title="Reviewed before it goes live">
-        The Plan To Travel team checks every new package. Once approved it appears on your Packages tab and the
-        marketplace for its promotion window.
+      <Notice tone="brand" icon={Info} title={t("packages.reviewedTitle")}>
+        {t("packages.reviewedBody")}
       </Notice>
     );
   }
@@ -160,26 +158,26 @@ function EditNotice({ pkg }: { pkg: TravelPackage | null }) {
     case "live":
     case "scheduled":
       return (
-        <Notice tone="warning" icon={AlertTriangle} title="This package is approved">
-          Saving changes sends it back for review and takes it off the marketplace until re-approved.
+        <Notice tone="warning" icon={AlertTriangle} title={t("packages.approvedTitle")}>
+          {t("packages.approvedBody")}
         </Notice>
       );
     case "rejected":
       return (
-        <Notice tone="info" icon={Info} title="Resubmitting for review">
-          Address the reviewer&apos;s note, then save — the package goes back into the review queue.
+        <Notice tone="info" icon={Info} title={t("packages.resubmittingTitle")}>
+          {t("packages.resubmitRejectedBody")}
         </Notice>
       );
     case "expired":
       return (
-        <Notice tone="info" icon={Info} title="Resubmitting for review">
-          Saving sends the package back for review; the reviewer sets a new promotion window when approving it.
+        <Notice tone="info" icon={Info} title={t("packages.resubmittingTitle")}>
+          {t("packages.resubmitExpiredBody")}
         </Notice>
       );
     default:
       return (
-        <Notice tone="info" icon={Info} title="Still in review">
-          Your changes are saved to the same review request.
+        <Notice tone="info" icon={Info} title={t("packages.stillInReviewTitle")}>
+          {t("packages.stillInReviewBody")}
         </Notice>
       );
   }
@@ -195,6 +193,7 @@ export default function PackageFormModal({
   onClose: () => void;
   onSaved: (saved: TravelPackage, created: boolean) => void;
 }) {
+  const { t } = useLanguage();
   const formId = useId();
   const ids = {
     title: `${formId}-title`,
@@ -215,11 +214,13 @@ export default function PackageFormModal({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const packageCurrencyOptions = packageCurrencies(t);
   const currencyOptions =
-    pkg && !PACKAGE_CURRENCIES.some((c) => c.code === pkg.currency)
-      ? [...PACKAGE_CURRENCIES, { code: pkg.currency, name: pkg.currency }]
-      : PACKAGE_CURRENCIES;
+    pkg && !packageCurrencyOptions.some((c) => c.code === pkg.currency)
+      ? [...packageCurrencyOptions, { code: pkg.currency, name: pkg.currency }]
+      : packageCurrencyOptions;
   const { errors, payload, imageUrl } = validate(
+    t,
     values,
     currencyOptions.map((c) => c.code)
   );
@@ -229,7 +230,7 @@ export default function PackageFormModal({
   const show = (name: FieldName) => (submitted || touched[name] ? errors[name] ?? null : null);
   const set = (name: keyof FormValues) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
     setValues((v) => ({ ...v, [name]: e.target.value }));
-  const blur = (name: FieldName) => () => setTouched((t) => ({ ...t, [name]: true }));
+  const blur = (name: FieldName) => () => setTouched((prev) => ({ ...prev, [name]: true }));
 
   const summaryLength = values.summary.trim().length;
   const highlights = highlightLines(values.highlights);
@@ -238,7 +239,7 @@ export default function PackageFormModal({
 
   async function generateWithAi() {
     if (!canGenerate) {
-      setTouched((t) => ({ ...t, title: true, destination: true, duration: true }));
+      setTouched((prev) => ({ ...prev, title: true, destination: true, duration: true }));
       return;
     }
     const result = await generateCopy.run({
@@ -249,8 +250,8 @@ export default function PackageFormModal({
     });
     if (!result) return;
     setValues((v) => ({ ...v, summary: result.summary, highlights: result.highlights.join("\n") }));
-    setTouched((t) => ({ ...t, summary: true, highlights: true }));
-    toast.success("Drafted a summary and highlights — review and edit as you like.");
+    setTouched((prev) => ({ ...prev, summary: true, highlights: true }));
+    toast.success(t("packages.toastDrafted"));
   }
 
   async function handlePhotoSelect(e: React.ChangeEvent<HTMLInputElement>) {
@@ -259,7 +260,7 @@ export default function PackageFormModal({
     if (files.length === 0) return;
     const room = 10 - values.gallery.length;
     if (room <= 0) {
-      setUploadError("You've reached the 10-photo limit — remove one to add another.");
+      setUploadError(t("packages.err10PhotoLimit"));
       return;
     }
     setUploadError(null);
@@ -276,7 +277,7 @@ export default function PackageFormModal({
         image: v.image.trim() ? v.image : urls[0], // first photo becomes the cover if none is set yet
       }));
     } catch (err) {
-      setUploadError(err instanceof ApiError ? err.message : "Upload failed — please try again.");
+      setUploadError(err instanceof ApiError ? err.message : t("packages.errUploadFailed"));
     } finally {
       setUploadingPhoto(false);
     }
@@ -305,21 +306,21 @@ export default function PackageFormModal({
       open
       onClose={close}
       size="lg"
-      title={pkg ? "Edit package" : "New package"}
+      title={pkg ? t("packages.editPackageTitle") : t("packages.newPackage")}
       description={
-        pkg ? `Editing “${pkg.title}”` : "Describe the trip the way you'd pitch it to a traveller."
+        pkg ? `${t("packages.editingPrefix")} “${pkg.title}”` : t("packages.describeTripPlaceholder")
       }
       footer={
         <div className="flex w-full flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-[11px] text-muted">
-            {pkg && unchanged ? "No changes yet." : "Submitted packages are reviewed before going live."}
+            {pkg && unchanged ? t("packages.noChangesYet") : t("packages.submittedReviewNote")}
           </p>
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={close} disabled={save.busy}>
-              Cancel
+              {t("packages.cancel")}
             </Button>
             <Button type="submit" form={formId} icon={Send} loading={save.busy} disabled={Boolean(pkg && unchanged)}>
-              {pkg ? "Save & resubmit" : "Submit for review"}
+              {pkg ? t("packages.saveResubmit") : t("packages.submitForReview")}
             </Button>
           </div>
         </div>
@@ -329,33 +330,33 @@ export default function PackageFormModal({
         <EditNotice pkg={pkg} />
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Package title" htmlFor={ids.title} error={show("title")} className="sm:col-span-2">
+          <Field label={t("packages.fieldTitle")} htmlFor={ids.title} error={show("title")} className="sm:col-span-2">
             <Input
               id={ids.title}
               value={values.title}
               onChange={set("title")}
               onBlur={blur("title")}
               maxLength={LIMITS.title[1] + 20}
-              placeholder="e.g. 7 nights in Bali — villas, temples & beaches"
+              placeholder={t("packages.titlePlaceholder")}
               error={show("title")}
               autoFocus
             />
           </Field>
-          <Field label="Destination" htmlFor={ids.destination} error={show("destination")} className="sm:col-span-2">
+          <Field label={t("packages.fieldDestination")} htmlFor={ids.destination} error={show("destination")} className="sm:col-span-2">
             <Input
               id={ids.destination}
               value={values.destination}
               onChange={set("destination")}
               onBlur={blur("destination")}
               maxLength={LIMITS.destination[1] + 20}
-              placeholder="e.g. Bali, Indonesia"
+              placeholder={t("packages.destinationPlaceholder")}
               error={show("destination")}
             />
           </Field>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-3">
-          <Field label="Duration (days)" htmlFor={ids.duration} error={show("duration")}>
+          <Field label={t("packages.fieldDuration")} htmlFor={ids.duration} error={show("duration")}>
             <Input
               id={ids.duration}
               type="number"
@@ -371,7 +372,7 @@ export default function PackageFormModal({
               className="tabular-nums"
             />
           </Field>
-          <Field label="Price" htmlFor={ids.price} error={show("price")} hint="Whole trip price shown to travellers.">
+          <Field label={t("packages.fieldPrice")} htmlFor={ids.price} error={show("price")} hint={t("packages.priceHint")}>
             <Input
               id={ids.price}
               type="number"
@@ -386,7 +387,7 @@ export default function PackageFormModal({
               className="tabular-nums"
             />
           </Field>
-          <Field label="Currency" htmlFor={ids.currency} error={show("currency")}>
+          <Field label={t("packages.fieldCurrency")} htmlFor={ids.currency} error={show("currency")}>
             <Select
               id={ids.currency}
               value={values.currency}
@@ -406,7 +407,7 @@ export default function PackageFormModal({
         <Field
           label={
             <span className="flex items-center justify-between gap-2">
-              <span>Summary</span>
+              <span>{t("packages.fieldSummary")}</span>
               <span
                 className={clsx(
                   "font-medium tabular-nums",
@@ -420,11 +421,7 @@ export default function PackageFormModal({
           }
           htmlFor={ids.summary}
           error={show("summary")}
-          hint={
-            canGenerate
-              ? "What's included, who it's for and why it's special — or let AI draft this and the highlights below from the title and destination above."
-              : "Fill in the title, destination and duration above to enable AI drafting."
-          }
+          hint={canGenerate ? t("packages.summaryHintReady") : t("packages.summaryHintDisabled")}
         >
           <div className="relative">
             <Textarea
@@ -433,7 +430,7 @@ export default function PackageFormModal({
               onChange={set("summary")}
               onBlur={blur("summary")}
               rows={5}
-              placeholder="Five-star villas in Ubud and Seminyak, daily breakfast, private airport transfers and a guided temple day…"
+              placeholder={t("packages.summaryPlaceholder")}
               error={show("summary")}
               className="pb-11"
             />
@@ -446,10 +443,10 @@ export default function PackageFormModal({
                 loading={generateCopy.busy}
                 onClick={generateWithAi}
                 disabled={!canGenerate}
-                title={canGenerate ? "Draft a summary and highlights with AI" : "Fill in the title, destination and duration first"}
+                title={canGenerate ? t("packages.generateTitleEnabled") : t("packages.generateTitleDisabled")}
                 className="shadow-sm"
               >
-                {generateCopy.busy ? "Generating…" : "Generate with AI"}
+                {generateCopy.busy ? t("packages.generating") : t("packages.generateWithAi")}
               </Button>
             </div>
           </div>
@@ -460,7 +457,7 @@ export default function PackageFormModal({
           label={
             <span className="flex items-center justify-between gap-2">
               <span>
-                Highlights <span className="font-normal text-muted">(one per line)</span>
+                {t("packages.fieldHighlights")} <span className="font-normal text-muted">{t("packages.onePerLine")}</span>
               </span>
               <span
                 className={clsx(
@@ -474,7 +471,7 @@ export default function PackageFormModal({
           }
           htmlFor={ids.highlights}
           error={show("highlights")}
-          hint="Short selling points shown as chips — up to 12, each 160 characters or fewer."
+          hint={t("packages.highlightsHint")}
         >
           <Textarea
             id={ids.highlights}
@@ -482,7 +479,7 @@ export default function PackageFormModal({
             onChange={set("highlights")}
             onBlur={blur("highlights")}
             rows={4}
-            placeholder={"Private pool villa\nSunrise trek to Mount Batur\nAirport transfers included"}
+            placeholder={t("packages.highlightsPlaceholder")}
             error={show("highlights")}
           />
         </Field>
@@ -490,10 +487,10 @@ export default function PackageFormModal({
         <Field
           label={
             <>
-              Photos <span className="font-normal text-muted">(optional, up to 10)</span>
+              {t("packages.fieldPhotos")} <span className="font-normal text-muted">{t("packages.optionalUpTo10")}</span>
             </>
           }
-          hint="Upload from your computer, or paste a link below. The first photo is used as the cover shown on cards; click another to make it the cover instead."
+          hint={t("packages.photosHint")}
         >
           <div className="space-y-3">
             {values.gallery.length > 0 && (
@@ -512,12 +509,12 @@ export default function PackageFormModal({
                           isCover ? "bg-brand text-brand-foreground" : "bg-black/55 text-white opacity-0 group-hover:opacity-100"
                         )}
                       >
-                        {isCover ? "Cover photo" : "Set as cover"}
+                        {isCover ? t("packages.coverPhoto") : t("packages.setAsCover")}
                       </button>
                       <button
                         type="button"
                         onClick={() => removeGalleryPhoto(url)}
-                        aria-label="Remove photo"
+                        aria-label={t("packages.removePhoto")}
                         className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/55 text-white opacity-0 transition hover:bg-danger group-hover:opacity-100"
                       >
                         <X className="h-3 w-3" />
@@ -546,14 +543,14 @@ export default function PackageFormModal({
                 disabled={values.gallery.length >= 10}
                 onClick={() => fileInputRef.current?.click()}
               >
-                {uploadingPhoto ? "Uploading…" : "Upload from computer"}
+                {uploadingPhoto ? t("packages.uploading") : t("packages.uploadFromComputer")}
               </Button>
-              <span className="text-[11px] text-muted">JPEG, PNG, WEBP or GIF, up to 15 MB each.</span>
+              <span className="text-[11px] text-muted">{t("packages.photoFormats")}</span>
             </div>
             {uploadError && <p className="text-[11px] font-medium text-danger">{uploadError}</p>}
 
             <Field
-              label={<span className="text-xs font-medium text-muted">Or paste a cover photo link</span>}
+              label={<span className="text-xs font-medium text-muted">{t("packages.pasteCoverLink")}</span>}
               htmlFor={ids.image}
               error={show("image")}
             >
@@ -575,8 +572,8 @@ export default function PackageFormModal({
                 imgClassName="h-16 w-28 rounded-xl"
                 emptyLabel={
                   pkg?.image_url && !values.image.trim()
-                    ? "The current image will be removed when you save."
-                    : "No photo yet — a branded cover will be used until you add one."
+                    ? t("packages.imageWillBeRemoved")
+                    : t("packages.noPhotoYet")
                 }
               />
             )}

@@ -37,10 +37,12 @@ import {
 import { agencyApi, type Visitor } from "@/lib/b2bApi";
 import { useApi } from "@/lib/useApi";
 import { formatDate, formatNumber, visitorLabel } from "@/lib/format";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 const PAGE_SIZE = 25;
 
 export default function VisitorsPage() {
+  const { t } = useLanguage();
   const { agency, isAgencyAdmin } = useDashboard();
   const [days, setDays] = useState<Period>(30);
   const [offset, setOffset] = useState(0);
@@ -78,8 +80,8 @@ export default function VisitorsPage() {
   return (
     <div>
       <PageHeader
-        title="Visitors"
-        description="Every traveller who used your AI planner, and what they did."
+        title={t("visitors.title")}
+        description={t("visitors.description")}
         actions={<PeriodTabs value={days} onChange={changePeriod} />}
       />
 
@@ -96,11 +98,13 @@ export default function VisitorsPage() {
               <Users className="h-4 w-4" aria-hidden />
             </span>
             <div>
-              <h2 className="text-sm font-semibold">Visitor journeys</h2>
+              <h2 className="text-sm font-semibold">{t("visitors.journeysTitle")}</h2>
               <p className="text-xs text-muted tabular-nums">
                 {data
-                  ? `${formatNumber(total)} visitor${total === 1 ? "" : "s"} active in the last ${days} days`
-                  : "Loading visitors…"}
+                  ? `${formatNumber(total)} ${total === 1 ? t("visitors.visitorSingular") : t("visitors.visitorPlural")} ${t(
+                      "visitors.activeInLast"
+                    ).replace("{days}", String(days))}`
+                  : t("visitors.loadingVisitors")}
               </p>
             </div>
           </div>
@@ -109,40 +113,36 @@ export default function VisitorsPage() {
 
         {!data ? (
           error ? (
-            <EmptyState title="Visitors couldn't be loaded" description="Check the message above and retry." />
+            <EmptyState title={t("visitors.couldntLoadTitle")} description={t("visitors.couldntLoadDesc")} />
           ) : (
             <TableSkeleton />
           )
         ) : visitors.length === 0 ? (
           <EmptyState
             icon={Users}
-            title={offset > 0 ? "No more visitors" : `No visitors in the last ${days} days`}
-            description={
-              offset > 0
-                ? "You've reached the end of the list."
-                : "Visitors appear here as soon as someone opens your AI planner — through the website launcher, an iframe or your direct link."
-            }
+            title={offset > 0 ? t("visitors.noMoreTitle") : t("visitors.noneInLast").replace("{days}", String(days))}
+            description={offset > 0 ? t("visitors.noMoreDesc") : t("visitors.emptyDesc")}
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
                 {offset > 0 ? (
                   <Button variant="secondary" size="sm" onClick={() => setOffset(0)}>
-                    Back to the first page
+                    {t("visitors.backToFirstPage")}
                   </Button>
                 ) : (
                   <>
                     {days !== 90 && (
                       <Button variant="secondary" size="sm" onClick={() => changePeriod(90)}>
-                        Show the last 90 days
+                        {t("visitors.show90Days")}
                       </Button>
                     )}
                     {isAgencyAdmin ? (
                       <ButtonLink href="/agency/settings" size="sm" variant="primary" icon={Code}>
-                        Add the planner to your website
+                        {t("visitors.addPlannerToWebsite")}
                       </ButtonLink>
                     ) : (
                       agency && (
                         <ButtonLink href={plannerUrl(agency.public_key)} newTab size="sm" icon={ExternalLink}>
-                          Open my AI planner
+                          {t("visitors.openMyPlanner")}
                         </ButtonLink>
                       )
                     )}
@@ -155,16 +155,16 @@ export default function VisitorsPage() {
           <div className={clsx("transition-opacity", refreshing && "opacity-60")} aria-busy={refreshing}>
             <Table>
               <THead>
-                <TH>Visitor</TH>
-                <TH>Destinations</TH>
-                <TH className="text-right">Trips</TH>
-                <TH className="text-right">AI searches</TH>
-                <TH className="text-right">Plans</TH>
-                <TH className="text-right">Downloads</TH>
-                <TH>Other</TH>
-                <TH>First seen</TH>
-                <TH>Last active</TH>
-                <TH>Status</TH>
+                <TH>{t("visitors.colVisitor")}</TH>
+                <TH>{t("visitors.colDestinations")}</TH>
+                <TH className="text-right">{t("visitors.colTrips")}</TH>
+                <TH className="text-right">{t("visitors.colAiSearches")}</TH>
+                <TH className="text-right">{t("visitors.colPlans")}</TH>
+                <TH className="text-right">{t("visitors.colDownloads")}</TH>
+                <TH>{t("visitors.colOther")}</TH>
+                <TH>{t("visitors.colFirstSeen")}</TH>
+                <TH>{t("visitors.colLastActive")}</TH>
+                <TH>{t("visitors.colStatus")}</TH>
               </THead>
               <tbody>
                 {visitors.map((v) => (
@@ -183,7 +183,7 @@ export default function VisitorsPage() {
               total={total}
               onChange={setOffset}
               busy={loading}
-              noun={total === 1 ? "visitor" : "visitors"}
+              noun={total === 1 ? t("visitors.visitorSingular") : t("visitors.visitorPlural")}
             />
           </div>
         )}
@@ -195,6 +195,7 @@ export default function VisitorsPage() {
 }
 
 function VisitorRow({ visitor: v, selected, onOpen }: { visitor: Visitor; selected: boolean; onOpen: () => void }) {
+  const { t } = useLanguage();
   const name = v.lead_name?.trim() || visitorLabel(v.visitor_id);
   return (
     <TR onClick={onOpen} className={clsx(selected && "bg-brand/5")}>
@@ -219,17 +220,19 @@ function VisitorRow({ visitor: v, selected, onOpen }: { visitor: Visitor; select
               <span className="truncate">{name}</span>
               {v.whatsapp_unread && (
                 <span
-                  title="New WhatsApp message"
+                  title={t("visitors.newWhatsappMessage")}
                   className="inline-flex h-2 w-2 shrink-0 animate-pulse rounded-full bg-success"
                 />
               )}
             </button>
             <p className="flex max-w-55 items-center gap-1.5 truncate text-xs text-muted">
-              <span className="truncate">{v.lead_email || (v.lead_name ? v.lead_phone || "Lead" : "Anonymous")}</span>
+              <span className="truncate">
+                {v.lead_email || (v.lead_name ? v.lead_phone || t("visitors.leadFallback") : t("visitors.anonymous"))}
+              </span>
               {v.whatsapp_unread && (
                 <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success/12 px-1.5 py-0.5 text-[10px] font-semibold text-success">
                   <MessageCircle className="h-2.5 w-2.5" aria-hidden />
-                  New
+                  {t("visitors.newMessageBadge")}
                 </span>
               )}
             </p>
@@ -254,27 +257,40 @@ function VisitorRow({ visitor: v, selected, onOpen }: { visitor: Visitor; select
       <TD className="text-xs text-muted">
         <RelativeTime iso={v.last_seen} />
       </TD>
-      <TD>{v.lead_status ? <LeadStatusBadge status={v.lead_status} /> : <Badge>Anonymous</Badge>}</TD>
+      <TD>{v.lead_status ? <LeadStatusBadge status={v.lead_status} /> : <Badge>{t("visitors.anonymous")}</Badge>}</TD>
     </TR>
   );
 }
 
 function OtherCell({ toolSearches, enquiries }: { toolSearches: number; enquiries: number }) {
+  const { t } = useLanguage();
   if (!toolSearches && !enquiries) return <span className="text-xs text-muted">—</span>;
   return (
     <div className="flex items-center gap-3 whitespace-nowrap text-xs tabular-nums">
       {toolSearches > 0 && (
-        <span className="flex items-center gap-1" title={`${toolSearches} flight or hotel search${toolSearches === 1 ? "" : "es"}`}>
+        <span
+          className="flex items-center gap-1"
+          title={(toolSearches === 1 ? t("visitors.flightHotelSearchSingular") : t("visitors.flightHotelSearchPlural")).replace(
+            "{count}",
+            String(toolSearches)
+          )}
+        >
           <Plane className="h-3.5 w-3.5 text-accent" aria-hidden />
           {formatNumber(toolSearches)}
-          <span className="sr-only">flight or hotel searches</span>
+          <span className="sr-only">{t("visitors.flightHotelSearchesSr")}</span>
         </span>
       )}
       {enquiries > 0 && (
-        <span className="flex items-center gap-1" title={`${enquiries} package enquir${enquiries === 1 ? "y" : "ies"}`}>
+        <span
+          className="flex items-center gap-1"
+          title={(enquiries === 1 ? t("visitors.packageEnquirySingular") : t("visitors.packageEnquiryPlural")).replace(
+            "{count}",
+            String(enquiries)
+          )}
+        >
           <Package className="h-3.5 w-3.5 text-warning" aria-hidden />
           {formatNumber(enquiries)}
-          <span className="sr-only">package enquiries</span>
+          <span className="sr-only">{t("visitors.packageEnquiriesSr")}</span>
         </span>
       )}
     </div>

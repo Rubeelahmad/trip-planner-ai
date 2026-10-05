@@ -3,10 +3,19 @@
 import { AlertTriangle, Building2, CheckCircle2, Loader2, Star } from "lucide-react";
 import type { HotelSelectionInterrupt } from "@/lib/chatApi";
 import type { HotelOfferOption } from "@/lib/api";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 const LABEL_STYLE: Record<string, string> = {
   Cheapest: "bg-success/10 text-success border-success/30",
   "Top rated": "bg-accent/10 text-accent border-accent/30",
+};
+
+/** Maps the fixed set of label strings the backend attaches to offers
+ * (`hotel.labels`) to translation keys — see FlightSelectionCard.tsx for
+ * the same pattern. */
+const LABEL_I18N_KEY: Record<string, string> = {
+  Cheapest: "results.labelCheapest",
+  "Top rated": "results.labelTopRated",
 };
 
 function Rating({ rating }: { rating?: string | null }) {
@@ -42,6 +51,7 @@ export function HotelOptionsGrid({
   sending: boolean;
   selectedOptionId?: string;
 }) {
+  const { t } = useLanguage();
   return (
     <div className="grid gap-3 sm:grid-cols-3">
       {options.map((hotel) => {
@@ -57,7 +67,7 @@ export function HotelOptionsGrid({
               <div className="mb-2 flex flex-wrap gap-1">
                 {isCurrent && (
                   <span className="rounded-full border border-brand/30 bg-brand/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-brand">
-                    Current pick
+                    {t("results.currentPick")}
                   </span>
                 )}
                 {hotel.labels.map((label) => (
@@ -67,7 +77,7 @@ export function HotelOptionsGrid({
                       LABEL_STYLE[label] ?? "border-border bg-background text-muted"
                     }`}
                   >
-                    {label}
+                    {t(LABEL_I18N_KEY[label] ?? label)}
                   </span>
                 ))}
               </div>
@@ -77,7 +87,7 @@ export function HotelOptionsGrid({
               {hotel.price && (
                 <p className="mt-2 text-lg font-bold text-brand">
                   {hotel.currency} {hotel.price}
-                  <span className="ml-1 text-xs font-normal text-muted">/ stay</span>
+                  <span className="ml-1 text-xs font-normal text-muted">{t("results.perStay")}</span>
                 </p>
               )}
             </div>
@@ -91,7 +101,7 @@ export function HotelOptionsGrid({
               ) : (
                 <CheckCircle2 className="h-3.5 w-3.5" />
               )}
-              {isCurrent ? "Selected" : "Select this hotel"}
+              {isCurrent ? t("results.selected") : t("results.selectHotel")}
             </button>
           </div>
         );

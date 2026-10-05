@@ -133,6 +133,7 @@ async def post_turn(
         return await run_turn(
             str(thread_id), message=req.message, resume_value=req.resume,
             agency_id=ctx.agency_id, visitor_id=ctx.visitor_id, client_ip=client_ip(request),
+            language=req.language,
         )
     except LLMNotConfigured as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
@@ -156,6 +157,7 @@ async def post_turn_stream(
             async for event in astream_turn(
                 str(thread_id), message=req.message, resume_value=req.resume,
                 agency_id=ctx.agency_id, visitor_id=ctx.visitor_id, client_ip=client_ip(request),
+                language=req.language,
             ):
                 yield json.dumps(event, default=str) + "\n"
         except LLMNotConfigured as e:

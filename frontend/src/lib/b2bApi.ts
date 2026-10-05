@@ -327,6 +327,10 @@ export interface VisitorTrip {
   created_at: string;
   completed_at: string | null;
   has_itinerary: boolean;
+  itinerary: string | null;
+  /** Set once a PDF exists for this search — either the traveller downloaded
+   * one via the web widget, or the AI built one at the WhatsApp approval step. */
+  pdf_url: string | null;
 }
 
 export interface VisitorDetail {
@@ -374,6 +378,10 @@ export interface WhatsAppConversation {
   wa_id: string;
   contact_name: string | null;
   human_takeover: boolean;
+  /** When the traveller's last inbound message arrived — WhatsApp's Cloud
+   * API has no real presence/typing signal for the business side to read,
+   * so this is the best available proxy for "how recently active". */
+  last_inbound_at: string;
   messages: WhatsAppMessage[];
 }
 
@@ -678,6 +686,14 @@ export const agencyApi = {
       method: "POST",
       body: json({ destination, ...proposal }),
     }),
+  /** Renders every tier as its own PDF and bundles all the links into one
+   * WhatsApp message, each clearly labeled with its category, title and
+   * price — instead of sending one message per tier. */
+  sendAllLeadProposals: (id: number, destination: string, proposalList: TripProposal[]) =>
+    authJson<WhatsAppMessage>(`/api/agency/leads/${id}/proposals/send-all`, {
+      method: "POST",
+      body: json({ destination, proposals: proposalList.map((p) => ({ destination, ...p })) }),
+    }),
   /** Downloads the CSV through an authenticated fetch (a plain link can't carry the bearer token). */
   async exportLeadsCsv(): Promise<void> {
     const res = await authRequest("/api/agency/leads/export.csv");
@@ -739,7 +755,10 @@ export const agencyApi = {
       access_token: string;
       waba_id?: string;
       display_phone_number?: string;
-      app_secret?: string;
+      /** Required — the backend uses it to verify inbound webhook
+       * signatures (app/platform/routers/whatsapp.py); a channel
+       * connected without one would accept unverified inbound traffic. */
+      app_secret: string;
     }) => authJson<{ channel: WhatsAppChannel }>("/api/agency/whatsapp", { method: "POST", body: json(body) }),
     disconnect: () => authRequest("/api/agency/whatsapp", { method: "DELETE" }).then(() => ({ ok: true as const })),
     /** Asks the platform team to connect it instead — for an agency that would rather not touch Meta's developer console. */
@@ -795,7 +814,7 @@ export const adminApi = {
     authJson<{ ok: true }>(`/api/admin/whatsapp-requests/${agencyId}/dismiss`, { method: "POST" }),
   connectAgencyWhatsApp: (
     agencyId: number,
-    body: { phone_number_id: string; access_token: string; waba_id?: string; display_phone_number?: string; app_secret?: string }
+    body: { phone_number_id: string; access_token: string; waba_id?: string; display_phone_number?: string; app_secret: string }
   ) => authJson<{ channel: WhatsAppChannel }>(`/api/admin/agencies/${agencyId}/whatsapp`, { method: "POST", body: json(body) }),
   disconnectAgencyWhatsApp: (agencyId: number) =>
     authRequest(`/api/admin/agencies/${agencyId}/whatsapp`, { method: "DELETE" }).then(() => ({ ok: true as const })),

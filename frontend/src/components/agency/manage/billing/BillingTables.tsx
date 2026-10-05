@@ -17,6 +17,7 @@ import {
 } from "@/lib/format";
 import { ConfirmModal } from "@/components/agency/manage/shared";
 import { creditsLabel, isFuture } from "@/components/agency/manage/billing/BillingParts";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 // --- invoices -----------------------------------------------------------------------
 
@@ -40,23 +41,24 @@ export function InvoicesTable({
   onCancel: (invoice: Invoice) => void;
   onBrowsePlans: () => void;
 }) {
+  const { t } = useLanguage();
   return (
     <Card padded={false}>
       <div className="px-5 pt-5">
         <CardHeader
           icon={Receipt}
-          title="Invoices"
-          description={invoices.length >= 50 ? "Your 50 most recent invoices." : "Every plan and credit pack you've checked out."}
+          title={t("billing.invoices")}
+          description={invoices.length >= 50 ? t("billing.invoices50") : t("billing.invoicesAll")}
         />
       </div>
       {invoices.length === 0 ? (
         <EmptyState
           icon={Receipt}
-          title="No invoices yet"
-          description="When you choose a plan or credit pack, its invoice appears here with its payment status."
+          title={t("billing.noInvoicesTitle")}
+          description={t("billing.noInvoicesBody")}
           action={
             <Button variant="secondary" onClick={onBrowsePlans}>
-              Browse plans
+              {t("billing.browsePlans")}
             </Button>
           }
           className="pt-4"
@@ -64,16 +66,16 @@ export function InvoicesTable({
       ) : (
         <Table>
           <THead>
-            <TH>Invoice</TH>
-            <TH>Description</TH>
-            <TH className="text-right">Amount</TH>
-            <TH className="text-right">Credits</TH>
-            <TH>Status</TH>
-            <TH>Created</TH>
-            <TH>Paid</TH>
+            <TH>{t("billing.colInvoice")}</TH>
+            <TH>{t("billing.colDescription")}</TH>
+            <TH className="text-right">{t("billing.colAmount")}</TH>
+            <TH className="text-right">{t("billing.colCredits")}</TH>
+            <TH>{t("leads.colStatus")}</TH>
+            <TH>{t("billing.colCreated")}</TH>
+            <TH>{t("billing.colPaid")}</TH>
             {canManage && (
               <TH className="text-right">
-                <span className="sr-only">Actions</span>
+                <span className="sr-only">{t("billing.colActions")}</span>
               </TH>
             )}
           </THead>
@@ -113,7 +115,7 @@ export function InvoicesTable({
                             disabled={payBusyId !== null && payBusyId !== inv.id}
                             onClick={() => onPayNow(inv)}
                           >
-                            Pay now
+                            {t("billing.payNow")}
                           </Button>
                         )}
                         {inv.source === "agency" && (
@@ -124,7 +126,7 @@ export function InvoicesTable({
                             disabled={payBusyId === inv.id}
                             onClick={() => onCancel(inv)}
                           >
-                            Cancel
+                            {t("common.cancel")}
                           </Button>
                         )}
                       </div>
@@ -154,34 +156,31 @@ function referenceLabel(reference: string | null): { text: string; mono: boolean
 }
 
 export function CreditHistoryTable({ transactions }: { transactions: CreditTransaction[] }) {
+  const { t } = useLanguage();
   return (
     <Card padded={false}>
       <div className="px-5 pt-5">
         <CardHeader
           icon={History}
-          title="Credit history"
-          description={
-            transactions.length >= 50
-              ? "Your 50 most recent credit movements."
-              : "Every credit added to or used from your balance."
-          }
+          title={t("billing.creditHistory")}
+          description={transactions.length >= 50 ? t("billing.creditHistory50") : t("billing.creditHistoryAll")}
         />
       </div>
       {transactions.length === 0 ? (
         <EmptyState
           icon={History}
-          title="No credit activity yet"
-          description="Trial credits, purchases and usage from your AI planner are recorded here as they happen."
+          title={t("billing.noCreditActivityTitle")}
+          description={t("billing.noCreditActivityBody")}
           className="pt-4"
         />
       ) : (
         <Table>
           <THead>
-            <TH>Date</TH>
-            <TH>Reason</TH>
-            <TH>Reference</TH>
-            <TH className="text-right">Change</TH>
-            <TH className="text-right">Balance after</TH>
+            <TH>{t("billing.colDate")}</TH>
+            <TH>{t("billing.colReason")}</TH>
+            <TH>{t("billing.colReference")}</TH>
+            <TH className="text-right">{t("billing.colChange")}</TH>
+            <TH className="text-right">{t("billing.colBalanceAfter")}</TH>
           </THead>
           <tbody>
             {transactions.map((tx) => {
@@ -241,8 +240,9 @@ export function CheckoutModal({
   onClose: () => void;
   onConfirm: () => void;
 }) {
+  const { t } = useLanguage();
   const subscription = plan ? plan.billing_type !== "credits" : false;
-  const periodLabel = plan?.billing_type === "annual" ? "12 months" : "1 month";
+  const periodLabel = plan?.billing_type === "annual" ? t("billing.months12") : t("billing.month1");
   const periodEnd = agency.current_period_end;
   const extends_ = isFuture(periodEnd);
 
@@ -250,9 +250,9 @@ export function CheckoutModal({
     <ConfirmModal
       open={plan !== null}
       onClose={onClose}
-      title={plan ? (subscription ? `Choose ${plan.name}` : `Buy the ${plan.name}`) : ""}
-      description={stripeEnabled ? "You'll pay securely by card on the next screen." : "Check the details — nothing is charged automatically."}
-      confirmLabel={stripeEnabled ? "Continue to payment" : existingInvoice ? "Continue" : "Create invoice"}
+      title={plan ? `${subscription ? t("billing.choose") : t("billing.buyThe")} ${plan.name}` : ""}
+      description={stripeEnabled ? t("billing.payOnNextScreen") : t("billing.checkDetails")}
+      confirmLabel={stripeEnabled ? t("billing.continueToPayment") : existingInvoice ? t("leadCapture.continue") : t("billing.createInvoice")}
       busy={busy}
       error={error}
       onConfirm={onConfirm}
@@ -260,32 +260,30 @@ export function CheckoutModal({
       {plan && (
         <>
           <div className="rounded-xl border border-border bg-background px-4 py-2">
-            <KeyValue label="Plan">{plan.name}</KeyValue>
-            <KeyValue label="Billing">
-              {subscription ? `${BILLING_LABELS[plan.billing_type]} subscription` : "One-time credit pack"}
+            <KeyValue label={t("billing.plan")}>{plan.name}</KeyValue>
+            <KeyValue label={t("billing.billingLabel")}>
+              {subscription ? `${BILLING_LABELS[plan.billing_type]} ${t("billing.subscription")}` : t("billing.oneTimePack")}
             </KeyValue>
-            <KeyValue label="Price">
+            <KeyValue label={t("billing.price")}>
               <span className="tabular-nums">
                 {formatMoney(plan.price_cents, plan.currency)}
                 <span className="font-normal text-muted">{planPriceSuffix(plan.billing_type)}</span>
               </span>
             </KeyValue>
-            <KeyValue label="Credits added on payment">
+            <KeyValue label={t("billing.creditsAddedOnPayment")}>
               <span className="tabular-nums text-success">+{formatNumber(plan.included_credits)}</span>
             </KeyValue>
           </div>
 
           {existingInvoice && (
-            <Notice tone="info" title={`Invoice #${existingInvoice.id} is already awaiting payment`}>
-              You&apos;ve already checked out this {subscription ? "plan" : "pack"}
-              {stripeEnabled
-                ? " — continuing takes you back to the same Stripe payment, picking up right where you left off."
-                : ", so we won't create a second invoice — we'll keep the existing one open for payment."}
+            <Notice tone="info" title={`${t("billing.invoice")} #${existingInvoice.id} ${t("billing.awaitingPayment")}`}>
+              {t("billing.alreadyCheckedOut")} {subscription ? t("billing.planWord") : t("billing.packWord")}
+              {stripeEnabled ? ` ${t("billing.continuingStripe")}` : ` ${t("billing.keepExistingOpen")}`}
             </Notice>
           )}
 
           <div>
-            <p className="mb-2 text-xs font-semibold text-foreground">What happens next</p>
+            <p className="mb-2 text-xs font-semibold text-foreground">{t("billing.whatHappensNext")}</p>
             <ol className="space-y-2 text-xs leading-relaxed text-foreground/80">
               <li className="flex gap-2.5">
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand/10 text-[10px] font-bold text-brand">
@@ -293,30 +291,26 @@ export function CheckoutModal({
                 </span>
                 <span>
                   {stripeEnabled
-                    ? `You're taken to Stripe's secure checkout to pay ${formatMoney(plan.price_cents, plan.currency)} by card.`
-                    : `We create an invoice for ${formatMoney(plan.price_cents, plan.currency)} marked "Awaiting payment".`}
+                    ? `${t("billing.step1Stripe")} ${formatMoney(plan.price_cents, plan.currency)}.`
+                    : `${t("billing.step1Manual")} ${formatMoney(plan.price_cents, plan.currency)} ${t("billing.markedAwaiting")}.`}
                 </span>
               </li>
               <li className="flex gap-2.5">
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand/10 text-[10px] font-bold text-brand">
                   2
                 </span>
-                <span>
-                  {stripeEnabled
-                    ? "Stripe confirms the payment automatically — if your connection drops mid-payment, Stripe still completes it and we pick up the confirmation the moment you're back."
-                    : "The Plan To Travel team confirms your payment."}
-                </span>
+                <span>{stripeEnabled ? t("billing.step2Stripe") : t("billing.step2Manual")}</span>
               </li>
               <li className="flex gap-2.5">
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand/10 text-[10px] font-bold text-brand">
                   3
                 </span>
                 <span>
-                  The moment it&apos;s confirmed, {creditsLabel(plan.included_credits)} are added to your balance
+                  {t("billing.step3Prefix")} {creditsLabel(plan.included_credits)} {t("billing.step3Suffix")}
                   {subscription
                     ? extends_
-                      ? `, your plan is set to ${plan.name} and your current period (ending ${formatDate(periodEnd)}) is extended by ${periodLabel}.`
-                      : `, and your ${plan.name} plan runs for ${periodLabel}.`
+                      ? `, ${t("billing.planSetTo")} ${plan.name} ${t("billing.andCurrentPeriod")} ${formatDate(periodEnd)}) ${t("billing.extendedBy")} ${periodLabel}.`
+                      : `, ${t("billing.andYour")} ${plan.name} ${t("billing.planRunsFor")} ${periodLabel}.`
                     : "."}
                 </span>
               </li>

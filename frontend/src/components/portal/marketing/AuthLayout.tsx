@@ -5,8 +5,10 @@ import Link from "next/link";
 import clsx from "clsx";
 import { ArrowLeft, type LucideIcon } from "lucide-react";
 import Logo from "@/components/Logo";
+import LanguageToggle from "@/components/LanguageToggle";
 import ThemeToggle from "@/components/ThemeToggle";
 import { Toaster } from "@/components/ui/toast";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 /**
  * Split layout for the dashboard sign-in / sign-up pages: a brand-gradient
@@ -29,6 +31,7 @@ export default function AuthLayout({
   /** Wider form column (the signup form has two-column rows). */
   wide?: boolean;
 }) {
+  const { t } = useLanguage();
   return (
     <div className="flex min-h-dvh flex-col bg-background lg:flex-row">
       <aside className="relative isolate overflow-hidden bg-linear-to-br from-brand via-brand to-brand-hover text-brand-foreground lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-[44%] lg:max-w-[620px] lg:flex-col">
@@ -43,7 +46,7 @@ export default function AuthLayout({
         <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-10 lg:pt-9 xl:px-14">
           <Link
             href="/"
-            aria-label="Plan To Travel home"
+            aria-label={t("authPages.layout.homeAriaLabel")}
             className="rounded-2xl bg-surface px-3 py-2 text-foreground shadow-sm transition hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-foreground/70"
           >
             <Logo iconClassName="h-8 w-8" />
@@ -65,9 +68,12 @@ export default function AuthLayout({
             className="inline-flex items-center gap-1.5 rounded-lg text-sm font-medium text-muted transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden />
-            Back to site
+            {t("authPages.layout.backToSite")}
           </Link>
-          <ThemeToggle />
+          <div className="flex items-center gap-2">
+            <LanguageToggle />
+            <ThemeToggle />
+          </div>
         </div>
         <div className="flex flex-1 items-start justify-center px-4 pb-14 pt-2 sm:items-center sm:px-8 sm:pt-4">
           <div className={clsx("w-full", wide ? "max-w-xl" : "max-w-md")}>{children}</div>

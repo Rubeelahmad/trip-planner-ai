@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { AlertTriangle, Check, Loader2, MessageSquarePlus, Plane, Trash2, X } from "lucide-react";
 import type { ThreadSummary } from "@/lib/chatApi";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 /** "3:15 PM" for today, "Yesterday, 3:15 PM", or "Sep 20, 3:15 PM"
  * otherwise — so at a glance it's clear whether a trip in the list was
@@ -119,6 +120,7 @@ export default function ThreadSidebar({
   deletingId: string | null;
   error?: string | null;
 }) {
+  const { t } = useLanguage();
   // Defensive: always show the most recently active trip first, regardless
   // of what order the caller passed in (the backend already sorts this
   // way, but a locally-prepended new thread or a stale list shouldn't be
@@ -136,7 +138,7 @@ export default function ThreadSidebar({
           className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-brand/40 bg-brand/5 py-2.5 text-sm font-medium text-brand transition hover:bg-brand/10 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <MessageSquarePlus className="h-4 w-4" />
-          New trip
+          {t("chat.newTrip")}
         </button>
       </div>
 

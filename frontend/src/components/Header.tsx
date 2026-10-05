@@ -5,23 +5,25 @@ import { usePathname } from "next/navigation";
 import clsx from "clsx";
 import { BedDouble, Briefcase, LogIn, Package, Plane, Sparkles, Zap, type LucideIcon } from "lucide-react";
 import Logo from "@/components/Logo";
+import LanguageToggle from "@/components/LanguageToggle";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useTenant } from "@/components/portal/TenantProvider";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 interface NavItem {
   href: string;
-  label: string;
+  labelKey: string;
   icon: LucideIcon;
   /** Only on the platform's own site — hidden on an agency's widget. */
   directOnly?: boolean;
 }
 
 const NAV: NavItem[] = [
-  { href: "/", label: "Plan with AI", icon: Sparkles },
-  { href: "/flights", label: "Flights", icon: Plane },
-  { href: "/hotels", label: "Hotels", icon: BedDouble },
-  { href: "/packages", label: "Packages", icon: Package },
-  { href: "/quick", label: "Quick plan", icon: Zap, directOnly: true },
+  { href: "/", labelKey: "nav.planWithAi", icon: Sparkles },
+  { href: "/flights", labelKey: "nav.flights", icon: Plane },
+  { href: "/hotels", labelKey: "nav.hotels", icon: BedDouble },
+  { href: "/packages", labelKey: "nav.packages", icon: Package },
+  { href: "/quick", labelKey: "nav.quickPlan", icon: Zap, directOnly: true },
 ];
 
 function AgencyMark({ name, logoUrl }: { name: string; logoUrl: string | null }) {
@@ -50,6 +52,7 @@ function AgencyMark({ name, logoUrl }: { name: string; logoUrl: string | null })
 export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
   const pathname = usePathname();
   const tenant = useTenant();
+  const { t } = useLanguage();
   const isAgency = Boolean(tenant.agency);
   const items = NAV.filter((item) => !(item.directOnly && (isAgency || tenant.agencyKey)));
 
@@ -77,7 +80,7 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
                 )}
               >
                 <item.icon className="h-4 w-4" />
-                {item.label}
+                {t(item.labelKey)}
               </Link>
             );
           })}
@@ -87,7 +90,7 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
           {apiOnline === false && (
             <span className="hidden items-center gap-1.5 rounded-full bg-danger/10 px-2.5 py-1 text-[11px] font-semibold text-danger sm:inline-flex">
               <span className="h-1.5 w-1.5 rounded-full bg-danger" />
-              Offline
+              {t("nav.offline")}
             </span>
           )}
           {!isAgency && !tenant.agencyKey && (
@@ -97,17 +100,18 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
                 className="hidden items-center gap-1.5 rounded-xl px-3 py-2 text-[13px] font-semibold text-muted transition hover:text-foreground md:inline-flex"
               >
                 <Briefcase className="h-4 w-4" />
-                For agencies
+                {t("nav.forAgencies")}
               </Link>
               <Link
                 href="/login"
                 className="hidden items-center gap-1.5 rounded-xl border border-border px-3 py-1.5 text-[13px] font-semibold transition hover:border-brand/50 hover:text-brand sm:inline-flex"
               >
                 <LogIn className="h-4 w-4" />
-                Sign in
+                {t("nav.signIn")}
               </Link>
             </>
           )}
+          <LanguageToggle />
           <ThemeToggle />
         </div>
       </div>
@@ -126,14 +130,14 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
               )}
             >
               <item.icon className="h-3.5 w-3.5" />
-              {item.label}
+              {t(item.labelKey)}
             </Link>
           );
         })}
         {!isAgency && !tenant.agencyKey && (
           <Link href="/for-agencies" className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-muted">
             <Briefcase className="h-3.5 w-3.5" />
-            For agencies
+            {t("nav.forAgencies")}
           </Link>
         )}
       </nav>

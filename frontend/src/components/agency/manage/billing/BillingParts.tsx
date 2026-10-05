@@ -19,6 +19,7 @@ import { Badge, Button, Card, ErrorNotice, Skeleton } from "@/components/ui";
 import type { Agency, Invoice, Plan, PublicPlans } from "@/lib/b2bApi";
 import { BILLING_LABELS, formatDate, formatMoney, formatNumber, planPriceSuffix } from "@/lib/format";
 import { AdminOnlyHint } from "@/components/agency/manage/shared";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 // --- helpers (module level so render stays pure) ----------------------------------
 
@@ -84,18 +85,6 @@ function HeroStat({ icon: Icon, label, children }: { icon: LucideIcon; label: st
   );
 }
 
-const COST_ROWS: { key: keyof CreditCosts; label: string; detail: string; icon: LucideIcon }[] = [
-  {
-    key: "trip_search",
-    label: "AI trip search",
-    detail: "Each request sent to the AI planner — answering its follow-up questions is free",
-    icon: Sparkles,
-  },
-  { key: "plan_download", label: "Plan download", detail: "Charged once per itinerary, however often it's downloaded", icon: FileDown },
-  { key: "flight_search", label: "Flight search", detail: "Searches on your Flights tab", icon: Plane },
-  { key: "hotel_search", label: "Hotel search", detail: "Searches on your Hotels tab", icon: BedDouble },
-];
-
 export function CreditsHero({
   agency,
   usedLast30,
@@ -113,12 +102,20 @@ export function CreditsHero({
   pricingError: string | null;
   onRetryPricing: () => void;
 }) {
+  const { t } = useLanguage();
   const balance = agency.credits_balance;
   const active = agency.status === "active";
   const low = active && balance < 20;
   const periodActive = isFuture(agency.current_period_end);
   const perDay = usedLast30 && usedLast30 > 0 ? usedLast30 / 30 : 0;
   const daysLeft = perDay > 0 ? Math.floor(balance / perDay) : null;
+
+  const COST_ROWS: { key: keyof CreditCosts; label: string; detail: string; icon: LucideIcon }[] = [
+    { key: "trip_search", label: t("billing.costTripSearch"), detail: t("billing.costTripSearchDetail"), icon: Sparkles },
+    { key: "plan_download", label: t("billing.costPlanDownload"), detail: t("billing.costPlanDownloadDetail"), icon: FileDown },
+    { key: "flight_search", label: t("billing.costFlightSearch"), detail: t("billing.costFlightSearchDetail"), icon: Plane },
+    { key: "hotel_search", label: t("billing.costHotelSearch"), detail: t("billing.costHotelSearchDetail"), icon: BedDouble },
+  ];
 
   return (
     <Card padded={false} className="overflow-hidden">
@@ -130,16 +127,16 @@ export function CreditsHero({
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-brand text-white">
                 <Coins className="h-4 w-4" />
               </span>
-              Credits balance
+              {t("billing.creditsBalance")}
             </p>
             <p className="mt-3 text-5xl font-bold tracking-tight tabular-nums sm:text-6xl">{formatNumber(balance)}</p>
             <p className="mt-1 text-sm text-muted">
-              credits available
+              {t("billing.creditsAvailable")}
               {daysLeft !== null && active && (
                 <>
                   {" · "}
                   <span className="text-foreground/80">
-                    about {formatNumber(daysLeft)} {daysLeft === 1 ? "day" : "days"} at your last-30-day pace
+                    {t("billing.about")} {formatNumber(daysLeft)} {daysLeft === 1 ? t("billing.day") : t("billing.daysWord")} {t("billing.atYourPace")}
                   </span>
                 </>
               )}
@@ -147,35 +144,35 @@ export function CreditsHero({
             {low && (
               <p className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-warning/15 px-2.5 py-1 text-xs font-semibold text-warning">
                 <AlertTriangle className="h-3.5 w-3.5" />
-                Running low — top up below so your planner keeps working
+                {t("billing.runningLow")}
               </p>
             )}
 
             <div className="mt-6 grid gap-2.5 sm:grid-cols-3">
-              <HeroStat icon={Sparkles} label="Current plan">
+              <HeroStat icon={Sparkles} label={t("billing.currentPlan")}>
                 <span className="flex flex-wrap items-center gap-1.5">
-                  <span className="truncate">{agency.plan_name ?? "No plan yet"}</span>
+                  <span className="truncate">{agency.plan_name ?? t("billing.noPlanYet")}</span>
                   {agency.plan_billing_type && (
                     <Badge tone="brand">{BILLING_LABELS[agency.plan_billing_type] ?? agency.plan_billing_type}</Badge>
                   )}
                 </span>
               </HeroStat>
-              <HeroStat icon={CalendarClock} label="Billing period">
+              <HeroStat icon={CalendarClock} label={t("billing.billingPeriod")}>
                 {agency.current_period_end ? (
                   <span title={formatDate(agency.current_period_end, { weekday: "short" })}>
-                    {periodActive ? "Current period ends " : "Period ended "}
+                    {periodActive ? t("billing.currentPeriodEnds") : t("billing.periodEnded")}{" "}
                     {formatDate(agency.current_period_end)}
                   </span>
                 ) : (
-                  <span className="text-muted">No active subscription</span>
+                  <span className="text-muted">{t("billing.noActiveSubscription")}</span>
                 )}
               </HeroStat>
-              <HeroStat icon={TrendingDown} label="Used in the last 30 days">
+              <HeroStat icon={TrendingDown} label={t("billing.usedLast30")}>
                 {usageLoading ? (
                   <Skeleton className="h-5 w-16" />
                 ) : usageError ? (
                   <span className="text-muted" title={usageError}>
-                    Unavailable
+                    {t("billing.unavailable")}
                   </span>
                 ) : (
                   <span className="tabular-nums">{creditsLabel(usedLast30 ?? 0)}</span>
@@ -186,7 +183,7 @@ export function CreditsHero({
         </div>
 
         <div className="border-t border-border p-6 sm:p-7 lg:border-l lg:border-t-0">
-          <h2 className="text-sm font-semibold">How credits work</h2>
+          <h2 className="text-sm font-semibold">{t("billing.howCreditsWork")}</h2>
           {pricingError && !pricing ? (
             <div className="mt-3">
               <ErrorNotice message={pricingError} onRetry={onRetryPricing} />
@@ -216,7 +213,7 @@ export function CreditsHero({
                       {cost > 0 ? (
                         <Badge tone="brand">{creditsLabel(cost)}</Badge>
                       ) : (
-                        <Badge tone="success">Free</Badge>
+                        <Badge tone="success">{t("billing.free")}</Badge>
                       )}
                     </li>
                   );
@@ -225,18 +222,18 @@ export function CreditsHero({
               <ul className="mt-4 space-y-2 border-t border-border pt-4 text-[11px] leading-relaxed text-muted">
                 <li className="flex gap-2">
                   <RotateCcw className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  If an AI search fails, its credit is refunded automatically.
+                  {t("billing.refundNote")}
                 </li>
                 <li className="flex gap-2">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  At zero credits, travellers are asked to contact you directly instead of getting new AI plans.
+                  {t("billing.zeroCreditsNote")}
                 </li>
                 {pricing.trial_credits > 0 && (
                   <li className="flex gap-2">
                     <Gift className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                     {agency.trial_credits_granted
-                      ? `Your ${creditsLabel(pricing.trial_credits)} free trial was added when your agency was approved.`
-                      : `You'll receive ${creditsLabel(pricing.trial_credits)} free as a trial once your agency is approved.`}
+                      ? `${t("billing.trialAddedPrefix")} ${creditsLabel(pricing.trial_credits)} ${t("billing.trialAddedSuffix")}`
+                      : `${t("billing.trialPendingPrefix")} ${creditsLabel(pricing.trial_credits)} ${t("billing.trialPendingSuffix")}`}
                   </li>
                 )}
               </ul>
@@ -290,9 +287,10 @@ export function PlanCard({
   canManage: boolean;
   onChoose: () => void;
 }) {
+  const { t } = useLanguage();
   const perCredit = costPerCredit(plan);
   const subscription = plan.billing_type !== "credits";
-  const cta = subscription ? (isCurrent ? "Renew plan" : "Choose plan") : "Buy credits";
+  const cta = subscription ? (isCurrent ? t("billing.renewPlan") : t("billing.choosePlan")) : t("overview.buyCredits");
 
   return (
     <Card
@@ -305,10 +303,10 @@ export function PlanCard({
         <h3 className="mr-auto text-base font-semibold">{plan.name}</h3>
         {isCurrent && (
           <Badge tone="brand" dot>
-            Current plan
+            {t("billing.currentPlanBadge")}
           </Badge>
         )}
-        {bestValue && !isCurrent && <Badge tone="success">Best value</Badge>}
+        {bestValue && !isCurrent && <Badge tone="success">{t("billing.bestValue")}</Badge>}
       </div>
 
       <p className="mt-3 flex items-baseline gap-1">
@@ -323,7 +321,7 @@ export function PlanCard({
           <Coins className="h-3.5 w-3.5" />
           <span className="tabular-nums">{creditsPeriodLabel(plan)}</span>
         </span>
-        {perCredit && <span className="tabular-nums text-muted">{perCredit} per credit</span>}
+        {perCredit && <span className="tabular-nums text-muted">{perCredit} {t("billing.perCredit")}</span>}
       </div>
 
       {plan.description && <p className="mt-3 text-sm leading-relaxed text-muted">{plan.description}</p>}
@@ -344,7 +342,7 @@ export function PlanCard({
       <div className="mt-auto pt-5">
         {pendingInvoice && (
           <p className="mb-2 text-[11px] font-medium text-warning">
-            Invoice #{pendingInvoice.id} for this {subscription ? "plan" : "pack"} is awaiting payment.
+            {t("billing.invoice")} #{pendingInvoice.id} {t("billing.forThis")} {subscription ? t("billing.planWord") : t("billing.packWord")} {t("billing.awaitingPayment")}.
           </p>
         )}
         <Button
@@ -357,7 +355,7 @@ export function PlanCard({
           {cta}
         </Button>
         {!canManage && (
-          <AdminOnlyHint className="mt-2">Only your agency admin can buy plans or credits.</AdminOnlyHint>
+          <AdminOnlyHint className="mt-2">{t("billing.adminOnlyBuy")}</AdminOnlyHint>
         )}
       </div>
     </Card>

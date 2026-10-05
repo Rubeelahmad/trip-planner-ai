@@ -9,8 +9,10 @@ import ThreadSidebar from "@/components/chat/ThreadSidebar";
 import ChatWindow from "@/components/chat/ChatWindow";
 import { ApiError, checkHealth } from "@/lib/api";
 import { createThread, deleteThread, listThreads, type ThreadSummary } from "@/lib/chatApi";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 export default function Home() {
+  const { t } = useLanguage();
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -20,8 +22,8 @@ export default function Home() {
   return (
     <PortalShell fullHeight apiOnline={apiOnline}>
       <RequireLeadInfo
-        title="Before you start planning"
-        description="Tell us who you are so we can personalise your trip and keep you posted."
+        title={t("requireLeadInfo.planTitle")}
+        description={t("requireLeadInfo.planDescription")}
       >
         <ChatPlanner />
       </RequireLeadInfo>

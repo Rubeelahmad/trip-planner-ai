@@ -9,35 +9,39 @@ import { isValidPhoneNumber } from "react-phone-number-input";
 // Same pattern as schemas._EMAIL_RE.
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
+/** The `t` from useLanguage() — these are plain functions, not components,
+ * so the caller's translator is threaded in as a parameter. */
+type T = (key: string) => string;
+
 export function normalizeEmail(value: string): string {
   return value.trim().toLowerCase();
 }
 
-export function emailError(value: string): string | null {
+export function emailError(t: T, value: string): string | null {
   const v = normalizeEmail(value);
-  if (!v) return "Enter your email address.";
-  if (!EMAIL_RE.test(v) || v.length > 254) return "Enter a valid email address.";
+  if (!v) return t("forAgencies.validation.emailRequired");
+  if (!EMAIL_RE.test(v) || v.length > 254) return t("team.errEmailInvalid");
   return null;
 }
 
 /** Mirrors Field(min_length, max_length) on a trimmed value. */
-export function lengthError(value: string, label: string, min: number, max: number): string | null {
+export function lengthError(t: T, value: string, label: string, min: number, max: number): string | null {
   const v = value.trim();
-  if (!v) return `Enter ${label}.`;
-  if (v.length < min) return `Must be at least ${min} characters.`;
-  if (v.length > max) return `Must be ${max} characters or fewer.`;
+  if (!v) return t("forAgencies.validation.enterField").replace("{field}", label);
+  if (v.length < min) return t("forAgencies.validation.minLength").replace("{min}", String(min));
+  if (v.length > max) return t("forAgencies.validation.maxLength").replace("{max}", String(max));
   return null;
 }
 
 /** Mirrors schemas._optional_url plus the required check now on
  * SignupRequest.website: "https://" is added when the scheme is missing,
  * no spaces, 500 characters max. */
-export function websiteError(value: string): string | null {
+export function websiteError(t: T, value: string): string | null {
   const v = value.trim();
-  if (!v) return "Enter your agency website.";
+  if (!v) return t("forAgencies.validation.websiteRequired");
   const withScheme = /^https?:\/\//i.test(v) ? v : `https://${v}`;
   if (/\s/.test(v) || withScheme.length > 500 || !/^https?:\/\/[^/]+\.[^/]+/i.test(withScheme)) {
-    return "Enter a valid website address, like youragency.com.";
+    return t("forAgencies.validation.websiteInvalid");
   }
   return null;
 }
@@ -47,22 +51,22 @@ export function websiteError(value: string): string | null {
  * else, including a bare local number with no country code, which is what
  * used to silently break WhatsApp sends downstream (see
  * app/platform/whatsapp_gateway.py). */
-export function phoneError(value: string): string | null {
+export function phoneError(t: T, value: string): string | null {
   const v = value.trim();
-  if (!v) return "Enter a contact phone number.";
+  if (!v) return t("forAgencies.validation.phoneRequired");
   try {
-    if (!isValidPhoneNumber(v)) return "Enter a valid phone number, including the country code.";
+    if (!isValidPhoneNumber(v)) return t("enquiry.errPhoneInvalid");
   } catch {
-    return "Enter a valid phone number, including the country code.";
+    return t("enquiry.errPhoneInvalid");
   }
   return null;
 }
 
 /** Mirrors schemas._password. Not trimmed — spaces are valid characters. */
-export function passwordError(value: string): string | null {
-  if (!value) return "Choose a password.";
-  if (value.length < 8) return "Password must be at least 8 characters.";
-  if (value.length > 200) return "Password is too long.";
+export function passwordError(t: T, value: string): string | null {
+  if (!value) return t("forAgencies.validation.passwordRequired");
+  if (value.length < 8) return t("forAgencies.validation.passwordTooShort");
+  if (value.length > 200) return t("forAgencies.validation.passwordTooLong");
   return null;
 }
 
@@ -77,10 +81,11 @@ export interface PasswordStrength {
 
 const COMMON = /^(password|passw0rd|qwerty|letmein|welcome|admin|iloveyou|12345678|123456789|1234567890|11111111|abc12345)/i;
 
-export function passwordStrength(value: string): PasswordStrength {
+export function passwordStrength(t: T, value: string): PasswordStrength {
   if (!value) return { score: 0, label: "", tone: "danger" };
-  if (value.length < 8) return { score: 1, label: "Too short", tone: "danger" };
-  if (COMMON.test(value) || /^(.)\1+$/.test(value)) return { score: 1, label: "Too common", tone: "danger" };
+  if (value.length < 8) return { score: 1, label: t("forAgencies.validation.strengthTooShort"), tone: "danger" };
+  if (COMMON.test(value) || /^(.)\1+$/.test(value))
+    return { score: 1, label: t("forAgencies.validation.strengthTooCommon"), tone: "danger" };
 
   const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((re) => re.test(value)).length;
   let score = 1;
@@ -90,9 +95,16 @@ export function passwordStrength(value: string): PasswordStrength {
   if (classes === 1 && value.length < 16) score = Math.min(score, 2);
 
   const clamped = Math.min(4, score) as 1 | 2 | 3 | 4;
+  const labels = [
+    "",
+    t("forAgencies.validation.strengthWeak"),
+    t("forAgencies.validation.strengthFair"),
+    t("forAgencies.validation.strengthGood"),
+    t("forAgencies.validation.strengthStrong"),
+  ];
   return {
     score: clamped,
-    label: ["", "Weak", "Fair", "Good", "Strong"][clamped],
+    label: labels[clamped],
     tone: clamped <= 1 ? "danger" : clamped === 2 ? "warning" : "success",
   };
 }

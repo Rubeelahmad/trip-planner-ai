@@ -3,13 +3,15 @@
 import PortalShell from "@/components/portal/PortalShell";
 import RequireLeadInfo from "@/components/portal/RequireLeadInfo";
 import HotelsView from "@/components/portal/search/HotelsView";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 export default function HotelsPage() {
+  const { t } = useLanguage();
   return (
     <PortalShell>
       <RequireLeadInfo
-        title="Before you search hotels"
-        description="Tell us who you are so we can personalise your hotel search and keep you posted."
+        title={t("requireLeadInfo.hotelsTitle")}
+        description={t("requireLeadInfo.hotelsDescription")}
       >
         <HotelsView />
       </RequireLeadInfo>

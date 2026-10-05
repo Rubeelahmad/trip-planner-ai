@@ -27,7 +27,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Logo from "@/components/Logo";
+import LanguageToggle from "@/components/LanguageToggle";
 import ThemeToggle from "@/components/ThemeToggle";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { Avatar, Notice, Spinner } from "@/components/ui";
 import { Toaster, toast } from "@/components/ui/toast";
 import {
@@ -64,18 +66,22 @@ export function useDashboard(): DashboardContextValue {
 interface NavItem {
   href: string;
   label: string;
+  /** Agency-area items are translated (see translations.ts's
+   * dashboard.nav.*); admin-area items aren't in scope for Arabic yet, so
+   * they just use `label` directly. */
+  labelKey?: string;
   icon: LucideIcon;
 }
 
 const NAV: Record<Area, NavItem[]> = {
   agency: [
-    { href: "/agency", label: "Overview", icon: LayoutDashboard },
-    { href: "/agency/visitors", label: "Visitors", icon: Users },
-    { href: "/agency/leads", label: "Leads", icon: UserRoundCheck },
-    { href: "/agency/packages", label: "Packages", icon: Package },
-    { href: "/agency/billing", label: "Billing & credits", icon: CreditCard },
-    { href: "/agency/settings", label: "Embed & branding", icon: Code2 },
-    { href: "/agency/team", label: "Team", icon: UsersRound },
+    { href: "/agency", label: "Overview", labelKey: "dashboard.nav.overview", icon: LayoutDashboard },
+    { href: "/agency/visitors", label: "Visitors", labelKey: "dashboard.nav.visitors", icon: Users },
+    { href: "/agency/leads", label: "Leads", labelKey: "dashboard.nav.leads", icon: UserRoundCheck },
+    { href: "/agency/packages", label: "Packages", labelKey: "dashboard.nav.packages", icon: Package },
+    { href: "/agency/billing", label: "Billing & credits", labelKey: "dashboard.nav.billing", icon: CreditCard },
+    { href: "/agency/settings", label: "Embed & branding", labelKey: "dashboard.nav.settings", icon: Code2 },
+    { href: "/agency/team", label: "Team", labelKey: "dashboard.nav.team", icon: UsersRound },
   ],
   admin: [
     { href: "/admin", label: "Overview", icon: LayoutDashboard },
@@ -113,6 +119,7 @@ function Sidebar({
   onSignOut: () => void;
 }) {
   const pathname = usePathname();
+  const { t } = useLanguage();
   const lowCredits = agency && agency.status === "active" && agency.credits_balance < 20;
 
   return (
@@ -152,7 +159,7 @@ function Sidebar({
               )}
             >
               <item.icon className="h-4 w-4 shrink-0" />
-              {item.label}
+              {item.labelKey ? t(item.labelKey) : item.label}
             </Link>
           );
         })}
@@ -196,6 +203,7 @@ function Sidebar({
             <p className="truncate text-xs font-semibold">{user.full_name || user.email}</p>
             <p className="truncate text-[10px] text-muted">{ROLE_LABELS[user.role]}</p>
           </div>
+          <LanguageToggle />
           <ThemeToggle />
         </div>
         <button
@@ -357,7 +365,10 @@ export default function DashboardShell({ area, children }: { area: Area; childre
               <Menu className="h-4 w-4" />
             </button>
             <Logo />
-            <ThemeToggle />
+            <div className="flex items-center gap-2">
+              <LanguageToggle />
+              <ThemeToggle />
+            </div>
           </div>
           <main className="flex-1 px-4 py-6 sm:px-8 sm:py-8">
             <div className="mx-auto max-w-6xl">

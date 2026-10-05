@@ -17,7 +17,7 @@ import { HotelOptionsGrid } from "@/components/chat/HotelSelectionCard";
 import ItineraryView from "@/components/chat/ItineraryView";
 import LeadCaptureModal from "@/components/chat/LeadCaptureModal";
 import { useTenant } from "@/components/portal/TenantProvider";
-import { downloadTripPdf } from "@/lib/pdf";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { getStoredLeadInfo, hasCompleteLeadInfo, setStoredLeadInfo, type LeadInfo } from "@/lib/leadInfo";
 
 export type ApprovalDecision =
@@ -38,14 +38,16 @@ export default function ApprovalCard({
   onDownloaded?: (trip: RecommendationContext) => void;
   sending: boolean;
 }) {
+  const { t } = useLanguage();
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [downloading, setDownloading] = useState(false);
   const [editingDomain, setEditingDomain] = useState<"flight" | "hotel" | null>(null);
-  // Collapsed by default: lead with a short "ready" summary and three
-  // options (view the full plan, book, or talk to a person) instead of
-  // immediately dropping the whole day-by-day itinerary into the chat.
-  const [showItinerary, setShowItinerary] = useState(false);
+  // Expanded by default: the traveler sees the full day-by-day itinerary
+  // immediately, with "Hide itinerary" collapsing it back to just the
+  // short "ready" summary and three options (view, book, or talk to a
+  // person) if they want a more compact view.
+  const [showItinerary, setShowItinerary] = useState(true);
   // Which flow the lead-capture modal is currently serving — "book" downloads
   // the PDF and links it to this search; "enquire" just hands the agency
   // the traveler's contact details (no PDF), for whoever would rather have
@@ -92,9 +94,13 @@ export default function ApprovalCard({
     setRevising(false);
   }
 
-  function runDownload(lead: LeadInfo) {
+  async function runDownload(lead: LeadInfo) {
     setDownloading(true);
     try {
+      // jsPDF (and this whole builder) is sizeable and only ever needed the
+      // moment someone actually downloads a plan — lazy-imported so it
+      // doesn't ship in the initial chat bundle every traveler loads.
+      const { downloadTripPdf } = await import("@/lib/pdf");
       const pdfBlob = downloadTripPdf({
         tripRequest: interrupt.trip_request,
         data,
@@ -158,7 +164,7 @@ export default function ApprovalCard({
     setCaptureMode(null);
 
     if (mode === "book") {
-      runDownload(lead);
+      await runDownload(lead);
       try {
         await submitLead({ ...lead, trip_search_id: interrupt.trip_search_id });
       } catch {
@@ -220,14 +226,18 @@ export default function ApprovalCard({
       <div className="space-y-1.5 rounded-xl bg-brand/10 p-3.5">
         <p className="flex items-center gap-1.5 text-sm font-semibold text-brand">
           <Sparkles className="h-4 w-4" />
-          Your {destination ? `trip to ${destination}` : "itinerary"} is ready
+          {destination
+            ? `${t("approval.yourTripToPrefix")} ${destination} ${t("approval.isReadySuffix")}`
+            : t("approval.readyNoDestination")}
         </p>
         {(interrupt.trip_request.start_date || interrupt.trip_request.duration_days) && (
           <p className="flex items-center gap-1.5 text-xs text-muted">
             <Calendar className="h-3.5 w-3.5" />
             {interrupt.trip_request.start_date && interrupt.trip_request.end_date
-              ? `${interrupt.trip_request.start_date} to ${interrupt.trip_request.end_date}`
-              : `${interrupt.trip_request.duration_days} day${interrupt.trip_request.duration_days === 1 ? "" : "s"}`}
+              ? `${interrupt.trip_request.start_date} ${t("approval.dateRangeTo")} ${interrupt.trip_request.end_date}`
+              : `${interrupt.trip_request.duration_days} ${
+                  interrupt.trip_request.duration_days === 1 ? t("approval.daySingular") : t("approval.dayPlural")
+                }`}
             {totalPrice != null && (
               <span className="font-medium text-foreground">
                 · {currency} {totalPrice.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -239,8 +249,8 @@ export default function ApprovalCard({
         {missingDomain && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-brand/30 bg-surface px-3 py-2 text-xs">
             <span>
-              This trip only looked at {missingDomain === "flight" ? "hotels" : "flights"} so far — want me to also
-              find {missingDomain === "flight" ? "a flight" : "a hotel"}?
+              {t("approval.missingDomainPrefix")} {missingDomain === "flight" ? t("approval.hotelsWord") : t("approval.flightsWord")}{" "}
+              {t("approval.missingDomainSuffix")} {missingDomain === "flight" ? t("approval.aFlightWord") : t("approval.aHotelWord")}?
             </span>
             <button
               onClick={handleAddMissingDomain}
@@ -248,7 +258,7 @@ export default function ApprovalCard({
               className="ml-auto flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1 text-xs font-semibold text-brand-foreground shadow-sm transition hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
             >
               {missingDomain === "flight" ? <Plane className="h-3.5 w-3.5" /> : <Hotel className="h-3.5 w-3.5" />}
-              Yes, add it
+              {t("approval.yesAddIt")}
             </button>
           </div>
         )}
@@ -259,7 +269,7 @@ export default function ApprovalCard({
             className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3.5 py-1.5 text-xs font-semibold transition hover:border-brand/50"
           >
             <ScrollText className="h-3.5 w-3.5" />
-            {showItinerary ? "Hide itinerary" : "View full itinerary"}
+            {showItinerary ? t("approval.hideItinerary") : t("approval.viewFullItinerary")}
           </button>
           <button
             onClick={handleDownloadClick}
@@ -267,26 +277,26 @@ export default function ApprovalCard({
             className="flex items-center gap-1.5 rounded-lg bg-success px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {sending || downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-            Book now
+            {t("approval.bookNow")}
           </button>
           <button
             onClick={handleTalkToAgent}
             className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3.5 py-1.5 text-xs font-semibold transition hover:border-brand/50"
           >
             <MessageCircle className="h-3.5 w-3.5" />
-            {agency?.whatsapp_number ? "Chat on WhatsApp" : "Talk to an agent"}
+            {agency?.whatsapp_number ? t("approval.chatOnWhatsapp") : t("approval.talkToAgent")}
           </button>
         </div>
 
         {enquirySent && (
           <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-success">
             <UserRoundCheck className="h-3.5 w-3.5" />
-            Thanks! {agency?.name || "The team"} has your details and will be in touch shortly.
+            {t("approval.thanksPrefix")} {agency?.name || t("approval.theTeam")} {t("approval.hasYourDetails")}
           </p>
         )}
         {enquireError && (
           <p className="mt-2 text-xs font-medium text-danger">
-            Something went wrong sending your details — please try again.
+            {t("approval.enquireErrorMsg")}
           </p>
         )}
       </div>
@@ -333,7 +343,7 @@ export default function ApprovalCard({
 
           {editingDomain === "flight" && data?.all_flight_options && (
             <div className="space-y-2 rounded-2xl border border-dashed border-brand/30 bg-brand/5 p-3.5">
-              <p className="text-xs font-medium text-muted">Pick a different flight:</p>
+              <p className="text-xs font-medium text-muted">{t("approval.pickDifferentFlight")}</p>
               <FlightOptionsGrid
                 options={data.all_flight_options}
                 onSelect={handleReselectFlight}
@@ -344,7 +354,7 @@ export default function ApprovalCard({
           )}
           {editingDomain === "hotel" && data?.all_hotel_options && (
             <div className="space-y-2 rounded-2xl border border-dashed border-brand/30 bg-brand/5 p-3.5">
-              <p className="text-xs font-medium text-muted">Pick a different hotel:</p>
+              <p className="text-xs font-medium text-muted">{t("approval.pickDifferentHotel")}</p>
               <HotelOptionsGrid
                 options={data.all_hotel_options}
                 onSelect={handleReselectHotel}
@@ -356,7 +366,7 @@ export default function ApprovalCard({
         </div>
       )}
 
-      {showItinerary && <p className="text-sm font-medium">Does this itinerary look good?</p>}
+      {showItinerary && <p className="text-sm font-medium">{t("approval.looksGoodQuestion")}</p>}
 
       {showItinerary && !revising && (
         <div className="flex flex-wrap gap-2">
@@ -370,7 +380,7 @@ export default function ApprovalCard({
             ) : (
               <Download className="h-4 w-4" />
             )}
-            Download PDF
+            {t("approval.downloadPdf")}
           </button>
           <button
             onClick={() => setRevising(true)}
@@ -378,7 +388,7 @@ export default function ApprovalCard({
             className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-4 py-2 text-sm font-medium transition hover:border-brand/50 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <PenLine className="h-4 w-4" />
-            Change / Edit
+            {t("approval.changeEdit")}
           </button>
         </div>
       )}
@@ -388,7 +398,7 @@ export default function ApprovalCard({
             autoFocus
             value={feedback}
             onChange={(e) => setFeedback(e.target.value)}
-            placeholder="e.g. make it cheaper, add more museums, extend by 2 days…"
+            placeholder={t("approval.revisePlaceholder")}
             className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-brand/20"
           />
           <div className="flex gap-2">
@@ -397,14 +407,14 @@ export default function ApprovalCard({
               disabled={sending || !feedback.trim()}
               className="flex-1 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-brand-foreground shadow-sm transition hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60 sm:flex-none"
             >
-              Send
+              {t("chat.send")}
             </button>
             <button
               type="button"
               onClick={() => setRevising(false)}
               className="rounded-lg border border-border px-3 py-2 text-sm text-muted transition hover:text-foreground"
             >
-              Cancel
+              {t("common.cancel")}
             </button>
           </div>
         </form>
@@ -415,13 +425,9 @@ export default function ApprovalCard({
           initial={getStoredLeadInfo()}
           onCancel={() => setCaptureMode(null)}
           onSubmit={handleLeadSubmit}
-          title={captureMode === "book" ? "Before you download" : "Have an agent contact you"}
-          description={
-            captureMode === "book"
-              ? "Tell us who this trip is for — we'll personalize the PDF and can follow up if anything changes."
-              : "Leave your details and a travel agent will reach out to help with this trip."
-          }
-          submitLabel={captureMode === "book" ? "Continue to download" : "Send my details"}
+          title={captureMode === "book" ? t("leadCapture.title") : t("leadCapture.agentTitle")}
+          description={captureMode === "book" ? t("leadCapture.description") : t("leadCapture.agentDescription")}
+          submitLabel={captureMode === "book" ? t("leadCapture.submit") : t("leadCapture.agentSubmit")}
         />
       )}
     </div>

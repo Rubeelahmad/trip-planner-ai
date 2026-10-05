@@ -7,16 +7,11 @@ import { toast } from "@/components/ui/toast";
 import { useDashboard } from "@/components/dashboard/DashboardShell";
 import { useApi, useMutation } from "@/lib/useApi";
 import { agencyApi, publicApi, type BillingType, type Invoice, type Plan } from "@/lib/b2bApi";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { formatMoney } from "@/lib/format";
 import { ConfirmModal, SectionHeading, ViewOnlyNotice } from "@/components/agency/manage/shared";
 import { CreditsHero, CreditsHeroSkeleton, PlanCard } from "@/components/agency/manage/billing/BillingParts";
 import { CheckoutModal, CreditHistoryTable, InvoicesTable } from "@/components/agency/manage/billing/BillingTables";
-
-const PLAN_TABS: { value: BillingType; label: string; empty: string }[] = [
-  { value: "monthly", label: "Monthly", empty: "No monthly plans are available right now." },
-  { value: "annual", label: "Annual", empty: "No annual plans are available right now." },
-  { value: "credits", label: "Credit packs", empty: "No credit packs are available right now." },
-];
 
 function scrollToPlans() {
   document.getElementById("plans")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -60,6 +55,12 @@ function bestValueId(plans: Plan[]): number | null {
 }
 
 export default function AgencyBillingPage() {
+  const { t } = useLanguage();
+  const PLAN_TABS: { value: BillingType; label: string; empty: string }[] = [
+    { value: "monthly", label: t("billing.monthly"), empty: t("billing.noMonthly") },
+    { value: "annual", label: t("billing.annual"), empty: t("billing.noAnnual") },
+    { value: "credits", label: t("billing.creditPacks"), empty: t("billing.noCreditPacks") },
+  ];
   const { agency: sessionAgency, isAgencyAdmin, refresh } = useDashboard();
   const billing = useApi(() => agencyApi.billing(), []);
   const pricing = useApi(() => publicApi.plans(), []);
@@ -93,7 +94,7 @@ export default function AgencyBillingPage() {
     let cancelled = false;
     (async () => {
       if (stripeReturn.status === "cancelled") {
-        toast.info("Checkout was cancelled — you can try again anytime.");
+        toast.info(t("billing.checkoutCancelled"));
         if (!cancelled) setStripeReturn(null);
         return;
       }
@@ -107,7 +108,7 @@ export default function AgencyBillingPage() {
         if (cancelled) return;
         if (updated && updated.status !== "pending") {
           if (updated.status === "paid") {
-            toast.success("Payment confirmed — your credits have been added.");
+            toast.success(t("billing.paymentConfirmed"));
           }
           billing.reload();
           void refresh();
@@ -164,9 +165,9 @@ export default function AgencyBillingPage() {
     }
     setChoosing(null);
     if (alreadyPending.has(invoice.id)) {
-      toast.info(`Invoice #${invoice.id} for ${plan.name} is already awaiting payment — no duplicate was created.`);
+      toast.info(`${t("billing.invoiceAlreadyPending1")} #${invoice.id} ${t("billing.invoiceAlreadyPending2")} ${plan.name} ${t("billing.invoiceAlreadyPending3")}`);
     } else {
-      toast.success(`Invoice created — #${invoice.id} is awaiting payment`);
+      toast.success(`${t("billing.invoiceCreated")} — #${invoice.id} ${t("billing.awaitingPayment")}`);
     }
     billing.reload();
     void refresh();
@@ -178,7 +179,7 @@ export default function AgencyBillingPage() {
     try {
       const updated = await payInvoice.run(invoice.id);
       if (updated?.checkout_url) window.location.assign(updated.checkout_url);
-      else toast.error("Couldn't start checkout — please try again.");
+      else toast.error(t("billing.checkoutStartFailed"));
     } finally {
       setPayingInvoiceId(null);
     }
@@ -195,14 +196,14 @@ export default function AgencyBillingPage() {
     const res = await cancel.run(target.id);
     if (!res) return;
     setCancelling(null);
-    toast.success(`Invoice #${target.id} cancelled`);
+    toast.success(`${t("billing.invoice")} #${target.id} ${t("billing.cancelled")}`);
     billing.reload();
   }
 
   const header = (
     <PageHeader
-      title="Billing & credits"
-      description="Your credit balance, plan and invoices. Credits are used when travellers run AI trip searches and download their plans."
+      title={t("billing.title")}
+      description={t("billing.description")}
       actions={
         isAgencyAdmin ? (
           <Button
@@ -212,7 +213,7 @@ export default function AgencyBillingPage() {
               scrollToPlans();
             }}
           >
-            Buy credits
+            {t("billing.buyCredits")}
           </Button>
         ) : undefined
       }
@@ -252,13 +253,13 @@ export default function AgencyBillingPage() {
       {header}
 
       {!isAgencyAdmin && (
-        <ViewOnlyNotice>Only your agency admin can buy plans or credit packs, or cancel invoices.</ViewOnlyNotice>
+        <ViewOnlyNotice>{t("billing.viewOnlyNotice")}</ViewOnlyNotice>
       )}
 
       {confirmingPayment && (
         <div className="mb-6">
-          <Notice tone="brand" icon={Loader2} title="Confirming your payment…">
-            This only takes a moment.
+          <Notice tone="brand" icon={Loader2} title={t("billing.confirmingPayment")}>
+            {t("billing.confirmingPaymentBody")}
           </Notice>
         </div>
       )}
@@ -276,7 +277,7 @@ export default function AgencyBillingPage() {
               key={inv.id}
               tone="warning"
               icon={Clock}
-              title={`Invoice #${inv.id} — ${inv.description} (${formatMoney(inv.amount_cents, inv.currency)}) is awaiting payment.`}
+              title={`${t("billing.invoice")} #${inv.id} — ${inv.description} (${formatMoney(inv.amount_cents, inv.currency)}) ${t("billing.awaitingPayment")}`}
               action={
                 isAgencyAdmin ? (
                   <div className="flex gap-2">
@@ -287,7 +288,7 @@ export default function AgencyBillingPage() {
                         disabled={payingInvoiceId !== null && payingInvoiceId !== inv.id}
                         onClick={() => void resumeCheckout(inv)}
                       >
-                        Pay now
+                        {t("billing.payNow")}
                       </Button>
                     )}
                     {inv.source === "agency" && (
@@ -298,16 +299,14 @@ export default function AgencyBillingPage() {
                         disabled={payingInvoiceId === inv.id}
                         onClick={() => openCancel(inv)}
                       >
-                        Cancel
+                        {t("common.cancel")}
                       </Button>
                     )}
                   </div>
                 ) : undefined
               }
             >
-              {stripeEnabled
-                ? "Pick up where you left off — paying takes you back to the same secure Stripe checkout."
-                : "Our team will confirm your payment and your credits are added the moment it's confirmed."}
+              {stripeEnabled ? t("billing.pickUpWhereLeftOff") : t("billing.teamWillConfirm")}
             </Notice>
           ))}
         </div>
@@ -326,13 +325,13 @@ export default function AgencyBillingPage() {
       <section className="mt-10" aria-labelledby="plans-heading">
         <SectionHeading
           id="plans"
-          title={<span id="plans-heading">Plans &amp; credit packs</span>}
-          description="Subscriptions add credits every billing period. Credit packs are one-time top-ups you can buy whenever you need more."
+          title={<span id="plans-heading">{t("billing.plansHeading")}</span>}
+          description={t("billing.plansDescription")}
           action={
             <Tabs
               value={activeTab}
               onChange={setTab}
-              options={PLAN_TABS.map((t) => ({ value: t.value, label: t.label, count: plansByType(t.value).length }))}
+              options={PLAN_TABS.map((pt) => ({ value: pt.value, label: pt.label, count: plansByType(pt.value).length }))}
             />
           }
         />
@@ -341,11 +340,11 @@ export default function AgencyBillingPage() {
           <Card>
             <EmptyState
               icon={Coins}
-              title={PLAN_TABS.find((t) => t.value === activeTab)?.empty}
-              description="Have a look at the other options, or contact the Plan To Travel team for a custom plan."
+              title={PLAN_TABS.find((tab) => tab.value === activeTab)?.empty}
+              description={t("billing.emptyPlansDescription")}
               action={
                 <Button variant="secondary" onClick={() => setTab(activeTab === "credits" ? "monthly" : "credits")}>
-                  {activeTab === "credits" ? "See monthly plans" : "See credit packs"}
+                  {activeTab === "credits" ? t("billing.seeMonthlyPlans") : t("billing.seeCreditPacks")}
                 </Button>
               }
             />
@@ -368,11 +367,7 @@ export default function AgencyBillingPage() {
 
         <p className="mt-4 flex items-start gap-2 text-xs leading-relaxed text-muted">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
-          <span>
-            {stripeEnabled
-              ? "Pay securely by card via Stripe — your credits are added automatically the moment the payment goes through. Nothing is charged until you complete checkout."
-              : "Payments are currently confirmed manually by the Plan To Travel team — choosing a plan creates an invoice, and your credits are added instantly once payment is confirmed. Nothing is charged automatically."}
-          </span>
+          <span>{stripeEnabled ? t("billing.stripeNote") : t("billing.manualNote")}</span>
         </p>
       </section>
 
@@ -403,23 +398,18 @@ export default function AgencyBillingPage() {
       <ConfirmModal
         open={cancelling !== null}
         onClose={() => setCancelling(null)}
-        title={cancelling ? `Cancel invoice #${cancelling.id}?` : ""}
+        title={cancelling ? `${t("billing.cancelInvoiceQ")} #${cancelling.id}?` : ""}
         description={cancelling ? `${cancelling.description} · ${formatMoney(cancelling.amount_cents, cancelling.currency)}` : undefined}
-        confirmLabel="Cancel invoice"
-        cancelLabel="Keep invoice"
+        confirmLabel={t("billing.cancelInvoice")}
+        cancelLabel={t("billing.keepInvoice")}
         confirmVariant="danger"
         confirmIcon={XCircle}
         busy={cancel.busy}
         error={cancel.error}
         onConfirm={confirmCancel}
       >
-        <p>
-          No credits will be added for this invoice once it&apos;s cancelled, and it can&apos;t be reopened. You can
-          check out the same plan again at any time.
-        </p>
-        <p className="text-muted">
-          Already paid it? Don&apos;t cancel — contact the Plan To Travel team so they can confirm your payment.
-        </p>
+        <p>{t("billing.cancelInvoiceBody1")}</p>
+        <p className="text-muted">{t("billing.cancelInvoiceBody2")}</p>
       </ConfirmModal>
     </>
   );

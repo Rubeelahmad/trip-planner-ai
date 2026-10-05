@@ -99,6 +99,12 @@ class TurnRequest(BaseModel):
     reply to a pending human-in-the-loop interrupt) must be set."""
     message: str | None = None
     resume: dict[str, Any] | None = None
+    # The traveler's UI language ("en"/"ar"), sent on every turn so a
+    # mid-conversation language switch takes effect on the next reply —
+    # drives both the LLM-written itinerary and the deterministic
+    # clarifying-question templates. Defaults to English when omitted
+    # (older clients, direct API callers).
+    language: str | None = None
 
 
 class TurnResponse(BaseModel):

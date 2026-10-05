@@ -2,16 +2,12 @@
 
 import { useEffect, useState } from "react";
 import clsx from "clsx";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
-const LINKS = [
-  { id: "problems", label: "Problems we solve" },
-  { id: "tour", label: "Product tour" },
-  { id: "how-it-works", label: "How it works" },
-  { id: "features", label: "Features" },
-  { id: "whatsapp", label: "WhatsApp" },
-  { id: "pricing", label: "Pricing" },
-  { id: "faq", label: "FAQ" },
-];
+/** Section anchor ids, stable across locales — only the labels need
+ * translation, so the ids live outside the component and the effect
+ * below can depend on this fixed list instead of the translated array. */
+const SECTION_IDS = ["problems", "tour", "how-it-works", "features", "whatsapp", "pricing", "faq"] as const;
 
 /** A quick-jump bar that sticks under the header once you've scrolled
  * past the hero — the page now has a dozen sections, so this gives a
@@ -19,10 +15,20 @@ const LINKS = [
  * straight there instead of scrolling through everything. Highlights
  * whichever section is currently in view. */
 export default function SectionNav() {
-  const [active, setActive] = useState(LINKS[0].id);
+  const { t } = useLanguage();
+  const LINKS = [
+    { id: "problems", label: t("forAgencies.sectionNav.problems") },
+    { id: "tour", label: t("forAgencies.sectionNav.tour") },
+    { id: "how-it-works", label: t("forAgencies.sectionNav.howItWorks") },
+    { id: "features", label: t("forAgencies.sectionNav.features") },
+    { id: "whatsapp", label: t("forAgencies.sectionNav.whatsapp") },
+    { id: "pricing", label: t("forAgencies.sectionNav.pricing") },
+    { id: "faq", label: t("forAgencies.sectionNav.faq") },
+  ];
+  const [active, setActive] = useState<string>(SECTION_IDS[0]);
 
   useEffect(() => {
-    const targets = LINKS.map((l) => document.getElementById(l.id)).filter((el): el is HTMLElement => el !== null);
+    const targets = SECTION_IDS.map((id) => document.getElementById(id)).filter((el): el is HTMLElement => el !== null);
     if (typeof IntersectionObserver === "undefined" || targets.length === 0) return;
 
     const observer = new IntersectionObserver(
@@ -42,7 +48,7 @@ export default function SectionNav() {
 
   return (
     <nav
-      aria-label="Jump to section"
+      aria-label={t("forAgencies.sectionNav.ariaLabel")}
       className="sticky top-16 z-20 hidden border-b border-border bg-background/90 backdrop-blur-md sm:block"
     >
       <div className="mx-auto flex max-w-6xl items-center gap-1 overflow-x-auto px-4 py-2 sm:px-6">

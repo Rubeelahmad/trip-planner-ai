@@ -13,14 +13,17 @@ from cryptography.fernet import Fernet
 
 from app.platform import crypto
 from app.platform.whatsapp_gateway import (
+    download_whatsapp_media,
     format_interrupt_message,
     parse_booking_choice,
     parse_inbound_messages,
     parse_itinerary_review_choice,
     parse_resume_value,
     reply_text_from_turn_result,
+    selection_list_rows,
     send_button_menu,
     send_list_menu,
+    transcribe_voice_note,
     verify_signature,
 )
 
@@ -124,6 +127,36 @@ def test_parse_inbound_messages_skips_non_text_types():
     assert parse_inbound_messages(payload) == []
 
 
+def test_parse_inbound_messages_extracts_voice_note_as_audio_kind():
+    payload = {
+        "entry": [{"changes": [{"value": {
+            "metadata": {"phone_number_id": "1234567890"},
+            "contacts": [{"wa_id": "971501234567", "profile": {"name": "Ahmed"}}],
+            "messages": [{"from": "971501234567", "type": "audio", "audio": {"id": "media-abc-123", "mime_type": "audio/ogg; codecs=opus"}}],
+        }}]}]
+    }
+    out = parse_inbound_messages(payload)
+    assert out == [
+        {
+            "phone_number_id": "1234567890",
+            "wa_id": "971501234567",
+            "contact_name": "Ahmed",
+            "kind": "audio",
+            "audio_id": "media-abc-123",
+        }
+    ]
+
+
+def test_parse_inbound_messages_skips_audio_without_id():
+    payload = {
+        "entry": [{"changes": [{"value": {
+            "metadata": {"phone_number_id": "1"},
+            "messages": [{"from": "1", "type": "audio", "audio": {}}],
+        }}]}]
+    }
+    assert parse_inbound_messages(payload) == []
+
+
 def test_parse_inbound_messages_handles_missing_contact_profile():
     payload = {
         "entry": [{"changes": [{"value": {
@@ -175,6 +208,89 @@ async def test_send_list_menu_posts_expected_interactive_payload():
     rows = body["interactive"]["action"]["sections"][0]["rows"]
     assert [r["id"] for r in rows] == ["plan_ai", "search_flights"]
     assert rows[0]["title"] == "Plan a trip"
+
+
+@respx.mock
+async def test_download_whatsapp_media_fetches_url_then_bytes():
+    respx.get("https://graph.facebook.com/v21.0/media-abc").mock(
+        return_value=httpx.Response(200, json={"url": "https://lookaside.example/file", "mime_type": "audio/ogg"})
+    )
+    respx.get("https://lookaside.example/file").mock(
+        return_value=httpx.Response(200, content=b"fake-audio-bytes")
+    )
+    result = await download_whatsapp_media(media_id="media-abc", access_token="tok")
+    assert result == (b"fake-audio-bytes", "audio/ogg")
+
+
+@respx.mock
+async def test_download_whatsapp_media_returns_none_on_lookup_failure():
+    respx.get("https://graph.facebook.com/v21.0/media-abc").mock(return_value=httpx.Response(404))
+    assert await download_whatsapp_media(media_id="media-abc", access_token="tok") is None
+
+
+@respx.mock
+async def test_download_whatsapp_media_returns_none_on_download_failure():
+    respx.get("https://graph.facebook.com/v21.0/media-abc").mock(
+        return_value=httpx.Response(200, json={"url": "https://lookaside.example/file", "mime_type": "audio/ogg"})
+    )
+    respx.get("https://lookaside.example/file").mock(return_value=httpx.Response(500))
+    assert await download_whatsapp_media(media_id="media-abc", access_token="tok") is None
+
+
+@respx.mock
+async def test_transcribe_voice_note_returns_text(monkeypatch):
+    monkeypatch.setattr("app.platform.whatsapp_gateway.settings.groq_api_key", "fake-key")
+    route = respx.post("https://api.groq.com/openai/v1/audio/transcriptions").mock(
+        return_value=httpx.Response(200, json={"text": "Plan a trip to Rome"})
+    )
+    text = await transcribe_voice_note(audio_bytes=b"fake-audio-bytes", mime_type="audio/ogg; codecs=opus")
+    assert text == "Plan a trip to Rome"
+    assert route.called
+    sent = route.calls.last.request
+    assert sent.headers["Authorization"] == "Bearer fake-key"
+
+
+async def test_transcribe_voice_note_returns_none_without_api_key(monkeypatch):
+    monkeypatch.setattr("app.platform.whatsapp_gateway.settings.groq_api_key", "")
+    assert await transcribe_voice_note(audio_bytes=b"x", mime_type="audio/ogg") is None
+
+
+@respx.mock
+async def test_transcribe_voice_note_returns_none_on_api_failure(monkeypatch):
+    monkeypatch.setattr("app.platform.whatsapp_gateway.settings.groq_api_key", "fake-key")
+    respx.post("https://api.groq.com/openai/v1/audio/transcriptions").mock(return_value=httpx.Response(500))
+    assert await transcribe_voice_note(audio_bytes=b"x", mime_type="audio/ogg") is None
+
+
+def test_selection_list_rows_flight_uses_option_id_verbatim():
+    payload = {
+        "type": "flight_selection",
+        "options": [
+            {"option_id": "0", "price": 612, "currency": "USD", "labels": ["Cheapest"]},
+            {"option_id": "1", "price": 910, "currency": "USD", "labels": ["Fastest"]},
+        ],
+    }
+    rows = selection_list_rows(payload)
+    assert rows[0][0] == "0"
+    assert "USD 612" in rows[0][1]
+    assert "Cheapest" in rows[0][2]
+    assert rows[1][0] == "1"
+
+
+def test_selection_list_rows_hotel_includes_name_and_price():
+    payload = {
+        "type": "hotel_selection",
+        "options": [{"option_id": "2", "name": "Grand Hyatt", "price": 200, "currency": "USD", "labels": ["Top rated"]}],
+    }
+    rows = selection_list_rows(payload)
+    assert rows[0] == ("2", "Grand Hyatt", "USD 200 · Top rated")
+
+
+def test_selection_list_rows_skips_options_without_an_id():
+    payload = {"type": "flight_selection", "options": [{"price": 100}, {"option_id": "1", "price": 200, "currency": "USD"}]}
+    rows = selection_list_rows(payload)
+    assert len(rows) == 1
+    assert rows[0][0] == "1"
 
 
 def test_verify_signature_accepts_matching_hmac():
@@ -234,6 +350,24 @@ def test_format_interrupt_message_approval():
     text = format_interrupt_message(payload)
     assert "Day 1: arrive in Tokyo..." in text
     assert "yes" in text.lower()
+
+
+def test_format_interrupt_message_approval_never_dumps_full_itinerary():
+    # A real day-by-day itinerary (the ## Day N headings a real draft uses)
+    # must never be pasted into the WhatsApp message in full — only a short
+    # intro preview, with a link to the real thing.
+    long_itinerary = (
+        "A short intro sentence about your trip.\n\n"
+        "## Day 1: Arrival\n- " + ("Do a thing. " * 200) + "\n\n"
+        "## Day 2: Exploring\n- " + ("Do another thing. " * 200)
+    )
+    payload = {"type": "approval", "itinerary": long_itinerary}
+    text = format_interrupt_message(payload, "https://example.com/?agency=pk_x")
+    assert "## Day 1" not in text
+    assert "## Day 2" not in text
+    assert "A short intro sentence about your trip." in text
+    assert "https://example.com/?agency=pk_x" in text
+    assert len(text) < 400
 
 
 def test_format_interrupt_message_includes_error_prefix_on_retry():

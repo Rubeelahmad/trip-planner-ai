@@ -21,13 +21,20 @@ from app.tools.ip_geolocation import display_label, locate_ip
 
 logger = logging.getLogger("trip_planner.runner")
 
-_FALLBACK_ERROR_REPLY = (
-    "Something went wrong while planning your trip. Please try again in a moment."
-)
-_OUT_OF_CREDITS_REPLY = (
-    "Our AI trip planner is taking a short break right now. Please contact our "
-    "travel team directly and we'll be happy to plan your trip with you."
-)
+_FALLBACK_ERROR_REPLY = {
+    "en": "Something went wrong while planning your trip. Please try again in a moment.",
+    "ar": "حدث خطأ أثناء تخطيط رحلتك. يرجى المحاولة مرة أخرى بعد قليل.",
+}
+_OUT_OF_CREDITS_REPLY = {
+    "en": (
+        "Our AI trip planner is taking a short break right now. Please contact our "
+        "travel team directly and we'll be happy to plan your trip with you."
+    ),
+    "ar": (
+        "يأخذ مخطط رحلاتنا بالذكاء الاصطناعي استراحة قصيرة الآن. يرجى التواصل مع "
+        "فريق السفر لدينا مباشرة وسيسعدنا مساعدتك في تخطيط رحلتك."
+    ),
+}
 
 
 async def _record_event_best_effort(event_type: str, **kwargs) -> None:
@@ -94,12 +101,15 @@ async def astream_turn(
     agency_id: int | None = None,
     visitor_id: str | None = None,
     client_ip: str | None = None,
+    language: str | None = None,
+    skip_user_message_record: bool = False,
 ) -> AsyncIterator[dict]:
     lock = await _get_thread_lock(thread_id)
     async with lock:
         async for event in _astream_turn_locked(
             thread_id, message=message, resume_value=resume_value,
-            agency_id=agency_id, visitor_id=visitor_id, client_ip=client_ip,
+            agency_id=agency_id, visitor_id=visitor_id, client_ip=client_ip, language=language,
+            skip_user_message_record=skip_user_message_record,
         ):
             yield event
 
@@ -112,9 +122,17 @@ async def _astream_turn_locked(
     agency_id: int | None = None,
     visitor_id: str | None = None,
     client_ip: str | None = None,
+    language: str | None = None,
+    skip_user_message_record: bool = False,
 ) -> AsyncIterator[dict]:
     """Yields `{"type": "step", ...}` progress events followed by exactly one
     `{"type": "final", ...}` event describing the turn's outcome.
+
+    `skip_user_message_record` is for a caller that already recorded
+    `message` itself before invoking this (the WhatsApp takeover-sweeper —
+    see whatsapp_takeover_sweeper.py — re-runs the graph on a message that
+    was saved when it first arrived, hours earlier, so it must not be
+    saved a second time here).
 
     `agency_id` is the tenant whose widget this thread lives on (None for
     the platform's own site): each new trip message that passes the
@@ -123,6 +141,7 @@ async def _astream_turn_locked(
     graph = get_graph()
     credits_charged = 0
     config = {"configurable": {"thread_id": thread_id}}
+    lang = language if language in ("en", "ar") else "en"
 
     snapshot_before = await graph.aget_state(config)
     prior_values = snapshot_before.values or {}
@@ -170,14 +189,14 @@ async def _astream_turn_locked(
                 if agency_id is not None and cost > 0:
                     balance = await platform_repo.adjust_credits(agency_id, -cost, "trip_search", f"thread:{thread_id}")
                     if balance is None:
-                        await repository.add_message(thread_id, "assistant", _OUT_OF_CREDITS_REPLY)
+                        await repository.add_message(thread_id, "assistant", _OUT_OF_CREDITS_REPLY[lang])
                         await _record_event_best_effort(
                             "search_blocked_no_credits", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id,
                         )
                         yield {
                             "type": "final",
                             "status": "completed",
-                            "reply": _OUT_OF_CREDITS_REPLY,
+                            "reply": _OUT_OF_CREDITS_REPLY[lang],
                             "blocked": True,
                         }
                         return
@@ -196,12 +215,13 @@ async def _astream_turn_locked(
         else:
             await repository.add_message(thread_id, "user", _display_text_for_resume(resume_value))
 
-        graph_input = Command(resume=resume_value)
+        graph_input = Command(resume=resume_value, update={"language": lang})
     else:
         stripped = (message or "").strip()
         guardrail = check_input(stripped)
         safe_text = guardrail.redacted_text or stripped
-        await repository.add_message(thread_id, "user", safe_text)
+        if not skip_user_message_record:
+            await repository.add_message(thread_id, "user", safe_text)
 
         if not guardrail.allowed:
             await repository.add_message(thread_id, "assistant", guardrail.reason)
@@ -232,14 +252,14 @@ async def _astream_turn_locked(
         if agency_id is not None and cost > 0:
             balance = await platform_repo.adjust_credits(agency_id, -cost, "trip_search", f"thread:{thread_id}")
             if balance is None:
-                await repository.add_message(thread_id, "assistant", _OUT_OF_CREDITS_REPLY)
+                await repository.add_message(thread_id, "assistant", _OUT_OF_CREDITS_REPLY[lang])
                 await _record_event_best_effort(
                     "search_blocked_no_credits", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id,
                 )
                 yield {
                     "type": "final",
                     "status": "completed",
-                    "reply": _OUT_OF_CREDITS_REPLY,
+                    "reply": _OUT_OF_CREDITS_REPLY[lang],
                     "blocked": True,
                 }
                 return
@@ -262,7 +282,7 @@ async def _astream_turn_locked(
             except Exception:  # noqa: BLE001
                 logger.info("IP geolocation lookup raised unexpectedly; continuing without an origin hint", exc_info=True)
 
-            seed = new_state(thread_id, client_location_hint=location_hint)
+            seed = new_state(thread_id, client_location_hint=location_hint, language=lang)
             seed["trip_search_id"] = search_id
             seed["messages"] = [HumanMessage(content=stripped)]
             graph_input = seed
@@ -282,6 +302,7 @@ async def _astream_turn_locked(
                 "supervisor_hops": 0,
                 "output_retries": 0,
                 "guardrail_notes": [],
+                "language": lang,
             }
 
     try:
@@ -299,11 +320,11 @@ async def _astream_turn_locked(
                 )
             except Exception:  # noqa: BLE001
                 logger.exception("failed to refund credits for search_id=%s", search_id)
-        await repository.add_message(thread_id, "assistant", _FALLBACK_ERROR_REPLY)
+        await repository.add_message(thread_id, "assistant", _FALLBACK_ERROR_REPLY[lang])
         if search_id is not None:
             await repository.update_trip_search(search_id, status="failed")
         await repository.touch_thread(thread_id)
-        yield {"type": "final", "status": "completed", "reply": _FALLBACK_ERROR_REPLY, "error": True}
+        yield {"type": "final", "status": "completed", "reply": _FALLBACK_ERROR_REPLY[lang], "error": True}
         return
 
     snapshot = await graph.aget_state(config)
@@ -314,7 +335,7 @@ async def _astream_turn_locked(
     if snapshot.interrupts:
         payload = snapshot.interrupts[0].value
         reply_text = payload.get("question") or payload.get("itinerary") or (
-            "I need a bit more input to continue."
+            "أحتاج إلى مزيد من المعلومات للمتابعة." if lang == "ar" else "I need a bit more input to continue."
         )
         await repository.add_message(
             thread_id, "assistant", reply_text, metadata={"interrupt": payload}
@@ -347,7 +368,7 @@ async def _astream_turn_locked(
         }
         return
 
-    final_response = values.get("final_response") or _FALLBACK_ERROR_REPLY
+    final_response = values.get("final_response") or _FALLBACK_ERROR_REPLY[lang]
     await repository.add_message(
         thread_id,
         "assistant",
@@ -393,13 +414,16 @@ async def run_turn(
     agency_id: int | None = None,
     visitor_id: str | None = None,
     client_ip: str | None = None,
+    language: str | None = None,
+    skip_user_message_record: bool = False,
 ) -> dict:
     """Non-streaming convenience wrapper — drains `astream_turn` and returns
     only the terminal event."""
     result: dict | None = None
     async for event in astream_turn(
         thread_id, message=message, resume_value=resume_value,
-        agency_id=agency_id, visitor_id=visitor_id, client_ip=client_ip,
+        agency_id=agency_id, visitor_id=visitor_id, client_ip=client_ip, language=language,
+        skip_user_message_record=skip_user_message_record,
     ):
         if event["type"] == "final":
             result = {k: v for k, v in event.items() if k != "type"}

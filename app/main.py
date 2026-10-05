@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 
@@ -17,6 +19,7 @@ from app.platform.routers.auth import router as auth_router
 from app.platform.routers.public import router as public_router
 from app.platform.routers.stripe_webhook import router as stripe_webhook_router
 from app.platform.routers.whatsapp import router as whatsapp_router
+from app.platform.routers.whatsapp import whatsapp_takeover_sweep_loop
 from app.platform.security import resolve_jwt_secret
 from app.platform.seed import run_seed
 from app.routers.chat import router as chat_router
@@ -49,9 +52,13 @@ async def lifespan(app: FastAPI):
         await close_pool()
         raise
     logger.info("trip planner ready (environment=%s, llm_provider=%s)", settings.environment, settings.llm_provider)
+    sweep_task = asyncio.create_task(whatsapp_takeover_sweep_loop())
     try:
         yield
     finally:
+        sweep_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sweep_task
         await close_graph()
         await close_pool()
 
@@ -66,6 +73,19 @@ app = FastAPI(
     version="2.0.0",
     lifespan=lifespan,
 )
+
+# allow_credentials=True (cookies/Authorization headers) combined with a
+# wildcard origin is a real credentialed-CORS hole — browsers forbid it in
+# practice (wildcard + credentials is rejected client-side), but failing
+# fast here catches the misconfiguration at startup instead of as a
+# confusing runtime CORS failure, in case CORS_ALLOW_ORIGINS=* is ever
+# set by mistake (e.g. copy-pasted from another project's .env).
+if "*" in settings.cors_origins_list:
+    raise RuntimeError(
+        "CORS_ALLOW_ORIGINS must not include '*' — this app sends credentials "
+        "(cookies/Authorization headers), so every allowed origin must be listed "
+        "explicitly. Set it to your actual frontend URL(s), comma-separated."
+    )
 
 app.add_middleware(
     CORSMiddleware,

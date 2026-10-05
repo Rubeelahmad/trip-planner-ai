@@ -19,9 +19,11 @@ import { LeadStatusBadge } from "@/components/dashboard/status";
 import { agencyApi, type Visitor, type VisitorDetail, type VisitorTrip } from "@/lib/b2bApi";
 import { useApi } from "@/lib/useApi";
 import { formatDate, formatNumber, visitorLabel } from "@/lib/format";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { ActivityTimeline } from "./events";
 import {
   ButtonLink,
+  ItineraryPreview,
   PlanStatusBadge,
   RelativeTime,
   fullDateTime,
@@ -76,6 +78,7 @@ function VisitorDrawerContent({
   preview?: Visitor;
   onClose: () => void;
 }) {
+  const { t } = useLanguage();
   const { data, error, loading, reload } = useApi(() => agencyApi.visitor(visitorId), [visitorId]);
 
   const leadName = data?.lead?.name ?? preview?.lead_name ?? null;
@@ -90,12 +93,12 @@ function VisitorDrawerContent({
       title={title}
       subtitle={
         <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span>{leadName ? "Identified traveller" : "Anonymous visitor"}</span>
+          <span>{leadName ? t("visitors.identifiedTraveller") : t("visitors.anonymousVisitor")}</span>
           {lastSeen && (
             <>
               <span aria-hidden>·</span>
               <span>
-                Last active <RelativeTime iso={lastSeen} />
+                {t("visitors.lastActivePrefix")} <RelativeTime iso={lastSeen} />
               </span>
             </>
           )}
@@ -115,14 +118,14 @@ function VisitorDrawerContent({
           <section aria-labelledby="visitor-trips">
             <h3 id="visitor-trips" className="mb-3 flex items-center gap-2 text-sm font-semibold">
               <Route className="h-4 w-4 text-brand" aria-hidden />
-              Trips
+              {t("visitors.colTrips")}
               <span className="rounded-full bg-foreground/6 px-1.5 text-[10px] font-semibold text-muted tabular-nums">
                 {data.trips.length}
               </span>
             </h3>
             {data.trips.length === 0 ? (
               <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-xs text-muted">
-                This visitor hasn&apos;t run an AI trip search yet.
+                {t("visitors.noTripsYet")}
               </p>
             ) : (
               <ul className="space-y-2.5">
@@ -136,18 +139,18 @@ function VisitorDrawerContent({
           <section aria-labelledby="visitor-timeline">
             <h3 id="visitor-timeline" className="mb-4 flex items-center gap-2 text-sm font-semibold">
               <Calendar className="h-4 w-4 text-brand" aria-hidden />
-              Timeline
+              {t("visitors.timelineHeading")}
               <span className="rounded-full bg-foreground/6 px-1.5 text-[10px] font-semibold text-muted tabular-nums">
                 {data.events.length}
               </span>
             </h3>
             {data.events.length === 0 ? (
-              <EmptyState title="No activity recorded" className="py-8" />
+              <EmptyState title={t("visitors.noActivityRecorded")} className="py-8" />
             ) : (
               <>
                 <ActivityTimeline events={data.events} />
                 {data.events.length >= 200 && (
-                  <p className="mt-4 text-center text-[11px] text-muted">Showing the latest 200 events.</p>
+                  <p className="mt-4 text-center text-[11px] text-muted">{t("visitors.showingLatest200")}</p>
                 )}
               </>
             )}
@@ -159,6 +162,7 @@ function VisitorDrawerContent({
 }
 
 function LeadCard({ lead }: { lead: NonNullable<VisitorDetail["lead"]> }) {
+  const { t } = useLanguage();
   const mail = mailtoHref(lead.email);
   const tel = telHref(lead.phone);
   const wa = whatsappHref(lead.phone);
@@ -190,21 +194,21 @@ function LeadCard({ lead }: { lead: NonNullable<VisitorDetail["lead"]> }) {
       <div className="mt-4 flex flex-wrap gap-2">
         {mail && (
           <ButtonLink href={mail} size="sm" icon={Mail}>
-            Email
+            {t("visitors.email")}
           </ButtonLink>
         )}
         {tel && (
           <ButtonLink href={tel} size="sm" icon={Phone}>
-            Call
+            {t("visitors.call")}
           </ButtonLink>
         )}
         {wa && (
           <ButtonLink href={wa} size="sm" icon={MessageCircle} newTab>
-            WhatsApp
+            {t("visitors.whatsapp")}
           </ButtonLink>
         )}
         <ButtonLink href={`/agency/leads?lead=${lead.id}`} size="sm" variant="primary" icon={ArrowUpRight}>
-          Open lead
+          {t("visitors.openLead")}
         </ButtonLink>
       </div>
     </div>
@@ -212,34 +216,48 @@ function LeadCard({ lead }: { lead: NonNullable<VisitorDetail["lead"]> }) {
 }
 
 function AnonymousCard() {
+  const { t } = useLanguage();
   return (
     <div className="flex items-start gap-3 rounded-2xl border border-dashed border-border bg-background p-4">
       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-foreground/6 text-muted">
         <UserRound className="h-5 w-5" aria-hidden />
       </span>
       <div className="text-xs">
-        <p className="text-sm font-semibold">Not identified yet</p>
-        <p className="mt-0.5 leading-relaxed text-muted">
-          This traveller hasn&apos;t shared contact details. They become a lead as soon as they download a plan
-          or enquire about one of your packages.
-        </p>
+        <p className="text-sm font-semibold">{t("visitors.notIdentifiedYet")}</p>
+        <p className="mt-0.5 leading-relaxed text-muted">{t("visitors.notIdentifiedDesc")}</p>
       </div>
     </div>
   );
 }
 
 function QuickStats({ detail, firstSeen }: { detail: VisitorDetail; firstSeen?: string | null }) {
+  const { t } = useLanguage();
   const c = countEvents(detail);
   const stats = [
-    { label: "AI searches", value: c.searches },
-    { label: "Plans", value: c.plans },
-    { label: "Downloads", value: c.downloads },
-    { label: "Trip chats", value: c.chats },
+    { label: t("visitors.colAiSearches"), value: c.searches },
+    { label: t("visitors.colPlans"), value: c.plans },
+    { label: t("visitors.colDownloads"), value: c.downloads },
+    { label: t("visitors.tripChats"), value: c.chats },
   ];
   const other = [
-    c.flights ? `${formatNumber(c.flights)} flight search${c.flights === 1 ? "" : "es"}` : null,
-    c.hotels ? `${formatNumber(c.hotels)} hotel search${c.hotels === 1 ? "" : "es"}` : null,
-    c.enquiries ? `${formatNumber(c.enquiries)} package enquir${c.enquiries === 1 ? "y" : "ies"}` : null,
+    c.flights
+      ? (c.flights === 1 ? t("visitors.flightSearchSingular") : t("visitors.flightSearchPlural")).replace(
+          "{count}",
+          String(formatNumber(c.flights))
+        )
+      : null,
+    c.hotels
+      ? (c.hotels === 1 ? t("visitors.hotelSearchSingular") : t("visitors.hotelSearchPlural")).replace(
+          "{count}",
+          String(formatNumber(c.hotels))
+        )
+      : null,
+    c.enquiries
+      ? (c.enquiries === 1 ? t("visitors.packageEnquirySingular") : t("visitors.packageEnquiryPlural")).replace(
+          "{count}",
+          String(formatNumber(c.enquiries))
+        )
+      : null,
   ].filter(Boolean);
   return (
     <div>
@@ -252,7 +270,11 @@ function QuickStats({ detail, firstSeen }: { detail: VisitorDetail; firstSeen?: 
         ))}
       </dl>
       <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted">
-        {firstSeen && <span title={fullDateTime(firstSeen)}>First seen {formatDate(firstSeen)}</span>}
+        {firstSeen && (
+          <span title={fullDateTime(firstSeen)}>
+            {t("visitors.firstSeenPrefix")} {formatDate(firstSeen)}
+          </span>
+        )}
         {other.length > 0 && <span>{other.join(" · ")}</span>}
       </p>
     </div>
@@ -260,67 +282,76 @@ function QuickStats({ detail, firstSeen }: { detail: VisitorDetail; firstSeen?: 
 }
 
 function TripRow({ trip }: { trip: VisitorTrip }) {
+  const { t } = useLanguage();
   const tr = trip.trip_request;
   const dates = tripDateRange(tr?.start_date, tr?.end_date);
   const travellers = travellersLabel(tr?.adults);
   return (
-    <li className="rounded-xl border border-border bg-surface p-3.5">
-      <div className="flex items-start justify-between gap-3">
-        <p className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
-          <MapPin className="h-3.5 w-3.5 shrink-0 text-brand" aria-hidden />
-          <span className="truncate">{tripDestination(tr, trip.thread_title)}</span>
-        </p>
-        <PlanStatusBadge status={trip.status} />
+    <li className="overflow-hidden rounded-xl border border-border bg-surface">
+      <div className="p-3.5">
+        <div className="flex items-start justify-between gap-3">
+          <p className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
+            <MapPin className="h-3.5 w-3.5 shrink-0 text-brand" aria-hidden />
+            <span className="truncate">{tripDestination(tr, trip.thread_title)}</span>
+          </p>
+          <PlanStatusBadge status={trip.status} />
+        </div>
+        {(dates || travellers || tr?.origin) && (
+          <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+            {dates && (
+              <span className="flex items-center gap-1">
+                <Calendar className="h-3 w-3" aria-hidden />
+                {dates}
+                {tr?.dates_assumed && <span className="text-muted/80">{t("visitors.flexible")}</span>}
+              </span>
+            )}
+            {travellers && (
+              <span className="flex items-center gap-1">
+                <Users className="h-3 w-3" aria-hidden />
+                {travellers}
+              </span>
+            )}
+            {tr?.origin && (
+              <span className="flex items-center gap-1">
+                <PlaneTakeoff className="h-3 w-3" aria-hidden />
+                {t("visitors.fromPrefix")} {tr.origin}
+              </span>
+            )}
+          </p>
+        )}
+        {trip.query && (
+          <p className="mt-2 line-clamp-2 rounded-lg bg-foreground/4 px-2.5 py-1.5 text-xs text-foreground/75">
+            &ldquo;{trip.query}&rdquo;
+          </p>
+        )}
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
+          <span>
+            {t("visitors.searchedPrefix")} <RelativeTime iso={trip.created_at} />
+          </span>
+          <span className="flex flex-wrap items-center gap-2.5">
+            {trip.has_itinerary ? (
+              <span className="flex items-center gap-1 font-medium text-success">
+                <CircleCheck className="h-3.5 w-3.5" aria-hidden />
+                {t("visitors.itineraryReady")}
+              </span>
+            ) : (
+              <span>{t("visitors.noItineraryYet")}</span>
+            )}
+            {trip.lead_id && (
+              <span className="flex items-center gap-1 font-medium text-brand">
+                <FileDown className="h-3.5 w-3.5" aria-hidden />
+                {t("visitors.downloaded")}
+              </span>
+            )}
+          </span>
+        </div>
       </div>
-      {(dates || travellers || tr?.origin) && (
-        <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-          {dates && (
-            <span className="flex items-center gap-1">
-              <Calendar className="h-3 w-3" aria-hidden />
-              {dates}
-              {tr?.dates_assumed && <span className="text-muted/80">(flexible)</span>}
-            </span>
-          )}
-          {travellers && (
-            <span className="flex items-center gap-1">
-              <Users className="h-3 w-3" aria-hidden />
-              {travellers}
-            </span>
-          )}
-          {tr?.origin && (
-            <span className="flex items-center gap-1">
-              <PlaneTakeoff className="h-3 w-3" aria-hidden />
-              From {tr.origin}
-            </span>
-          )}
-        </p>
-      )}
-      {trip.query && (
-        <p className="mt-2 line-clamp-2 rounded-lg bg-foreground/4 px-2.5 py-1.5 text-xs text-foreground/75">
-          &ldquo;{trip.query}&rdquo;
-        </p>
-      )}
-      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
-        <span>
-          Searched <RelativeTime iso={trip.created_at} />
-        </span>
-        <span className="flex flex-wrap items-center gap-2.5">
-          {trip.has_itinerary ? (
-            <span className="flex items-center gap-1 font-medium text-success">
-              <CircleCheck className="h-3.5 w-3.5" aria-hidden />
-              Itinerary ready
-            </span>
-          ) : (
-            <span>No itinerary yet</span>
-          )}
-          {trip.lead_id && (
-            <span className="flex items-center gap-1 font-medium text-brand">
-              <FileDown className="h-3.5 w-3.5" aria-hidden />
-              Downloaded
-            </span>
-          )}
-        </span>
-      </div>
+      <ItineraryPreview
+        itinerary={trip.itinerary}
+        pdfUrl={trip.pdf_url}
+        label={tripDestination(tr, trip.thread_title)}
+        failed={trip.status === "failed"}
+      />
     </li>
   );
 }

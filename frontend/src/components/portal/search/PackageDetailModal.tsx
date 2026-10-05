@@ -7,6 +7,7 @@ import { Button, Modal } from "@/components/ui";
 import { formatPrice } from "@/lib/format";
 import { DurationChip, PackageImage } from "@/components/portal/search/PackageCard";
 import { plural, whatsappHref } from "@/components/portal/search/utils";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 function Fact({ icon: Icon, label, children }: { icon: typeof Clock; label: string; children: ReactNode }) {
   return (
@@ -29,6 +30,7 @@ export default function PackageDetailModal({
   onClose: () => void;
   onEnquire: () => void;
 }) {
+  const { t } = useLanguage();
   const highlights = pkg.highlights.filter((h) => h.trim());
   const whatsapp = whatsappHref(pkg.agency_whatsapp_number, `Hi! I'm interested in "${pkg.title}" (${pkg.destination}).`);
   return (
@@ -46,14 +48,14 @@ export default function PackageDetailModal({
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
-            Close
+            {t("common.close")}
           </Button>
           {whatsapp && (
             <Button variant="secondary" icon={MessageCircle} onClick={() => window.open(whatsapp, "_blank", "noopener,noreferrer")}>
-              WhatsApp
+              {t("packageDetail.whatsapp")}
             </Button>
           )}
-          <Button onClick={onEnquire}>Enquire now</Button>
+          <Button onClick={onEnquire}>{t("packageDetail.enquireNow")}</Button>
         </>
       }
     >
@@ -66,27 +68,27 @@ export default function PackageDetailModal({
         </div>
 
         <div className="grid gap-2 sm:grid-cols-3">
-          <Fact icon={Clock} label="Duration">
+          <Fact icon={Clock} label={t("packageDetail.duration")}>
             {plural(pkg.duration_days, "day")}
           </Fact>
-          <Fact icon={Tag} label="Price from">
+          <Fact icon={Tag} label={t("packageDetail.priceFrom")}>
             {formatPrice(pkg.price, pkg.currency)}
           </Fact>
-          <Fact icon={Building2} label="Offered by">
+          <Fact icon={Building2} label={t("packageDetail.offeredBy")}>
             {pkg.agency_name}
           </Fact>
         </div>
 
         {pkg.summary && (
           <section>
-            <h3 className="text-sm font-semibold">About this trip</h3>
+            <h3 className="text-sm font-semibold">{t("packageDetail.aboutTrip")}</h3>
             <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-foreground/80">{pkg.summary}</p>
           </section>
         )}
 
         {highlights.length > 0 && (
           <section>
-            <h3 className="text-sm font-semibold">Highlights</h3>
+            <h3 className="text-sm font-semibold">{t("packageDetail.highlights")}</h3>
             <ul className="mt-2 grid gap-2 sm:grid-cols-2">
               {highlights.map((h, i) => (
                 <li key={`${i}-${h}`} className="flex items-start gap-2 text-sm text-foreground/80">
@@ -101,7 +103,7 @@ export default function PackageDetailModal({
         )}
 
         <p className="rounded-xl bg-brand/6 px-3.5 py-3 text-xs leading-relaxed text-foreground/75">
-          Send an enquiry and {pkg.agency_name} will get back to you to confirm availability, dates and the final price.
+          {t("packageDetail.enquireNotePrefix")} {pkg.agency_name} {t("packageDetail.enquireNoteSuffix")}
         </p>
       </div>
     </Modal>

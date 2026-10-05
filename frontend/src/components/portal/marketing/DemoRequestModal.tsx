@@ -7,6 +7,7 @@ import { isValidPhone } from "@/lib/leadInfo";
 import { Button, ErrorNotice, Field, Input, Modal, Textarea } from "@/components/ui";
 import PhoneInput from "@/components/ui/PhoneInput";
 import { toast } from "@/components/ui/toast";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 interface DemoForm {
   name: string;
@@ -26,21 +27,19 @@ const FORM_ID = "demo-request-form";
 const FIELD_ORDER: FieldKey[] = ["name", "email", "phone"];
 const fieldId = (key: string) => `demo-${key}`;
 
-const SLOT_OPTIONS = ["Mon–Fri mornings", "Mon–Fri afternoons", "Mon–Fri evenings", "Weekends"];
-
-function validate(form: DemoForm): DemoErrors {
+function validate(t: (key: string) => string, form: DemoForm): DemoErrors {
   const errors: DemoErrors = {};
   const name = form.name.trim();
-  if (!name) errors.name = "Please tell us your name.";
-  else if (name.length < 2) errors.name = "Name must be at least 2 characters.";
+  if (!name) errors.name = t("enquiry.errNameRequired");
+  else if (name.length < 2) errors.name = t("enquiry.errNameMin");
 
   const email = form.email.trim();
-  if (!email) errors.email = "We need an email to confirm your demo.";
-  else if (!EMAIL_RE.test(email) || email.length > 254) errors.email = "Enter a valid email address.";
+  if (!email) errors.email = t("forAgencies.demoModal.errEmailRequired");
+  else if (!EMAIL_RE.test(email) || email.length > 254) errors.email = t("team.errEmailInvalid");
 
   const phone = form.phone.trim();
-  if (!phone) errors.phone = "Add a phone number so we can reach you.";
-  else if (!isValidPhone(phone)) errors.phone = "Enter a valid phone number, including the country code.";
+  if (!phone) errors.phone = t("forAgencies.demoModal.errPhoneRequired");
+  else if (!isValidPhone(phone)) errors.phone = t("enquiry.errPhoneInvalid");
 
   return errors;
 }
@@ -51,6 +50,13 @@ function validate(form: DemoForm): DemoErrors {
  * /api/public/demo-request endpoint (see app/platform/schemas.py's
  * DemoRequestCreate). */
 export default function DemoRequestModal({ onClose }: { onClose: () => void }) {
+  const { t } = useLanguage();
+  const SLOT_OPTIONS = [
+    t("forAgencies.demoModal.slotMornings"),
+    t("forAgencies.demoModal.slotAfternoons"),
+    t("forAgencies.demoModal.slotEvenings"),
+    t("forAgencies.demoModal.slotWeekends"),
+  ];
   const [form, setForm] = useState<DemoForm>({
     name: "", email: "", phone: "", agencyName: "", slots: [], notes: "",
   });
@@ -74,7 +80,7 @@ export default function DemoRequestModal({ onClose }: { onClose: () => void }) {
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
-    const errs = validate(form);
+    const errs = validate(t, form);
     setErrors(errs);
     const firstInvalid = FIELD_ORDER.find((k) => errs[k]);
     if (firstInvalid) {
@@ -95,9 +101,9 @@ export default function DemoRequestModal({ onClose }: { onClose: () => void }) {
         notes: form.notes.trim() || null,
       });
       setSent(true);
-      toast.success("Demo request sent — we'll be in touch shortly.");
+      toast.success(t("forAgencies.demoModal.toastSent"));
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : "Could not send your request. Please try again.");
+      setApiError(err instanceof Error ? err.message : t("forAgencies.demoModal.sendFailed"));
     } finally {
       setBusy(false);
     }
@@ -105,14 +111,21 @@ export default function DemoRequestModal({ onClose }: { onClose: () => void }) {
 
   if (sent) {
     return (
-      <Modal open onClose={onClose} title="Request sent" footer={<Button onClick={onClose}>Done</Button>}>
+      <Modal
+        open
+        onClose={onClose}
+        title={t("forAgencies.demoModal.sentTitle")}
+        footer={<Button onClick={onClose}>{t("forAgencies.demoModal.done")}</Button>}
+      >
         <div className="flex flex-col items-center px-2 py-6 text-center" role="status">
           <span className="flex h-16 w-16 items-center justify-center rounded-full bg-success/12 text-success">
             <CheckCircle2 className="h-8 w-8" />
           </span>
-          <h3 className="mt-4 text-lg font-bold tracking-tight">Thanks, {form.name.split(/\s+/)[0]}!</h3>
+          <h3 className="mt-4 text-lg font-bold tracking-tight">
+            {t("enquiry.thanksGreeting").replace("{name}", form.name.split(/\s+/)[0])}
+          </h3>
           <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-foreground/80">
-            Our team will reach out at {form.email} to schedule your walkthrough.
+            {t("forAgencies.demoModal.willReachOut").replace("{email}", form.email)}
           </p>
         </div>
       </Modal>
@@ -123,15 +136,15 @@ export default function DemoRequestModal({ onClose }: { onClose: () => void }) {
     <Modal
       open
       onClose={onClose}
-      title="Request a demo"
-      description="See the AI planner and dashboard live — we'll tailor it to your agency."
+      title={t("forAgencies.demoModal.title")}
+      description={t("forAgencies.demoModal.description")}
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={busy}>
-            Cancel
+            {t("common.cancel")}
           </Button>
           <Button type="submit" form={FORM_ID} loading={busy}>
-            {busy ? "Sending…" : "Request demo"}
+            {busy ? t("forAgencies.demoModal.sending") : t("forAgencies.demoModal.submit")}
           </Button>
         </>
       }
@@ -139,7 +152,7 @@ export default function DemoRequestModal({ onClose }: { onClose: () => void }) {
       <form id={FORM_ID} onSubmit={handleSubmit} noValidate className="space-y-4">
         {apiError && <ErrorNotice message={apiError} />}
 
-        <Field label="Full name" htmlFor={fieldId("name")} error={errors.name}>
+        <Field label={t("leadCapture.name")} htmlFor={fieldId("name")} error={errors.name}>
           <Input
             id={fieldId("name")}
             icon={User}
@@ -149,13 +162,13 @@ export default function DemoRequestModal({ onClose }: { onClose: () => void }) {
             error={errors.name}
             autoComplete="name"
             maxLength={120}
-            placeholder="Your name"
+            placeholder={t("forAgencies.demoModal.namePlaceholder")}
             aria-invalid={errors.name ? true : undefined}
           />
         </Field>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Email" htmlFor={fieldId("email")} error={errors.email}>
+          <Field label={t("leadCapture.email")} htmlFor={fieldId("email")} error={errors.email}>
             <Input
               id={fieldId("email")}
               icon={Mail}
@@ -166,11 +179,11 @@ export default function DemoRequestModal({ onClose }: { onClose: () => void }) {
               error={errors.email}
               autoComplete="email"
               maxLength={254}
-              placeholder="you@example.com"
+              placeholder={t("enquiry.emailPlaceholder")}
               aria-invalid={errors.email ? true : undefined}
             />
           </Field>
-          <Field label="Phone" htmlFor={fieldId("phone")} error={errors.phone}>
+          <Field label={t("enquiry.phoneLabel")} htmlFor={fieldId("phone")} error={errors.phone}>
             <PhoneInput
               id={fieldId("phone")}
               value={form.phone}
@@ -180,21 +193,26 @@ export default function DemoRequestModal({ onClose }: { onClose: () => void }) {
           </Field>
         </div>
 
-        <Field label="Agency name" htmlFor={fieldId("agencyName")} hint="Optional">
+        <Field
+          label={t("settings.branding.nameLabel")}
+          htmlFor={fieldId("agencyName")}
+          hint={t("forAgencies.demoModal.optionalHintPlain")}
+        >
           <Input
             id={fieldId("agencyName")}
             icon={Building2}
             value={form.agencyName}
             onChange={(e) => setField("agencyName", e.target.value)}
             maxLength={120}
-            placeholder="Your agency"
+            placeholder={t("forAgencies.demoModal.agencyNamePlaceholder")}
           />
         </Field>
 
         <div>
           <p className="mb-2 flex items-center gap-1.5 text-sm font-medium">
             <CalendarClock className="h-4 w-4 text-brand" aria-hidden />
-            When works best for a call? <span className="font-normal text-muted">(optional)</span>
+            {t("forAgencies.demoModal.callTimeQuestion")}{" "}
+            <span className="font-normal text-muted">{t("settings.branding.optional")}</span>
           </p>
           <div className="flex flex-wrap gap-2">
             {SLOT_OPTIONS.map((slot) => {
@@ -218,14 +236,18 @@ export default function DemoRequestModal({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
-        <Field label="Anything else?" htmlFor={fieldId("notes")} hint="Optional">
+        <Field
+          label={t("forAgencies.demoModal.notesLabel")}
+          htmlFor={fieldId("notes")}
+          hint={t("forAgencies.demoModal.optionalHintPlain")}
+        >
           <Textarea
             id={fieldId("notes")}
             value={form.notes}
             onChange={(e) => setField("notes", e.target.value)}
             rows={3}
             maxLength={NOTES_MAX}
-            placeholder="e.g. We're most interested in the WhatsApp automation."
+            placeholder={t("forAgencies.demoModal.notesPlaceholder")}
           />
         </Field>
       </form>

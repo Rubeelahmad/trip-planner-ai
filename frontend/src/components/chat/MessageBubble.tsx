@@ -11,8 +11,8 @@ import ItineraryView, { type EditDayHandler } from "@/components/chat/ItineraryV
 import LeadCaptureModal from "@/components/chat/LeadCaptureModal";
 import RecommendationsPanel from "@/components/chat/RecommendationsPanel";
 import { SelectedFlightCard, SelectedHotelCard } from "@/components/ResultCards";
-import { downloadTripPdf } from "@/lib/pdf";
 import { getStoredLeadInfo, hasCompleteLeadInfo, setStoredLeadInfo, type LeadInfo } from "@/lib/leadInfo";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 // The backend only ever includes `data` on the assistant message that
 // carries the finalized (approved) itinerary — blocked/interrupted replies
@@ -39,6 +39,7 @@ export default function MessageBubble({
   /** "Plan this trip" on a recommendation card. */
   onPlanRecommendation?: (place: string) => void;
 }) {
+  const { t } = useLanguage();
   const isUser = message.role === "user";
   const [showLeadCapture, setShowLeadCapture] = useState(false);
 
@@ -68,7 +69,7 @@ export default function MessageBubble({
           <User className="h-4 w-4" />
         </div>
         <div className="min-w-0 max-w-[85%] sm:max-w-[75%]">
-          <p className="mb-1.5 text-right text-xs font-medium text-muted">You selected</p>
+          <p className="mb-1.5 text-right text-xs font-medium text-muted">{t("chat.youSelected")}</p>
           {message.metadata.selectedFlight && <SelectedFlightCard flight={message.metadata.selectedFlight} />}
           {message.metadata.selectedHotel && <SelectedHotelCard hotel={message.metadata.selectedHotel} />}
         </div>
@@ -82,6 +83,9 @@ export default function MessageBubble({
     const handleLeadSubmit = async (lead: LeadInfo) => {
       setStoredLeadInfo(lead);
       setShowLeadCapture(false);
+      // Lazy-imported — jsPDF is sizeable and only ever needed the moment
+      // someone actually downloads a plan, not on every chat page load.
+      const { downloadTripPdf } = await import("@/lib/pdf");
       const pdfBlob = downloadTripPdf({
         tripRequest: message.metadata?.trip_request,
         data: message.metadata?.data,
@@ -132,7 +136,7 @@ export default function MessageBubble({
             className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted transition hover:border-brand/50 hover:text-brand"
           >
             <Download className="h-3.5 w-3.5" />
-            Download PDF
+            {t("approval.downloadPdf")}
           </button>
           {showLeadCapture && (
             <LeadCaptureModal

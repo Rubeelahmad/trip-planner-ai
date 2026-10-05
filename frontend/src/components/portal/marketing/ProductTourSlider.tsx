@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { IconTile, Section, SectionHeading } from "./LandingSections";
 import Reveal from "./Reveal";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 interface Slide {
   id: string;
@@ -29,36 +30,6 @@ interface Slide {
   render: () => React.ReactNode;
 }
 
-const SLIDES: Slide[] = [
-  {
-    id: "analytics",
-    icon: ChartLine,
-    label: "Visitor analytics",
-    title: "See every visitor, search and top destination",
-    description:
-      "A live dashboard of who's browsing, what they're searching, and where their money's going — so you know exactly which destinations to push.",
-    render: () => <AnalyticsMock />,
-  },
-  {
-    id: "crm",
-    icon: SquareKanban,
-    label: "Leads CRM",
-    title: "Every lead in one pipeline, scored by intent",
-    description:
-      "No more scattered inboxes. Every download, enquiry and WhatsApp chat lands here as a lead you can move from New to Booked.",
-    render: () => <CrmMock />,
-  },
-  {
-    id: "proposals",
-    icon: FileSignature,
-    label: "AI proposals",
-    title: "Priced proposals, drafted for you in seconds",
-    description:
-      "From the flights and hotels already found, the AI drafts budget, comfort and premium options — pick one and send it straight to the traveller.",
-    render: () => <ProposalsMock />,
-  },
-];
-
 /** Auto-advancing showcase of dashboard screens an agency doesn't get to
  * see until they've signed up — analytics, the leads CRM, AI proposals.
  * Every "screen" is a code-built, theme-aware illustration (same
@@ -66,15 +37,43 @@ const SLIDES: Slide[] = [
  * none of the underlying data here is real. Autoplay pauses on
  * hover/focus and is skipped entirely for prefers-reduced-motion. */
 export default function ProductTourSection() {
+  const { t } = useLanguage();
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
+
+  const SLIDES: Slide[] = [
+    {
+      id: "analytics",
+      icon: ChartLine,
+      label: t("forAgencies.productTour.analytics.label"),
+      title: t("forAgencies.productTour.analytics.title"),
+      description: t("forAgencies.productTour.analytics.description"),
+      render: () => <AnalyticsMock />,
+    },
+    {
+      id: "crm",
+      icon: SquareKanban,
+      label: t("forAgencies.productTour.crm.label"),
+      title: t("forAgencies.productTour.crm.title"),
+      description: t("forAgencies.productTour.crm.description"),
+      render: () => <CrmMock />,
+    },
+    {
+      id: "proposals",
+      icon: FileSignature,
+      label: t("forAgencies.productTour.proposals.label"),
+      title: t("forAgencies.productTour.proposals.title"),
+      description: t("forAgencies.productTour.proposals.description"),
+      render: () => <ProposalsMock />,
+    },
+  ];
 
   useEffect(() => {
     if (paused || typeof window === "undefined") return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const id = setInterval(() => setIndex((i) => (i + 1) % SLIDES.length), 4000);
     return () => clearInterval(id);
-  }, [paused]);
+  }, [paused, SLIDES.length]);
 
   const slide = SLIDES[index];
   const go = (delta: number) => setIndex((i) => (i + delta + SLIDES.length) % SLIDES.length);
@@ -83,9 +82,9 @@ export default function ProductTourSection() {
     <Section id="tour" labelledBy="tour-heading">
       <SectionHeading
         id="tour-heading"
-        eyebrow="See it in action"
-        title="What you get behind the scenes"
-        description="Travellers see the planner. You get the dashboard that turns their trips into your bookings."
+        eyebrow={t("forAgencies.productTour.eyebrow")}
+        title={t("forAgencies.productTour.title")}
+        description={t("forAgencies.productTour.description")}
       />
 
       <Reveal
@@ -98,7 +97,7 @@ export default function ProductTourSection() {
         <div
           role="region"
           aria-roledescription="carousel"
-          aria-label="Product screens"
+          aria-label={t("forAgencies.productTour.ariaScreens")}
           className="grid items-center gap-10 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-14"
         >
           {/* Caption + tab list */}
@@ -139,14 +138,14 @@ export default function ProductTourSection() {
             <div className="mt-6 hidden items-center gap-2 sm:flex">
               <button
                 onClick={() => go(-1)}
-                aria-label="Previous screen"
+                aria-label={t("forAgencies.productTour.previousScreen")}
                 className="flex h-9 w-9 items-center justify-center rounded-full border border-border text-muted transition hover:border-brand/40 hover:text-brand"
               >
                 <ArrowLeft className="h-4 w-4" />
               </button>
               <button
                 onClick={() => go(1)}
-                aria-label="Next screen"
+                aria-label={t("forAgencies.productTour.nextScreen")}
                 className="flex h-9 w-9 items-center justify-center rounded-full border border-border text-muted transition hover:border-brand/40 hover:text-brand"
               >
                 <ArrowRight className="h-4 w-4" />
@@ -178,14 +177,14 @@ export default function ProductTourSection() {
             <div className="mt-4 flex items-center justify-center gap-2 sm:hidden">
               <button
                 onClick={() => go(-1)}
-                aria-label="Previous screen"
+                aria-label={t("forAgencies.productTour.previousScreen")}
                 className="flex h-9 w-9 items-center justify-center rounded-full border border-border text-muted"
               >
                 <ArrowLeft className="h-4 w-4" />
               </button>
               <button
                 onClick={() => go(1)}
-                aria-label="Next screen"
+                aria-label={t("forAgencies.productTour.nextScreen")}
                 className="flex h-9 w-9 items-center justify-center rounded-full border border-border text-muted"
               >
                 <ArrowRight className="h-4 w-4" />
@@ -225,17 +224,18 @@ const DESTINATIONS = [
 ];
 
 function AnalyticsMock() {
+  const { t } = useLanguage();
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-3 gap-3">
-        <StatCard icon={Users} label="Visitors (7d)" value="1,284" trend="+18%" />
-        <StatCard icon={Bot} label="AI searches" value="392" trend="+9%" />
-        <StatCard icon={BarChart3} label="Conversion" value="12.4%" trend="+2.1pt" />
+        <StatCard icon={Users} label={t("forAgencies.productTour.mock.visitors7d")} value="1,284" trend="+18%" />
+        <StatCard icon={Bot} label={t("forAgencies.productTour.mock.aiSearches")} value="392" trend="+9%" />
+        <StatCard icon={BarChart3} label={t("forAgencies.productTour.mock.conversion")} value="12.4%" trend="+2.1pt" />
       </div>
       <div className="rounded-xl border border-border bg-surface p-4">
         <p className="mb-3 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">
           <MapPin className="h-3.5 w-3.5" />
-          Top destinations this month
+          {t("forAgencies.productTour.mock.topDestinations")}
         </p>
         <ul className="space-y-2.5">
           {DESTINATIONS.map((d) => (
@@ -255,11 +255,15 @@ function AnalyticsMock() {
   );
 }
 
-const PIPELINE: { stage: string; tone: "brand" | "accent" | "success"; leads: { name: string; trip: string }[] }[] = [
-  { stage: "New", tone: "brand", leads: [{ name: "Amara K.", trip: "Bali · 5d" }, { name: "Farah S.", trip: "Dubai · 3d" }] },
-  { stage: "Contacted", tone: "accent", leads: [{ name: "Omar T.", trip: "Muscat · 4d" }] },
-  { stage: "Quoted", tone: "accent", leads: [{ name: "Lea M.", trip: "Lisbon · 7d" }] },
-  { stage: "Booked", tone: "success", leads: [{ name: "Yusuf A.", trip: "Cairo · 6d" }] },
+const PIPELINE: {
+  stageKey: "new" | "contacted" | "quoted" | "booked";
+  tone: "brand" | "accent" | "success";
+  leads: { name: string; trip: string }[];
+}[] = [
+  { stageKey: "new", tone: "brand", leads: [{ name: "Amara K.", trip: "Bali · 5d" }, { name: "Farah S.", trip: "Dubai · 3d" }] },
+  { stageKey: "contacted", tone: "accent", leads: [{ name: "Omar T.", trip: "Muscat · 4d" }] },
+  { stageKey: "quoted", tone: "accent", leads: [{ name: "Lea M.", trip: "Lisbon · 7d" }] },
+  { stageKey: "booked", tone: "success", leads: [{ name: "Yusuf A.", trip: "Cairo · 6d" }] },
 ];
 
 // Tailwind only picks up class names it can see as literal strings, so a
@@ -272,12 +276,13 @@ const PIPELINE_TONE_BAR: Record<"brand" | "accent" | "success", string> = {
 };
 
 function CrmMock() {
+  const { t } = useLanguage();
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
       {PIPELINE.map((col) => (
-        <div key={col.stage} className="rounded-xl border border-border bg-surface p-2.5">
+        <div key={col.stageKey} className="rounded-xl border border-border bg-surface p-2.5">
           <p className="mb-2 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-muted">
-            {col.stage}
+            {t(`leadStatus.${col.stageKey}`)}
             <span className="rounded-full bg-foreground/8 px-1.5 py-0.5 tabular-nums">{col.leads.length}</span>
           </p>
           <div className="space-y-2">
@@ -295,36 +300,42 @@ function CrmMock() {
   );
 }
 
-const PROPOSALS = [
-  { tier: "Budget", price: "AED 2,450", tone: "border-border", highlight: false },
-  { tier: "Comfort", price: "AED 3,890", tone: "border-brand/50", highlight: true },
-  { tier: "Premium", price: "AED 6,120", tone: "border-border", highlight: false },
+const PROPOSALS: { tierKey: "budget" | "comfort" | "premium"; price: string; tone: string; highlight: boolean }[] = [
+  { tierKey: "budget", price: "AED 2,450", tone: "border-border", highlight: false },
+  { tierKey: "comfort", price: "AED 3,890", tone: "border-brand/50", highlight: true },
+  { tierKey: "premium", price: "AED 6,120", tone: "border-border", highlight: false },
 ];
 
 function ProposalsMock() {
+  const { t } = useLanguage();
+  const TIER_LABELS: Record<"budget" | "comfort" | "premium", string> = {
+    budget: t("forAgencies.productTour.mock.tierBudget"),
+    comfort: t("forAgencies.productTour.mock.tierComfort"),
+    premium: t("forAgencies.productTour.mock.tierPremium"),
+  };
   return (
     <div className="space-y-4">
       <div className="rounded-xl border border-border bg-surface p-3.5">
         <p className="flex items-center gap-1.5 text-[11px] font-semibold text-muted">
           <Bot className="h-3.5 w-3.5 text-accent" />
-          Drafted from your already-found flights &amp; hotels
+          {t("forAgencies.productTour.mock.draftedFrom")}
         </p>
       </div>
       <div className="grid grid-cols-3 gap-2.5">
         {PROPOSALS.map((p) => (
           <div
-            key={p.tier}
+            key={p.tierKey}
             className={clsx(
               "rounded-xl border bg-surface p-3 text-center",
               p.tone,
               p.highlight && "shadow-sm shadow-brand/10 ring-1 ring-brand/20"
             )}
           >
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">{p.tier}</p>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">{TIER_LABELS[p.tierKey]}</p>
             <p className="mt-1.5 text-sm font-bold tabular-nums">{p.price}</p>
             {p.highlight && (
               <span className="mt-1.5 inline-block rounded-full bg-brand/10 px-1.5 py-0.5 text-[9px] font-semibold text-brand">
-                Suggested
+                {t("forAgencies.productTour.mock.suggested")}
               </span>
             )}
           </div>
@@ -336,7 +347,7 @@ function ProposalsMock() {
         className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-brand-foreground shadow-sm"
       >
         <Send className="h-3.5 w-3.5" />
-        Send Comfort proposal on WhatsApp
+        {t("forAgencies.productTour.mock.sendProposal")}
       </button>
     </div>
   );

@@ -135,6 +135,85 @@ async def send_list_menu(
         raise WhatsAppSendError(str(e)) from e
 
 
+_POST_BOOKING_PROMPT = "Anything else I can help you with?"
+_POST_BOOKING_BUTTONS = [("plan_new_trip", "Plan a new trip"), ("all_set", "I'm all set, thanks")]
+
+
+async def send_post_booking_menu(*, phone_number_id: str, access_token: str, to: str) -> None:
+    """Sent right after a booking is confirmed — either the Stripe
+    self-serve "Book now" flow (see stripe_webhook.py) or an agent marking
+    a lead "booked" from the dashboard (see agency.py's update_lead).
+    Deliberately *doesn't* set menu_pending or any other gate: a tap just
+    becomes an ordinary "Selected: ..." message (see _display_text), which
+    falls straight through to a normal AI turn — open-ended enough that the
+    graph can run with "plan a new trip" or just acknowledge "I'm all set"
+    without this module needing to know anything about booking state."""
+    await send_button_menu(
+        phone_number_id=phone_number_id, access_token=access_token, to=to,
+        body_text=_POST_BOOKING_PROMPT, buttons=_POST_BOOKING_BUTTONS,
+    )
+
+
+async def download_whatsapp_media(*, media_id: str, access_token: str) -> tuple[bytes, str] | None:
+    """Two-step Graph API fetch: a webhook only ever hands us a media *id*
+    (see parse_inbound_messages' "audio" kind), never the file itself —
+    resolve that id to a short-lived signed URL + mime type, then download
+    the actual bytes from that URL. Both requests need the same bearer
+    token. Returns None (logged, not raised) on any failure so a flaky
+    download degrades to "please try again" rather than crashing the
+    webhook."""
+    lookup_url = f"{_GRAPH_BASE}/{settings.whatsapp_api_version}/{media_id}"
+    headers = {"Authorization": f"Bearer {access_token}"}
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.get(lookup_url, headers=headers)
+            if resp.status_code >= 400:
+                logger.error("WhatsApp media lookup failed (%s): %s", resp.status_code, resp.text[:500])
+                return None
+            info = resp.json()
+            media_url = info.get("url")
+            mime_type = info.get("mime_type") or "audio/ogg"
+            if not media_url:
+                return None
+            media_resp = await client.get(media_url, headers=headers)
+            if media_resp.status_code >= 400:
+                logger.error("WhatsApp media download failed (%s)", media_resp.status_code)
+                return None
+            return media_resp.content, mime_type
+    except httpx.HTTPError as e:
+        logger.error("WhatsApp media fetch request failed: %s", e)
+        return None
+
+
+async def transcribe_voice_note(*, audio_bytes: bytes, mime_type: str) -> str | None:
+    """Transcribes a WhatsApp voice note via Groq's hosted Whisper endpoint
+    — reuses GROQ_API_KEY (already required for the free LLM tier) rather
+    than needing a separate transcription provider/key. Returns None (not
+    raises) on any failure — no key configured, a network error, or Groq
+    rejecting the request — so a transcription hiccup degrades to "please
+    type instead" rather than crashing the webhook."""
+    if not settings.groq_api_key:
+        logger.warning("Voice note received but GROQ_API_KEY is not set — cannot transcribe")
+        return None
+    ext = (mime_type.split("/")[-1].split(";")[0] or "ogg").strip() or "ogg"
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+                data={"model": "whisper-large-v3-turbo"},
+                files={"file": (f"voice.{ext}", audio_bytes, mime_type)},
+            )
+        if resp.status_code >= 400:
+            logger.error("Groq transcription failed (%s): %s", resp.status_code, resp.text[:500])
+            return None
+        text = (resp.json().get("text") or "").strip()
+        return text or None
+    except httpx.HTTPError as e:
+        logger.error("Groq transcription request failed: %s", e)
+        return None
+
+
 def verify_signature(app_secret: str, payload: bytes, signature_header: str | None) -> bool:
     """Checks Meta's `X-Hub-Signature-256` header (`sha256=<hexdigest>`)
     against an HMAC of the raw request body, keyed by the agency's Meta
@@ -158,8 +237,13 @@ def parse_inbound_messages(payload: dict) -> list[dict]:
     multiple entries/changes/messages per request and also delivers
     non-message events (delivery/read receipts, which have a "statuses"
     key instead of "messages") through the same webhook — those are
-    silently skipped here, not errors. Other message types (image,
-    location, ...) are skipped for now rather than guessed at.
+    silently skipped here, not errors. A voice note collapses to
+    {..., kind: "audio", audio_id} — the id of a Graph API media object,
+    downloaded and transcribed by the caller (see
+    routers/whatsapp.py's _transcribe_voice_note_message) rather than
+    here, since that needs the channel's access token this function
+    doesn't have. Other message types (image, location, ...) are still
+    skipped for now rather than guessed at.
     """
     out: list[dict] = []
     for entry in payload.get("entry", []):
@@ -190,6 +274,11 @@ def parse_inbound_messages(payload: dict) -> list[dict]:
                         **base, "kind": "button",
                         "button_id": button_reply["id"], "button_title": button_reply.get("title") or button_reply["id"],
                     })
+                elif msg.get("type") == "audio":
+                    audio = msg.get("audio") or {}
+                    if not audio.get("id"):
+                        continue
+                    out.append({**base, "kind": "audio", "audio_id": audio["id"]})
     return out
 
 
@@ -266,7 +355,51 @@ def _hotel_option_line(opt: dict[str, Any]) -> str:
     return f"{name} — {price}{tag}"
 
 
-def format_interrupt_message(payload: dict[str, Any]) -> str:
+def selection_list_rows(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Builds WhatsApp list-menu rows (id, title, description) from a
+    flight_selection/hotel_selection interrupt payload, for send_list_menu
+    — lets the traveler tap their choice like a real WhatsApp menu instead
+    of typing a number. Row id is the option's own option_id verbatim, so
+    the tap comes back as an exact match (see routers/whatsapp.py's
+    _run_ai_and_reply raw_option_id handling) rather than needing to
+    re-parse free text."""
+    kind = payload.get("type")
+    rows: list[tuple[str, str, str]] = []
+    for opt in payload.get("options") or []:
+        option_id = opt.get("option_id")
+        if option_id is None:
+            continue
+        labels = opt.get("labels") or []
+        if kind == "flight_selection":
+            title = f"{opt.get('currency', '')} {opt.get('price', '?')}".strip()
+            carrier = None
+            itineraries = opt.get("itineraries") or []
+            if itineraries:
+                segments = itineraries[0].get("segments") or []
+                if segments:
+                    carrier = segments[0].get("carrier")
+            desc = ", ".join(labels) if labels else (f"Carrier {carrier}" if carrier else "Flight option")
+        else:
+            title = str(opt.get("name") or "Hotel")
+            price = f"{opt.get('currency', '')} {opt.get('price', '?')}".strip()
+            desc = f"{price} · {', '.join(labels)}" if labels else price
+        rows.append((str(option_id), title or "Option", desc or "Option"))
+    return rows
+
+
+def _itinerary_preview(itinerary: str) -> str:
+    """A one-line teaser (the intro sentence before the first `## Day`
+    heading, or the first ~160 characters if that heading is missing) —
+    never the full day-by-day text. Pairs with a link to the real thing
+    (a PDF when one was generated, otherwise the live planner) rather than
+    ever pasting the whole itinerary into a WhatsApp message."""
+    if not itinerary:
+        return "Your itinerary is ready!"
+    head = itinerary.strip().split("\n## ", 1)[0].strip()
+    return (head[:160].rstrip() + "…") if len(head) > 160 else (head or "Your itinerary is ready!")
+
+
+def format_interrupt_message(payload: dict[str, Any], continue_url: str | None = None) -> str:
     """Renders a LangGraph interrupt as WhatsApp-native plain text — the
     same information the web widget shows as tappable flight/hotel cards or
     approve/reject buttons, degraded to a numbered list or a yes/no prompt.
@@ -291,8 +424,13 @@ def format_interrupt_message(payload: dict[str, Any]) -> str:
         return "\n".join(lines)
 
     if kind == "approval":
-        itinerary = str(payload.get("itinerary") or "Your itinerary is ready.")
-        lines.append(itinerary[:3000])
+        # Never paste the full day-by-day plan into a WhatsApp message —
+        # a short preview plus a link to the real thing (ideally the PDF
+        # from _build_approval_reply, but this is also the fallback when
+        # that fails, so the link may be the live planner instead).
+        lines.append(_itinerary_preview(str(payload.get("itinerary") or "")))
+        if continue_url:
+            lines.append(f"\nView your full day-by-day plan: {continue_url}")
         lines.append("\nReply “yes” to confirm, or tell me what you'd like to change.")
         return "\n".join(lines)
 
@@ -354,17 +492,54 @@ def parse_booking_choice(text: str) -> str | None:
     return None
 
 
+# A deliberate, unambiguous sign-off — not just "thanks" on its own (too
+# common mid-conversation, e.g. "thanks, what about hotels?") but a short
+# message that's ONLY a sign-off, nothing else being asked. Kept
+# conservative on purpose: a false positive interrupts someone mid-task
+# with "how was your experience", which is worse than occasionally missing
+# a real goodbye and just letting the conversation go idle instead.
+_CLOSING_RE = re.compile(
+    r"^\s*(?:(?:thanks?( you)?|thank you( so much)?|that'?s all( for now)?|nothing else|"
+    r"i'?m (good|all set|all done)|all set|bye|goodbye|see ya|cheers)[,.!\s]*)+$",
+    re.IGNORECASE,
+)
+
+FEEDBACK_PROMPT = (
+    "Before you go — on a scale of 1-5, how was your experience with us today? "
+    "Just reply with a number (feel free to add a comment too)!"
+)
+FEEDBACK_THANKS = "Thanks so much for the feedback — it really helps us improve! 🙏"
+
+_FEEDBACK_RATING_RE = re.compile(r"\b([1-5])\b")
+
+
+def is_closing_message(text: str) -> bool:
+    return bool(_CLOSING_RE.match(text.strip()))
+
+
+def parse_feedback_reply(text: str) -> tuple[int | None, str]:
+    """Reads a traveler's reply to FEEDBACK_PROMPT: a leading/standalone
+    1-5 rating, plus whatever's left over as a free-text comment. Neither
+    is required — "5" alone, "meh, hotel pick was off" alone, or both
+    together ("4, great service but slow replies") all store something
+    rather than being dropped for not matching a strict format."""
+    match = _FEEDBACK_RATING_RE.search(text)
+    rating = int(match.group(1)) if match else None
+    comment = (text[: match.start()] + text[match.end() :]).strip(" ,.!-") if match else text.strip()
+    return rating, comment[:1000]
+
+
 def reply_text_from_turn_result(result: dict[str, Any], continue_url: str) -> str:
     """WhatsApp only gets plain text — no flight/hotel selection cards, no
     approve/reject buttons, so any interrupt is rendered as a numbered list
     or yes/no prompt via format_interrupt_message instead of handing off to
     the full web app."""
     if result.get("status") == "interrupted":
-        return format_interrupt_message(result.get("interrupt") or {})
+        return format_interrupt_message(result.get("interrupt") or {}, continue_url)
     reply = result.get("reply") or "Something went wrong — please try again."
-    if len(reply) > 3500:
+    if len(reply) > 600:
         return (
-            reply[:1500].rstrip()
-            + f"\n\n… your full itinerary is easier to read in the full planner: {continue_url}"
+            _itinerary_preview(reply)
+            + f"\n\nView the full details here: {continue_url}"
         )
     return reply

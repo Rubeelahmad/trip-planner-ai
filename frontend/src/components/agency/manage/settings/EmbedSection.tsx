@@ -16,38 +16,38 @@ import {
 import { Card, CardHeader, CopyField, Field, Input, Select, Tabs } from "@/components/ui";
 import type { Agency } from "@/lib/b2bApi";
 import { ExternalLinkButton, htmlAttr, NumberedSteps } from "@/components/agency/manage/shared";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 type EmbedTab = "button" | "inline" | "links";
 
 const DEFAULT_LABEL = "Plan with AI";
 
-const LINKS: { path: string; label: string; detail: string; icon: LucideIcon }[] = [
-  { path: "/", label: "AI trip planner", detail: "Chat with your AI planner", icon: Sparkles },
-  { path: "/flights", label: "Flights", detail: "Flight search tab", icon: Plane },
-  { path: "/hotels", label: "Hotels", detail: "Hotel search tab", icon: BedDouble },
-  { path: "/packages", label: "Packages", detail: "Your approved packages", icon: Package },
-];
-
-const SCRIPT_OPTIONS: { name: string; value: string; detail: string }[] = [
-  { name: "data-agency", value: "required", detail: "Your public key — identifies your planner." },
-  { name: "data-color", value: "#rrggbb", detail: "Button colour. Missing or invalid values fall back to Plan To Travel pink." },
-  { name: "data-label", value: "text", detail: `Button text. Defaults to “${DEFAULT_LABEL}”.` },
-  { name: "data-position", value: "right | left", detail: "Which bottom corner the button sits in. Defaults to right." },
-];
-
-function SnippetBlock({ label, value, previewHref }: { label: string; value: string; previewHref: string }) {
+function SnippetBlock({ label, value, previewHref, copyLabel, previewLabel }: { label: string; value: string; previewHref: string; copyLabel: string; previewLabel: string }) {
   return (
     <div>
       <div className="mb-1.5 flex items-center justify-between gap-3">
         <span className="text-xs font-semibold text-foreground/80">{label}</span>
-        <ExternalLinkButton href={previewHref}>Preview</ExternalLinkButton>
+        <ExternalLinkButton href={previewHref}>{previewLabel}</ExternalLinkButton>
       </div>
-      <CopyField value={value} label="Copy code" />
+      <CopyField value={value} label={copyLabel} />
     </div>
   );
 }
 
 export default function EmbedSection({ agency }: { agency: Agency }) {
+  const { t } = useLanguage();
+  const LINKS: { path: string; label: string; detail: string; icon: LucideIcon }[] = [
+    { path: "/", label: t("settings.embed.linkAiPlanner"), detail: t("settings.embed.linkAiPlannerDetail"), icon: Sparkles },
+    { path: "/flights", label: t("nav.flights"), detail: t("settings.embed.linkFlightsDetail"), icon: Plane },
+    { path: "/hotels", label: t("nav.hotels"), detail: t("settings.embed.linkHotelsDetail"), icon: BedDouble },
+    { path: "/packages", label: t("nav.packages"), detail: t("settings.embed.linkPackagesDetail"), icon: Package },
+  ];
+  const SCRIPT_OPTIONS: { name: string; value: string; detail: string }[] = [
+    { name: "data-agency", value: "required", detail: t("settings.embed.optAgencyDetail") },
+    { name: "data-color", value: "#rrggbb", detail: t("settings.embed.optColorDetail") },
+    { name: "data-label", value: "text", detail: t("settings.embed.optLabelDetail").replace("{default}", DEFAULT_LABEL) },
+    { name: "data-position", value: "right | left", detail: t("settings.embed.optPositionDetail") },
+  ];
   const ids = useId();
   const [tab, setTab] = useState<EmbedTab>("button");
   const [label, setLabel] = useState(DEFAULT_LABEL);
@@ -71,8 +71,8 @@ export default function EmbedSection({ agency }: { agency: Agency }) {
     <Card>
       <CardHeader
         icon={Code2}
-        title="Add the AI planner to your website"
-        description="Pick how travellers reach your branded planner. Every option uses your public key, so all visits, searches and leads land in this dashboard."
+        title={t("settings.embed.title")}
+        description={t("settings.embed.description")}
       />
 
       <Tabs
@@ -84,32 +84,31 @@ export default function EmbedSection({ agency }: { agency: Agency }) {
             value: "button",
             label: (
               <>
-                <MousePointerClick className="h-3.5 w-3.5" /> Floating button
+                <MousePointerClick className="h-3.5 w-3.5" /> {t("settings.embed.tabButton")}
                 <span
                   className={clsx(
                     "hidden rounded-full px-1.5 py-px text-[10px] font-semibold sm:inline",
                     tab === "button" ? "bg-white/25" : "bg-brand/10 text-brand"
                   )}
                 >
-                  Recommended
+                  {t("settings.embed.tabRecommended")}
                 </span>
               </>
             ),
           },
-          { value: "inline", label: (<><PanelsTopLeft className="h-3.5 w-3.5" /> Inline embed</>) },
-          { value: "links", label: (<><Link2 className="h-3.5 w-3.5" /> Direct links</>) },
+          { value: "inline", label: (<><PanelsTopLeft className="h-3.5 w-3.5" /> {t("settings.embed.tabInline")}</>) },
+          { value: "links", label: (<><Link2 className="h-3.5 w-3.5" /> {t("settings.embed.tabLinks")}</>) },
         ]}
       />
 
       {tab === "button" && (
         <div className="space-y-5" role="tabpanel">
           <p className="max-w-2xl text-sm text-muted">
-            Adds a “{buttonLabel}” button to the bottom corner of every page. Travellers tap it to open your planner —
-            with the Flights, Hotels and Packages tabs — in a panel over your site, full-screen on phones.
+            {t("settings.embed.buttonTabIntro").replace("{label}", buttonLabel)}
           </p>
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <Field label="Button label" htmlFor={`${ids}-label`} hint="Keep it short — two or three words.">
+            <Field label={t("settings.embed.buttonLabelField")} htmlFor={`${ids}-label`} hint={t("settings.embed.buttonLabelHint")}>
               <Input
                 id={`${ids}-label`}
                 value={label}
@@ -118,17 +117,17 @@ export default function EmbedSection({ agency }: { agency: Agency }) {
                 placeholder={DEFAULT_LABEL}
               />
             </Field>
-            <Field label="Position" htmlFor={`${ids}-position`}>
+            <Field label={t("settings.embed.positionLabel")} htmlFor={`${ids}-position`}>
               <Select
                 id={`${ids}-position`}
                 value={position}
                 onChange={(e) => setPosition(e.target.value === "left" ? "left" : "right")}
               >
-                <option value="right">Bottom right</option>
-                <option value="left">Bottom left</option>
+                <option value="right">{t("settings.embed.bottomRight")}</option>
+                <option value="left">{t("settings.embed.bottomLeft")}</option>
               </Select>
             </Field>
-            <Field label="Colour" hint="From your branding below.">
+            <Field label={t("settings.embed.colorLabel")} hint={t("settings.embed.colorHint")}>
               <div className="flex h-10 items-center gap-2.5 rounded-xl border border-border bg-background px-3">
                 <span className="h-5 w-5 rounded-md border border-black/10" style={{ background: agency.brand_color }} />
                 <span className="font-mono text-xs">{agency.brand_color}</span>
@@ -136,23 +135,22 @@ export default function EmbedSection({ agency }: { agency: Agency }) {
             </Field>
           </div>
 
-          <SnippetBlock label="Your snippet" value={scriptSnippet} previewHref={plannerUrl} />
+          <SnippetBlock label={t("settings.embed.yourSnippet")} value={scriptSnippet} previewHref={plannerUrl} copyLabel={t("settings.embed.copyCode")} previewLabel={t("settings.embed.preview")} />
 
           <NumberedSteps
             steps={[
-              <>Copy the snippet above.</>,
+              <>{t("settings.embed.step1Copy")}</>,
               <>
-                Paste it just before the closing <code className="font-mono text-[11px]">&lt;/body&gt;</code> tag — or
-                in your site builder&apos;s &ldquo;custom code&rdquo; / footer scripts setting — so it loads on every page.
+                {t("settings.embed.step2Paste")} <code className="font-mono text-[11px]">&lt;/body&gt;</code> {t("settings.embed.step2PasteSuffix")}
               </>,
               <>
-                Publish your site. The button appears in the bottom-{position} corner and opens your planner in a panel.
+                {t("settings.embed.step3Publish").replace("{position}", position)}
               </>,
             ]}
           />
 
           <div className="rounded-xl border border-border">
-            <p className="border-b border-border px-4 py-2.5 text-xs font-semibold">Snippet options</p>
+            <p className="border-b border-border px-4 py-2.5 text-xs font-semibold">{t("settings.embed.snippetOptionsHeading")}</p>
             <dl className="divide-y divide-border">
               {SCRIPT_OPTIONS.map((opt) => (
                 <div key={opt.name} className="grid gap-1 px-4 py-2.5 text-xs sm:grid-cols-[180px_1fr] sm:gap-4">
@@ -171,17 +169,15 @@ export default function EmbedSection({ agency }: { agency: Agency }) {
       {tab === "inline" && (
         <div className="space-y-5" role="tabpanel">
           <p className="max-w-2xl text-sm text-muted">
-            Shows the full planner inside one of your pages — ideal for a dedicated &ldquo;Plan your trip&rdquo; page. It
-            adapts to the width of the space you give it.
+            {t("settings.embed.inlineIntro")}
           </p>
-          <SnippetBlock label="Your embed code" value={iframeSnippet} previewHref={plannerUrl} />
+          <SnippetBlock label={t("settings.embed.yourEmbedCode")} value={iframeSnippet} previewHref={plannerUrl} copyLabel={t("settings.embed.copyCode")} previewLabel={t("settings.embed.preview")} />
           <NumberedSteps
             steps={[
-              <>Copy the embed code above.</>,
-              <>On the page where the planner should appear, add an HTML or &ldquo;embed&rdquo; block and paste the code.</>,
+              <>{t("settings.embed.inlineStep1")}</>,
+              <>{t("settings.embed.inlineStep2")}</>,
               <>
-                Publish. Need more or less room? Change <code className="font-mono text-[11px]">height:760px</code> in the
-                code.
+                {t("settings.embed.inlineStep3")} <code className="font-mono text-[11px]">height:760px</code> {t("settings.embed.inlineStep3Suffix")}
               </>,
             ]}
           />
@@ -191,8 +187,7 @@ export default function EmbedSection({ agency }: { agency: Agency }) {
       {tab === "links" && (
         <div className="space-y-5" role="tabpanel">
           <p className="max-w-2xl text-sm text-muted">
-            Share these links in emails, social bios, WhatsApp chats or QR codes. Each one opens your branded planner on
-            that tab.
+            {t("settings.embed.linksIntro")}
           </p>
           <ul className="space-y-3">
             {LINKS.map((link) => {
@@ -207,18 +202,18 @@ export default function EmbedSection({ agency }: { agency: Agency }) {
                       <span className="truncate">{link.label}</span>
                       <span className="hidden truncate text-xs font-normal text-muted sm:inline">· {link.detail}</span>
                     </p>
-                    <ExternalLinkButton href={url} iconOnly label={`Preview ${link.label} link`} />
+                    <ExternalLinkButton href={url} iconOnly label={t("settings.embed.previewLinkLabel").replace("{label}", link.label)} />
                   </div>
-                  <CopyField value={url} label="Copy link" />
+                  <CopyField value={url} label={t("settings.embed.copyLink")} />
                 </li>
               );
             })}
           </ul>
           <NumberedSteps
             steps={[
-              <>Pick the tab you want travellers to land on.</>,
-              <>Copy its link and paste it into your email, post, bio or WhatsApp message.</>,
-              <>Visitors, searches and leads from these links show up in this dashboard, just like your website traffic.</>,
+              <>{t("settings.embed.linksStep1")}</>,
+              <>{t("settings.embed.linksStep2")}</>,
+              <>{t("settings.embed.linksStep3")}</>,
             ]}
           />
         </div>

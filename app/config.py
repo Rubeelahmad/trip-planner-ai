@@ -125,6 +125,19 @@ class Settings(BaseSettings):
     whatsapp_webhook_verify_token: str = ""
     whatsapp_token_encryption_key: str = ""
     whatsapp_api_version: str = "v21.0"
+    # A staff member handing a WhatsApp conversation to themselves (tapping
+    # "Talk to an agent", or taking over from the dashboard) is meant to be
+    # temporary — but if nobody actually follows up, the traveler is left
+    # talking to permanent silence with no way back to the AI. After this
+    # many minutes with the traveler's latest message still unanswered by a
+    # human, the conversation is automatically handed back to the AI — both
+    # reactively (their next message triggers it) and proactively (a
+    # background sweep checks every minute, so even a traveler who never
+    # follows up still eventually gets a reply). Set to 0 to disable and
+    # require a human to always hand it back manually. This does not affect
+    # a human's own ability to reply — they can always respond manually at
+    # any time regardless of this setting.
+    whatsapp_takeover_auto_release_minutes: int = 5
 
     # --- B2B platform: demo-request notifications ---
     # Fires when an agency submits "Request a demo" on the landing page.

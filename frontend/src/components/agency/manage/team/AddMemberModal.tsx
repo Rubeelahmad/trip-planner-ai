@@ -6,21 +6,26 @@ import { Button, ErrorNotice, Field, Input, Modal, Select } from "@/components/u
 import { useMutation } from "@/lib/useApi";
 import { agencyApi, type TeamMember } from "@/lib/b2bApi";
 import { CopyTextButton, isValidEmail } from "@/components/agency/manage/shared";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 type MemberRole = "agency_admin" | "agency_agent";
 
-export const ROLE_INFO: Record<MemberRole, { label: string; summary: string; detail: string }> = {
-  agency_agent: {
-    label: "Agent",
-    summary: "View-only",
-    detail: "Can view visitors, leads, activity and reports. Can't change billing, packages, branding or the team.",
-  },
-  agency_admin: {
-    label: "Admin",
-    summary: "Full access",
-    detail: "Full access, including billing, packages, branding and the team.",
-  },
-};
+/** Role labels/descriptions, translated — called from inside a component
+ * (with that component's own `t`) since this isn't a hook itself. */
+export function getRoleInfo(t: (key: string) => string): Record<MemberRole, { label: string; summary: string; detail: string }> {
+  return {
+    agency_agent: {
+      label: t("team.roleAgentLabel"),
+      summary: t("team.roleAgentSummary"),
+      detail: t("team.roleAgentDetail"),
+    },
+    agency_admin: {
+      label: t("team.roleAdminLabel"),
+      summary: t("team.roleAdminSummary"),
+      detail: t("team.roleAdminDetail"),
+    },
+  };
+}
 
 // No look-alike characters (0/O, 1/l/I) so the password is easy to read out or retype.
 const PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
@@ -44,18 +49,18 @@ interface Values {
 
 const EMPTY: Values = { name: "", email: "", role: "agency_agent", password: "" };
 
-function validate(v: Values) {
+function validate(v: Values, t: (key: string) => string) {
   const errors: Partial<Record<FieldName, string>> = {};
   const name = v.name.trim();
-  if (!name) errors.name = "Enter their full name.";
-  else if (name.length < 2) errors.name = "Use at least 2 characters.";
-  else if (name.length > 120) errors.name = "Keep the name to 120 characters or fewer.";
+  if (!name) errors.name = t("team.errNameRequired");
+  else if (name.length < 2) errors.name = t("team.errNameTooShort");
+  else if (name.length > 120) errors.name = t("team.errNameTooLong");
   const email = v.email.trim().toLowerCase();
-  if (!email) errors.email = "Enter the email they'll sign in with.";
-  else if (!isValidEmail(email)) errors.email = "Enter a valid email address.";
-  if (!v.password) errors.password = "Set a temporary password, or generate one.";
-  else if (v.password.length < 8) errors.password = "Use at least 8 characters.";
-  else if (v.password.length > 200) errors.password = "That password is too long.";
+  if (!email) errors.email = t("team.errEmailRequired");
+  else if (!isValidEmail(email)) errors.email = t("team.errEmailInvalid");
+  if (!v.password) errors.password = t("team.errPasswordRequired");
+  else if (v.password.length < 8) errors.password = t("team.errPasswordTooShort");
+  else if (v.password.length > 200) errors.password = t("team.errPasswordTooLong");
   return { errors, name, email };
 }
 
@@ -66,6 +71,8 @@ export default function AddMemberModal({
   onClose: () => void;
   onAdded: (member: TeamMember) => void;
 }) {
+  const { t } = useLanguage();
+  const ROLE_INFO = getRoleInfo(t);
   const uid = useId();
   const formId = `${uid}-form`;
   const [values, setValues] = useState<Values>(EMPTY);
@@ -75,9 +82,9 @@ export default function AddMemberModal({
   const [created, setCreated] = useState<{ member: TeamMember; password: string } | null>(null);
   const add = useMutation(agencyApi.addTeamMember);
 
-  const { errors, name, email } = validate(values);
+  const { errors, name, email } = validate(values, t);
   const show = (f: FieldName) => (submitted || touched[f] ? errors[f] ?? null : null);
-  const blur = (f: FieldName) => () => setTouched((t) => ({ ...t, [f]: true }));
+  const blur = (f: FieldName) => () => setTouched((prev) => ({ ...prev, [f]: true }));
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -106,22 +113,22 @@ export default function AddMemberModal({
     const origin = typeof window !== "undefined" ? window.location.origin : "";
     const loginUrl = `${origin}/login`;
     const details = [
-      `Sign in to your Plan To Travel agency dashboard`,
-      `Sign-in page: ${loginUrl}`,
-      `Email: ${created.member.email}`,
-      `Temporary password: ${created.password}`,
+      t("team.signInToDashboard"),
+      `${t("team.signInPagePrefix")} ${loginUrl}`,
+      `${t("team.emailPrefix")} ${created.member.email}`,
+      `${t("team.temporaryPasswordPrefix")} ${created.password}`,
     ].join("\n");
     return (
       <Modal
         open
         onClose={onClose}
-        title="Team member added"
+        title={t("team.addedTitle")}
         footer={
           <>
             <Button variant="secondary" icon={UserPlus} onClick={addAnother}>
-              Add another
+              {t("team.addAnother")}
             </Button>
-            <Button onClick={onClose}>Done</Button>
+            <Button onClick={onClose}>{t("team.done")}</Button>
           </>
         }
       >
@@ -130,34 +137,34 @@ export default function AddMemberModal({
             <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" />
             <div className="text-sm">
               <p className="font-semibold text-success">
-                {created.member.full_name} can sign in now as {ROLE_INFO[created.member.role as MemberRole]?.label ?? "a member"}.
+                {t("team.canSignInNow")
+                  .replace("{name}", created.member.full_name)
+                  .replace("{role}", ROLE_INFO[created.member.role as MemberRole]?.label ?? t("team.aMember"))}
               </p>
-              <p className="mt-0.5 text-foreground/75">
-                Share these details securely — in person or through a password manager, not in a public channel.
-              </p>
+              <p className="mt-0.5 text-foreground/75">{t("team.shareSecurely")}</p>
             </div>
           </div>
 
           <div className="rounded-xl border border-border bg-background">
             <dl className="divide-y divide-border text-sm">
               <div className="flex flex-col gap-0.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                <dt className="text-xs text-muted">Sign-in page</dt>
+                <dt className="text-xs text-muted">{t("team.signInPage")}</dt>
                 <dd className="break-all font-medium">{loginUrl}</dd>
               </div>
               <div className="flex flex-col gap-0.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                <dt className="text-xs text-muted">Email</dt>
+                <dt className="text-xs text-muted">{t("team.emailLabel")}</dt>
                 <dd className="break-all font-medium">{created.member.email}</dd>
               </div>
               <div className="flex flex-col gap-0.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                <dt className="text-xs text-muted">Temporary password</dt>
+                <dt className="text-xs text-muted">{t("team.temporaryPasswordLabel")}</dt>
                 <dd className="break-all font-mono font-semibold">{created.password}</dd>
               </div>
             </dl>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-[11px] text-muted">This password isn&apos;t shown again once you close this window.</p>
-            <CopyTextButton value={details} label="Copy sign-in details" />
+            <p className="text-[11px] text-muted">{t("team.passwordNotShownAgain")}</p>
+            <CopyTextButton value={details} label={t("team.copySignInDetails")} />
           </div>
         </div>
       </Modal>
@@ -168,21 +175,21 @@ export default function AddMemberModal({
     <Modal
       open
       onClose={close}
-      title="Add a team member"
-      description="They get their own sign-in to this dashboard."
+      title={t("team.addModalTitle")}
+      description={t("team.addModalDescription")}
       footer={
         <>
           <Button variant="secondary" onClick={close} disabled={add.busy}>
-            Cancel
+            {t("common.cancel")}
           </Button>
           <Button type="submit" form={formId} icon={UserPlus} loading={add.busy}>
-            Add member
+            {t("team.addMember")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} noValidate className="space-y-4">
-        <Field label="Full name" htmlFor={`${uid}-name`} error={show("name")}>
+        <Field label={t("team.fieldFullName")} htmlFor={`${uid}-name`} error={show("name")}>
           <Input
             id={`${uid}-name`}
             icon={UserRound}
@@ -196,7 +203,7 @@ export default function AddMemberModal({
           />
         </Field>
 
-        <Field label="Email" htmlFor={`${uid}-email`} error={show("email")} hint="They'll use this to sign in.">
+        <Field label={t("team.emailLabel")} htmlFor={`${uid}-email`} error={show("email")} hint={t("team.emailHint")}>
           <Input
             id={`${uid}-email`}
             icon={Mail}
@@ -209,7 +216,7 @@ export default function AddMemberModal({
           />
         </Field>
 
-        <Field label="Role" htmlFor={`${uid}-role`} hint={ROLE_INFO[values.role].detail}>
+        <Field label={t("team.fieldRole")} htmlFor={`${uid}-role`} hint={ROLE_INFO[values.role].detail}>
           <Select
             id={`${uid}-role`}
             value={values.role}
@@ -227,10 +234,10 @@ export default function AddMemberModal({
         </Field>
 
         <Field
-          label="Temporary password"
+          label={t("team.temporaryPasswordLabel")}
           htmlFor={`${uid}-password`}
           error={show("password")}
-          hint="At least 8 characters. You'll see it once more after adding them, to share."
+          hint={t("team.passwordHint")}
         >
           <div className="flex gap-2">
             <div className="relative min-w-0 flex-1">
@@ -249,7 +256,7 @@ export default function AddMemberModal({
               <button
                 type="button"
                 onClick={() => setShowPassword((s) => !s)}
-                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-label={showPassword ? t("team.hidePassword") : t("team.showPassword")}
                 aria-pressed={showPassword}
                 className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-muted transition hover:bg-foreground/5 hover:text-foreground"
               >
@@ -263,10 +270,10 @@ export default function AddMemberModal({
               onClick={() => {
                 setValues((v) => ({ ...v, password: generatePassword() }));
                 setShowPassword(true);
-                setTouched((t) => ({ ...t, password: true }));
+                setTouched((prev) => ({ ...prev, password: true }));
               }}
             >
-              Generate
+              {t("team.generate")}
             </Button>
           </div>
         </Field>
