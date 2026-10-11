@@ -1,20 +1,169 @@
 """Chat-model factory.
 
-Defaults to Groq's free tier running Llama 3.3 70B — fast, genuinely free
-for moderate volume, and strong enough for tool-use/routing/extraction.
-Set LLM_PROVIDER=openai (+ OPENAI_API_KEY) to swap providers without
-touching any agent code, since every node only depends on the LangChain
-`BaseChatModel` interface returned here.
+Defaults to Groq's free tier (fast, genuinely free for moderate volume,
+and strong enough for tool-use/routing/extraction). Set LLM_PROVIDER=openai
+(+ OPENAI_API_KEY) to swap providers without touching any agent code,
+since every node only depends on the `.ainvoke`/`.bind_tools`/
+`.with_structured_output` interface returned here.
+
+When BOTH GROQ_API_KEY and OPENAI_API_KEY are set, get_llm() returns a
+_FallbackChatModel instead of a single provider: every call tries the
+configured primary provider (LLM_PROVIDER) first and only reaches for the
+paid one on an actual rate-limit error from the free one — so normal
+operation costs nothing extra, and a Groq rate-limit mid-production
+degrades to "a bit more expensive for a minute" instead of a failed turn.
+Set LLM_FALLBACK_ENABLED=false to disable this and hard-fail instead (e.g.
+if you deliberately don't want to risk incurring any OpenAI cost).
 """
+import logging
+import re
+import time
 from functools import lru_cache
 
 from langchain_core.language_models import BaseChatModel
 
 from app.config import settings
 
+logger = logging.getLogger("trip_planner.llm")
+
 
 class LLMNotConfigured(RuntimeError):
     pass
+
+
+def _model_for(provider: str) -> str:
+    if settings.llm_model:
+        return settings.llm_model
+    return "openai/gpt-oss-120b" if provider == "groq" else "gpt-4o-mini"
+
+
+def _build_model(provider: str, temperature: float) -> BaseChatModel:
+    if provider == "groq":
+        from langchain_groq import ChatGroq
+
+        return ChatGroq(api_key=settings.groq_api_key, model=_model_for("groq"), temperature=temperature)
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(api_key=settings.openai_api_key, model=_model_for("openai"), temperature=temperature)
+
+
+# Process-local — which provider recently rate-limited, and until when to
+# skip straight past it rather than re-trying (and losing a few hundred ms
+# to another 429) before its per-minute window has had a chance to reset.
+_rate_limited_until: dict[str, float] = {}
+# Only used when the error response doesn't tell us the real reset time
+# (see _cooldown_seconds below) — a conservative guess, not the normal case.
+_RATE_LIMIT_FALLBACK_COOLDOWN_SECONDS = 60
+
+_DURATION_RE = re.compile(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+)ms)?$")
+
+
+def _parse_duration_header(value: str) -> float | None:
+    """Groq/OpenAI's own rate-limit headers (`x-ratelimit-reset-tokens` /
+    `-requests`) spell out exactly how long until that specific bucket
+    refills — e.g. "2m52.8s" or "577ms" — far more precise than a blind
+    guess, since the real wait ranges from under a second (barely over
+    the limit) to minutes (truly exhausted). Returns None for a value
+    that doesn't match this format at all, so the caller can fall through
+    to retry-after or the flat guess."""
+    match = _DURATION_RE.match(value.strip())
+    if not match or not any(match.groups()):
+        return None
+    hours, minutes, seconds, millis = match.groups()
+    return (
+        (float(hours) if hours else 0.0) * 3600
+        + (float(minutes) if minutes else 0.0) * 60
+        + (float(seconds) if seconds else 0.0)
+        + (float(millis) if millis else 0.0) / 1000
+    )
+
+
+def _cooldown_seconds(exc: Exception) -> float:
+    """Reads the real wait time off the 429 response when it's there —
+    `Retry-After` first (the HTTP-standard header), then Groq/OpenAI's own
+    reset-time headers — and only falls back to a flat guess if neither is
+    present or parseable."""
+    headers = getattr(getattr(exc, "response", None), "headers", None)
+    if headers:
+        retry_after = headers.get("retry-after")
+        if retry_after is not None:
+            try:
+                return _clamp(float(retry_after))
+            except ValueError:
+                pass
+        for key in ("x-ratelimit-reset-tokens", "x-ratelimit-reset-requests"):
+            parsed = _parse_duration_header(headers.get(key, ""))
+            if parsed is not None:
+                return _clamp(parsed)
+    return _RATE_LIMIT_FALLBACK_COOLDOWN_SECONDS
+
+
+def _clamp(seconds: float) -> float:
+    # A near-zero reset (we were barely over the limit) isn't worth
+    # retrying the same provider for — still costs a cooldown so the next
+    # call doesn't immediately re-hit the same 429. A multi-minute reset
+    # (daily/hourly cap, not a per-minute bucket) is capped so one unlucky
+    # header value can't strand a provider for an unreasonable stretch.
+    return min(max(seconds, 1.0), 300.0)
+
+
+def _provider_on_cooldown(name: str) -> bool:
+    return time.monotonic() < _rate_limited_until.get(name, 0.0)
+
+
+def _mark_rate_limited(name: str, exc: Exception) -> None:
+    wait = _cooldown_seconds(exc)
+    _rate_limited_until[name] = time.monotonic() + wait
+    logger.info("%s rate-limited — cooling down for %.1fs before retrying it", name, wait)
+
+
+class _FallbackChatModel:
+    """Wraps two BaseChatModel-like objects (only the three methods this
+    codebase's agent nodes actually call: ainvoke, bind_tools,
+    with_structured_output). bind_tools/with_structured_output return
+    another _FallbackChatModel wrapping both sides' equivalently-configured
+    result, so the same fallback-on-rate-limit logic in _call applies no
+    matter how deep the chain (e.g. llm.with_structured_output(X).ainvoke(...))."""
+
+    def __init__(self, primary: BaseChatModel, primary_name: str, secondary: BaseChatModel, secondary_name: str):
+        self._primary = primary
+        self._primary_name = primary_name
+        self._secondary = secondary
+        self._secondary_name = secondary_name
+
+    async def _call(self, method_name: str, *args, **kwargs):
+        from groq import RateLimitError as GroqRateLimitError
+        from openai import RateLimitError as OpenAIRateLimitError
+
+        candidates = []
+        if not _provider_on_cooldown(self._primary_name):
+            candidates.append((self._primary, self._primary_name))
+        candidates.append((self._secondary, self._secondary_name))
+
+        last_exc: Exception | None = None
+        for model, name in candidates:
+            try:
+                return await getattr(model, method_name)(*args, **kwargs)
+            except (GroqRateLimitError, OpenAIRateLimitError) as exc:
+                logger.warning("%s rate-limited — falling back to the other configured provider", name)
+                _mark_rate_limited(name, exc)
+                last_exc = exc
+        raise last_exc
+
+    async def ainvoke(self, *args, **kwargs):
+        return await self._call("ainvoke", *args, **kwargs)
+
+    def bind_tools(self, *args, **kwargs):
+        return _FallbackChatModel(
+            self._primary.bind_tools(*args, **kwargs), self._primary_name,
+            self._secondary.bind_tools(*args, **kwargs), self._secondary_name,
+        )
+
+    def with_structured_output(self, *args, **kwargs):
+        return _FallbackChatModel(
+            self._primary.with_structured_output(*args, **kwargs), self._primary_name,
+            self._secondary.with_structured_output(*args, **kwargs), self._secondary_name,
+        )
 
 
 @lru_cache
@@ -27,32 +176,24 @@ def get_llm(temperature: float | None = None) -> BaseChatModel:
     elif provider == "openai" and not settings.openai_api_key and settings.groq_api_key:
         provider = "groq"
 
-    if provider == "groq":
-        if not settings.groq_api_key:
-            raise LLMNotConfigured(
-                "GROQ_API_KEY is not set. Get a free key at https://console.groq.com/keys "
-                "and set it in .env (or set LLM_PROVIDER=openai + OPENAI_API_KEY)."
-            )
-        from langchain_groq import ChatGroq
-
-        return ChatGroq(
-            api_key=settings.groq_api_key,
-            model=settings.resolved_llm_model,
-            temperature=temp,
+    if provider not in ("groq", "openai"):
+        raise LLMNotConfigured(f"Unknown LLM_PROVIDER: {settings.llm_provider!r}")
+    if provider == "groq" and not settings.groq_api_key:
+        raise LLMNotConfigured(
+            "GROQ_API_KEY is not set. Get a free key at https://console.groq.com/keys "
+            "and set it in .env (or set LLM_PROVIDER=openai + OPENAI_API_KEY)."
+        )
+    if provider == "openai" and not settings.openai_api_key:
+        raise LLMNotConfigured(
+            "OPENAI_API_KEY is not set. Set it in .env, or set "
+            "LLM_PROVIDER=groq + GROQ_API_KEY for a free alternative."
         )
 
-    if provider == "openai":
-        if not settings.openai_api_key:
-            raise LLMNotConfigured(
-                "OPENAI_API_KEY is not set. Set it in .env, or set "
-                "LLM_PROVIDER=groq + GROQ_API_KEY for a free alternative."
-            )
-        from langchain_openai import ChatOpenAI
-
-        return ChatOpenAI(
-            api_key=settings.openai_api_key,
-            model=settings.resolved_llm_model,
-            temperature=temp,
+    if settings.llm_fallback_enabled and settings.groq_api_key and settings.openai_api_key:
+        secondary_name = "openai" if provider == "groq" else "groq"
+        return _FallbackChatModel(
+            _build_model(provider, temp), provider,
+            _build_model(secondary_name, temp), secondary_name,
         )
 
-    raise LLMNotConfigured(f"Unknown LLM_PROVIDER: {settings.llm_provider!r}")
+    return _build_model(provider, temp)

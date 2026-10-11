@@ -101,18 +101,29 @@ async def create_checkout_session(invoice: dict, *, agency: dict) -> str:
 
 async def create_lead_booking_checkout_session(
     lead: dict, agency: dict, *, amount_cents: int, currency: str, description: str,
-) -> str:
-    """Returns a hosted Stripe Checkout URL for a traveler to pay for their
-    trip directly — the WhatsApp "Book Now" flow (see routers/whatsapp.py).
-    Unlike create_checkout_session (agency billing), the money here lands
-    in the platform's own Stripe account and the metadata key is
-    booking_lead_id, not invoice_id — the webhook branches on which one is
-    present (see routers/stripe_webhook.py)."""
+    success_url: str | None = None, cancel_url: str | None = None,
+) -> tuple[str, str]:
+    """Returns (session_id, hosted Checkout URL) for a traveler to pay for
+    their trip directly — the WhatsApp "Book Now" flow (see
+    routers/whatsapp.py) and the public flights/hotels "Book now" flow
+    (see routers/public.py) both call this. Unlike create_checkout_session
+    (agency billing), the money here lands in the platform's own Stripe
+    account and the metadata key is booking_lead_id, not invoice_id — the
+    webhook branches on which one is present (see routers/stripe_webhook.py).
+    The session_id matters beyond this call for the flights flow
+    specifically: public.py stores it on flight_order_requests before
+    redirecting, so the webhook can find the right real-Duffel-order-to-
+    create once payment clears.
+
+    success_url/cancel_url default to the WhatsApp flow's plain redirect
+    back to the agency's planner homepage; the public search pages pass
+    their own so the traveler lands back on the specific flight/hotel
+    detail page with a booking confirmation, not just the homepage."""
     _ensure_configured()
 
     base = settings.frontend_base_url.rstrip("/")
-    success_url = f"{base}/?agency={agency['public_key']}&booked=1"
-    cancel_url = f"{base}/?agency={agency['public_key']}&booked=0"
+    success_url = success_url or f"{base}/?agency={agency['public_key']}&booked=1"
+    cancel_url = cancel_url or f"{base}/?agency={agency['public_key']}&booked=0"
 
     try:
         session = await asyncio.to_thread(
@@ -139,7 +150,7 @@ async def create_lead_booking_checkout_session(
         raise StripeGatewayError(f"Could not start checkout with Stripe: {e.user_message or e}") from e
 
     await repo.set_lead_stripe_checkout_session(lead["id"], session.id)
-    return session.url
+    return session.id, session.url
 
 
 async def sync_invoice_status(invoice: dict) -> dict | None:

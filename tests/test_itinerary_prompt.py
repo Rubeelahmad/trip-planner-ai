@@ -53,3 +53,36 @@ def test_data_omits_missing_domains():
     assert _flight_hotel_data(None, None) == ""
     assert "Getting there" in _flight_hotel_data(_FLIGHT, None)
     assert "Where to stay" not in _flight_hotel_data(_FLIGHT, None)
+
+
+# Regression coverage for the "AI planner only suggests one-way flights"
+# bug: a round-trip selected flight (2 itineraries) must be called out
+# explicitly, or a writer LLM tends to describe only the outbound leg.
+_ONE_WAY_FLIGHT = {"itineraries": [{"duration": "PT8H", "segments": []}]}
+_ROUND_TRIP_FLIGHT = {"itineraries": [{"duration": "PT8H", "segments": []}, {"duration": "PT9H", "segments": []}]}
+_RAW_RESULT_ONE_WAY = {"offers": [{"itineraries": [{"duration": "PT8H", "segments": []}]}]}
+_RAW_RESULT_ROUND_TRIP = {"offers": [{"itineraries": [{"duration": "PT8H", "segments": []}, {"duration": "PT9H", "segments": []}]}]}
+
+
+def test_data_calls_out_round_trip_for_two_itineraries():
+    text = _flight_hotel_data(_ROUND_TRIP_FLIGHT, None)
+    assert "ROUND TRIP" in text
+    assert "outbound" in text.lower() and "return" in text.lower()
+
+
+def test_data_calls_out_one_way_for_single_itinerary():
+    text = _flight_hotel_data(_ONE_WAY_FLIGHT, None)
+    assert "ONE WAY" in text
+    assert "ROUND TRIP" not in text
+
+
+def test_data_detects_round_trip_from_raw_search_result_shape():
+    """`flight` is sometimes the raw search result (offers: [...]) rather
+    than a single selected offer, e.g. when no selection step ran."""
+    text = _flight_hotel_data(_RAW_RESULT_ROUND_TRIP, None)
+    assert "ROUND TRIP" in text
+
+
+def test_data_detects_one_way_from_raw_search_result_shape():
+    text = _flight_hotel_data(_RAW_RESULT_ONE_WAY, None)
+    assert "ONE WAY" in text

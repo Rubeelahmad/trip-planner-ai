@@ -17,6 +17,15 @@ export type LeadStatus = "new" | "contacted" | "quoted" | "booked" | "lost";
 export type PackageStatus = "pending" | "approved" | "rejected" | "removed";
 export type PackageEffectiveStatus = "pending" | "live" | "scheduled" | "expired" | "rejected" | "removed";
 
+/** Keys must match app/platform/deps.py's AGENCY_FEATURE_KEYS exactly —
+ * the backend validator rejects any update whose keys don't match this
+ * exact set, and also enforces each of these server-side (not just a
+ * cosmetic show/hide), so adding a new one here means wiring a matching
+ * `require_feature(ctx, "...")` call backend-side too. */
+export const AGENCY_FEATURE_KEYS = ["plan_with_ai", "flights", "hotels", "packages", "popular_searches"] as const;
+export type AgencyFeatureKey = (typeof AGENCY_FEATURE_KEYS)[number];
+export type AgencyFeatures = Record<AgencyFeatureKey, boolean>;
+
 export interface SessionUser {
   id: number;
   email: string;
@@ -37,6 +46,16 @@ export interface Agency {
   public_key: string;
   brand_color: string;
   logo_url: string | null;
+  /** What language a first-time traveler sees on this agency's widget
+   * before they've ever picked one themselves — settable here or by a
+   * super admin (AdminAgencyUpdate); never auto-detected from the
+   * visitor's own region. */
+  default_language: "en" | "ar";
+  /** Which traveler-facing sections of this agency's widget are turned
+   * on — super-admin-only (see adminApi.updateAgency's enabled_features;
+   * there is deliberately no agency-self-service equivalent). Missing
+   * keys default to enabled, matching the DB column's own default. */
+  enabled_features: AgencyFeatures;
   plan_id: number | null;
   credits_balance: number;
   trial_credits_granted: boolean;
@@ -50,6 +69,8 @@ export interface Agency {
 export interface AgencyListItem extends Agency {
   searches_30d: number;
   leads_total: number;
+  whatsapp_connected: boolean;
+  whatsapp_number: string | null;
 }
 
 export interface Session {
@@ -458,12 +479,28 @@ export interface PublicBranding {
   contact_phone: string | null;
   /** Digits-only (no "+", spaces or punctuation) — ready to drop straight into a wa.me link. Null when no WhatsApp number is connected. */
   whatsapp_number: string | null;
+  /** What language a first-time visitor to this agency's widget should see
+   * before they've made their own explicit choice — see TenantProvider.tsx,
+   * which applies this once on load unless a stored preference overrides it. */
+  default_language: "en" | "ar";
+  /** Which traveler-facing sections of this widget are turned on — see
+   * Header.tsx (hides disabled nav items) and each gated page, which
+   * redirects away if visited directly while off. Backend-enforced too
+   * (app/platform/deps.py's require_feature), so this is a real
+   * entitlement, not just a UI nicety. */
+  enabled_features: AgencyFeatures;
 }
 
 export interface PublicContext {
   agency: PublicBranding | null;
   available: boolean;
   reason: string | null;
+  /** The agency's real public_key, resolved server-side — present
+   * whenever `agency` is non-null, regardless of whether this request
+   * identified the agency by key or by slug. The frontend caches this
+   * once so every OTHER request keeps using X-Agency-Key as before;
+   * the slug is only ever used for this one bootstrapping call. */
+  public_key: string | null;
 }
 
 export interface PublicPlans {
@@ -471,6 +508,23 @@ export interface PublicPlans {
   credit_costs: { trip_search: number; plan_download: number; flight_search: number; hotel_search: number };
   trial_credits: number;
   stripe_enabled: boolean;
+}
+
+export interface PlaceSuggestion {
+  iata_code: string;
+  name: string | null;
+  city_name: string | null;
+  country_code: string | null;
+  type: "city" | "airport" | string;
+}
+
+export interface GeolocatedOrigin {
+  iata_code: string;
+  /** Already formatted "City (CODE)", same convention AirportAutocomplete
+   * writes into the origin field when a traveler picks a place themselves —
+   * safe to drop straight into the field's value. */
+  label: string;
+  country_code: string | null;
 }
 
 export interface FlightSearchResult {
@@ -486,6 +540,34 @@ export interface HotelSearchResult {
   error: string | null;
 }
 
+export interface BookingContact {
+  name: string;
+  email: string;
+  phone: string;
+}
+
+export interface FlightPassengerInfo {
+  title: string;
+  gender: string;
+  given_name: string;
+  family_name: string;
+  born_on: string;
+  email: string;
+  phone_number: string;
+  passport_number?: string | null;
+  passport_expiry?: string | null;
+  passport_country?: string | null;
+}
+
+export interface BookingStatus {
+  status: "pending" | "booked" | "failed";
+  name: string;
+  amount_cents: number | null;
+  currency: string | null;
+  booking_reference: string | null;
+  error_message: string | null;
+}
+
 export interface BestValueCombo {
   flight: FlightOfferOption;
   hotel: HotelOfferOption;
@@ -493,10 +575,41 @@ export interface BestValueCombo {
   currency: string;
 }
 
-export interface TripRecommendations {
-  flights: FlightSearchResult;
-  hotels: HotelSearchResult;
-  best_value_combo: BestValueCombo | null;
+export interface PopularFlightRoute {
+  origin: string;
+  destination: string;
+  searches: number;
+  trending: boolean;
+  price_change_pct: number | null;
+  /** One representative cheapest-fare offer, fetched and cached
+   * server-side (see public.py's _build_popular_previews) — null if the
+   * live preview search failed, timed out, or turned up nothing. The
+   * Popular Searches page renders this directly; it no longer runs its
+   * own per-card search. */
+  cheapest: FlightOfferOption | null;
+}
+
+export interface PopularHotelCity {
+  city: string;
+  searches: number;
+  trending: boolean;
+  price_change_pct: number | null;
+  cheapest: HotelOfferOption | null;
+}
+
+export interface PopularTripDestination {
+  origin: string;
+  destination: string;
+  searches: number;
+  trending: boolean;
+  price_change_pct: number | null;
+  combo: BestValueCombo | null;
+}
+
+export interface PopularSearches {
+  flights: PopularFlightRoute[];
+  hotels: PopularHotelCity[];
+  trips: PopularTripDestination[];
 }
 
 // --- session ------------------------------------------------------------------
@@ -741,29 +854,30 @@ export const agencyApi = {
     authJson<Invoice>(`/api/agency/billing/invoices/${id}/sync-stripe`, { method: "POST" }),
 
   settings: () => authJson<{ agency: Agency }>("/api/agency/settings"),
-  updateSettings: (body: Partial<Pick<Agency, "name" | "contact_phone" | "website" | "brand_color" | "logo_url">>) =>
-    authJson<{ agency: Agency }>("/api/agency/settings", { method: "PATCH", body: json(body) }),
+  updateSettings: (
+    body: Partial<Pick<Agency, "name" | "contact_phone" | "website" | "brand_color" | "logo_url" | "default_language">>
+  ) => authJson<{ agency: Agency }>("/api/agency/settings", { method: "PATCH", body: json(body) }),
   rotateKey: () => authJson<{ agency: Agency }>("/api/agency/settings/rotate-key", { method: "POST" }),
 
+  /** Deliberately no connect/edit/disconnect here — an agency can only
+   * see its status, ask the platform team to set it up (requestSetup),
+   * and send a test message once connected. Credential management is
+   * admin-only (see adminApi.connectAgencyWhatsApp/disconnectAgencyWhatsApp),
+   * by product decision, not a missing feature. */
   whatsapp: {
     get: () =>
       authJson<{ channel: WhatsAppChannel | null; webhook_available: boolean; request_pending: boolean }>(
         "/api/agency/whatsapp"
       ),
-    connect: (body: {
-      phone_number_id: string;
-      access_token: string;
-      waba_id?: string;
-      display_phone_number?: string;
-      /** Required — the backend uses it to verify inbound webhook
-       * signatures (app/platform/routers/whatsapp.py); a channel
-       * connected without one would accept unverified inbound traffic. */
-      app_secret: string;
-    }) => authJson<{ channel: WhatsAppChannel }>("/api/agency/whatsapp", { method: "POST", body: json(body) }),
-    disconnect: () => authRequest("/api/agency/whatsapp", { method: "DELETE" }).then(() => ({ ok: true as const })),
     /** Asks the platform team to connect it instead — for an agency that would rather not touch Meta's developer console. */
     requestSetup: (note?: string) =>
       authJson<WhatsAppSetupRequest>("/api/agency/whatsapp/request", { method: "POST", body: json({ note }) }),
+    /** Sends a REAL WhatsApp message to `to` using whatever's on file —
+     * genuine proof the stored credentials work, not a simulated check.
+     * Throws (ApiError) with Meta's own failure reason on the message —
+     * e.g. an expired token, or the recipient hasn't messaged this
+     * number in the last 24h (required for a free-form text send). */
+    test: (to: string) => authJson<{ status: string }>("/api/agency/whatsapp/test", { method: "POST", body: json({ to }) }),
   },
 
   team: () => authJson<{ members: TeamMember[] }>("/api/agency/team"),
@@ -780,6 +894,20 @@ export const adminApi = {
 
   agencies: (p: { status?: AgencyStatus | null; q?: string } = {}) =>
     authJson<{ agencies: AgencyListItem[] }>(`/api/admin/agencies${qs(p)}`),
+  /** Downloads the CSV through an authenticated fetch (a plain link can't carry the bearer token) —
+   * same filters as the table itself, same pattern as agencyApi.exportLeadsCsv. */
+  async exportAgenciesCsv(p: { status?: AgencyStatus | null; q?: string } = {}): Promise<void> {
+    const res = await authRequest(`/api/admin/agencies/export.csv${qs(p)}`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `agencies-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
   createAgency: (body: {
     name: string;
     contact_email: string;
@@ -799,6 +927,8 @@ export const adminApi = {
       contact_phone: string | null;
       website: string | null;
       status: AgencyStatus;
+      default_language: "en" | "ar";
+      enabled_features: AgencyFeatures;
       plan_id: number;
       clear_plan: boolean;
     }>
@@ -812,12 +942,20 @@ export const adminApi = {
   whatsappRequests: () => authJson<{ requests: WhatsAppSetupRequest[] }>("/api/admin/whatsapp-requests"),
   dismissWhatsAppRequest: (agencyId: number) =>
     authJson<{ ok: true }>(`/api/admin/whatsapp-requests/${agencyId}/dismiss`, { method: "POST" }),
+  /** `access_token`/`app_secret` optional for the same reason as
+   * agencyApi.whatsapp.connect — backs an "Edit" flow without
+   * re-entering a secret the frontend was never given back. */
   connectAgencyWhatsApp: (
     agencyId: number,
-    body: { phone_number_id: string; access_token: string; waba_id?: string; display_phone_number?: string; app_secret: string }
+    body: { phone_number_id: string; access_token?: string; waba_id?: string; display_phone_number?: string; app_secret?: string }
   ) => authJson<{ channel: WhatsAppChannel }>(`/api/admin/agencies/${agencyId}/whatsapp`, { method: "POST", body: json(body) }),
   disconnectAgencyWhatsApp: (agencyId: number) =>
     authRequest(`/api/admin/agencies/${agencyId}/whatsapp`, { method: "DELETE" }).then(() => ({ ok: true as const })),
+  /** Sends a REAL WhatsApp message using whatever's on file for this
+   * agency — lets the platform team confirm a connection they set up on
+   * an agency's behalf actually works. */
+  testAgencyWhatsApp: (agencyId: number, to: string) =>
+    authJson<{ status: string }>(`/api/admin/agencies/${agencyId}/whatsapp/test`, { method: "POST", body: json({ to }) }),
 
   /** Every customer touchpoint across every agency and channel — the one deliberately-not-tenant-scoped list in the app. */
   leads: (p: { source?: string | null; status?: LeadStatus | null; q?: string; limit?: number; offset?: number } = {}) =>
@@ -868,7 +1006,10 @@ export const adminApi = {
 // --- public portal ------------------------------------------------------------------
 
 export const publicApi = {
-  context: () => publicJson<PublicContext>("/api/public/context"),
+  /** `slug` is only ever used when there's no resolved agency key yet
+   * (see TenantProvider's bootstrap) — once resolved, every other call
+   * goes back to the normal X-Agency-Key header. */
+  context: (slug?: string | null) => publicJson<PublicContext>(`/api/public/context${qs({ agy: slug })}`),
   plans: () => publicJson<PublicPlans>("/api/public/plans"),
   packages: (destination?: string) =>
     publicJson<{ packages: PublicPackage[] }>(`/api/public/packages${qs({ destination })}`),
@@ -881,13 +1022,72 @@ export const publicApi = {
       method: "POST",
       body: json(body),
     }),
-  searchFlights: (p: { origin: string; destination: string; departure_date: string; return_date?: string; adults?: number }) =>
-    publicJson<FlightSearchResult>(`/api/public/flights/search${qs(p)}`),
+  /** Origin/destination autocomplete for the Flights search form (debounced
+   * on the caller's side — see AirportAutocomplete.tsx) — "dubai" or "dxb"
+   * both resolve to the same set of city/airport matches. */
+  placesSuggestions: (query: string) =>
+    publicJson<{ places: PlaceSuggestion[] }>(`/api/public/places/suggestions${qs({ query })}`),
+  /** Best-effort "where is this traveler probably flying from" guess (IP
+   * geolocation -> Duffel place resolution, see public.py's
+   * geolocate_origin) — used to pre-fill the Flights form's ORIGIN field
+   * on a first visit, never destination. `origin` is null whenever the
+   * guess couldn't be made; the caller just leaves the field blank. */
+  geolocateOrigin: () => publicJson<{ origin: GeolocatedOrigin | null }>("/api/public/geolocate-origin"),
+  searchFlights: (p: {
+    origin: string; destination: string; departure_date: string; return_date?: string; adults?: number;
+    children?: number; infants?: number; cabin_class?: string;
+  }) => publicJson<FlightSearchResult>(`/api/public/flights/search${qs(p)}`),
   searchHotels: (p: { city: string; check_in: string; check_out: string; adults?: number }) =>
     publicJson<HotelSearchResult>(`/api/public/hotels/search${qs(p)}`),
-  /** Flights and hotels for the same trip, fetched together, plus a computed cheapest flight+hotel combo. */
-  tripRecommendations: (p: { origin: string; destination: string; departure_date: string; return_date?: string; adults?: number }) =>
-    publicJson<TripRecommendations>(`/api/public/trip-recommendations${qs(p)}`),
+  /** Fire-and-forget: a REAL flight search's "Complete your trip" card
+   * found a matching hotel — the one genuine signal behind the Popular
+   * Searches page's "Popular trips" row (see repo.get_popular_trip_destinations).
+   * Never throws into the caller; a failed ping shouldn't affect the
+   * flight results already on screen. */
+  tripComboViewed: (origin: string, destination: string) =>
+    publicJson<void>(`/api/public/trip-combo-viewed${qs({ origin, destination })}`, { method: "POST" }).catch(() => undefined),
+  /** Top searched flight routes/hotel cities/full trips (last 30 days),
+   * each already paired with one live representative cheapest offer —
+   * powers every card on the Popular Searches page from this single
+   * response, no further per-card search needed. The whole bundle is
+   * server-side cached and shared across visitors (see public.py's
+   * _build_popular_previews/popular_searches). */
+  popularSearches: () => publicJson<PopularSearches>("/api/public/popular-searches"),
+  /** "Notify me if this gets cheaper" from a Popular Searches preview card —
+   * stores the subscription and triggers a best-effort confirmation email
+   * server-side. Exactly one of (origin+destination) or city is expected,
+   * matching `kind`. */
+  createPriceAlert: (body: {
+    kind: "flight" | "hotel";
+    email: string;
+    phone?: string | null;
+    origin?: string | null;
+    destination?: string | null;
+    city?: string | null;
+    observed_price?: string | null;
+    currency?: string | null;
+  }) => publicJson<{ id: number; status: string }>("/api/public/price-alerts", { method: "POST", body: json(body) }),
+  /** Every fare brand/cabin for one specific physical flight (picked from
+   * a /flights/search result) — matches Duffel's own "Fare options" step. */
+  flightFareOptions: (p: {
+    origin: string; destination: string; departure_date: string; return_date?: string | null;
+    adults: number; children?: number; infants?: number; itinerary_key: string;
+  }) => publicJson<{ fares: FlightOfferOption[] }>(`/api/public/flights/fare-options${qs(p)}`),
+  /** Starts a real Stripe Checkout for one specific flight/hotel offer —
+   * returns a hosted checkout URL to redirect the browser to. For
+   * flights, this is what actually creates the real Duffel order (an
+   * actual PNR) once payment clears — see routers/stripe_webhook.py. */
+  bookFlight: (body: BookingContact & {
+    origin: string; destination: string; departure_date: string; return_date?: string | null;
+    adults: number; total_amount: string; currency: string;
+    offer_id: string; passenger_ids: string[]; passengers: FlightPassengerInfo[];
+  }) => publicJson<{ checkout_url: string }>("/api/public/flights/book", { method: "POST", body: json(body) }),
+  bookHotel: (body: BookingContact & {
+    hotel_name: string; city: string; check_in: string; check_out: string;
+    adults: number; total_amount: string; currency: string;
+  }) => publicJson<{ checkout_url: string }>("/api/public/hotels/book", { method: "POST", body: json(body) }),
+  bookingStatus: (sessionId: string) =>
+    publicJson<BookingStatus>(`/api/public/bookings/status${qs({ session_id: sessionId })}`),
   requestDemo: (body: {
     name: string;
     email: string;

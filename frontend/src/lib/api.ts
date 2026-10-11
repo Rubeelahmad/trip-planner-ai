@@ -13,10 +13,15 @@ export interface TripRequest {
 export interface FlightSegment {
   from: string;
   to: string;
+  from_country?: string | null;
+  to_country?: string | null;
   departure: string;
   arrival: string;
   carrier: string;
+  carrier_name?: string;
+  carrier_logo_url?: string | null;
   flight_number: string;
+  aircraft?: string | null;
 }
 
 export interface FlightItinerary {
@@ -25,9 +30,22 @@ export interface FlightItinerary {
 }
 
 export interface FlightOffer {
+  offer_id: string;
+  passenger_ids: string[];
   price: string;
   currency: string;
   itineraries: FlightItinerary[];
+  itinerary_key: string;
+  fare_brand_name: string | null;
+  cabin_class: string | null;
+  cabin_class_marketing_name: string | null;
+  changeable: boolean;
+  change_fee: string | null;
+  refundable: boolean;
+  refund_fee: string | null;
+  fee_currency: string | null;
+  passport_required: boolean;
+  expires_at: string | null;
 }
 
 export interface FlightsResult {
@@ -45,6 +63,13 @@ export interface HotelOffer {
   currency: string | null;
   room_type: string | null;
   rating?: string | null;
+  review_score?: number | null;
+  review_count?: number | null;
+  address?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  amenities?: string[];
+  photo_url?: string | null;
 }
 
 export interface FlightOfferOption extends FlightOffer {

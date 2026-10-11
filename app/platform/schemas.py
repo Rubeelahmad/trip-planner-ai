@@ -251,6 +251,7 @@ class AgencySettingsUpdate(BaseModel):
     website: str | None = None
     brand_color: str | None = None
     logo_url: str | None = None
+    default_language: Literal["en", "ar"] | None = None
 
     _v_phone = field_validator("contact_phone")(classmethod(lambda cls, v: _optional_phone(v)))
 
@@ -272,21 +273,57 @@ class WhatsAppChannelConnect(BaseModel):
     values from their own Meta Business/App dashboard (see the setup guide
     linked in the settings UI) and pastes them in here. access_token is
     encrypted before it's ever written to Postgres (app/platform/crypto.py).
-    app_secret is required (not optional) because the inbound webhook
-    (routers/whatsapp.py) only verifies Meta's X-Hub-Signature-256 header
-    when a channel has one on file — a channel connected without it would
-    accept any POST claiming to be from that phone_number_id with zero
-    signature check, letting an attacker inject fake inbound
-    messages/leads for that agency."""
+
+    access_token/app_secret are optional here so the settings UI can offer
+    an "Edit" flow (change the phone number ID or display name without
+    re-entering a secret the frontend never gets to see again — see
+    repo.public_whatsapp_channel, which never echoes either back) — but
+    routers/agency.py's connect_whatsapp_channel requires both when there's
+    no existing channel to fall back on, so a first-time connect still
+    can't skip them. app_secret, when it IS provided, still can't be
+    skipped down to nothing on a channel that never had one: the inbound
+    webhook (routers/whatsapp.py) only verifies Meta's
+    X-Hub-Signature-256 header when a channel has one on file — a channel
+    connected without it would accept any POST claiming to be from that
+    phone_number_id with zero signature check, letting an attacker inject
+    fake inbound messages/leads for that agency."""
     phone_number_id: str = Field(min_length=5, max_length=40)
-    access_token: str = Field(min_length=10, max_length=4000)
+    access_token: str | None = Field(default=None, max_length=4000)
     waba_id: str | None = Field(default=None, max_length=40)
     display_phone_number: str | None = Field(default=None, max_length=40)
-    app_secret: str = Field(min_length=10, max_length=200)
+    app_secret: str | None = Field(default=None, max_length=200)
+
+    @field_validator("access_token")
+    @classmethod
+    def _v_access_token(cls, v: str | None) -> str | None:
+        v = (v or "").strip() or None
+        if v is not None and len(v) < 10:
+            raise ValueError("Access token looks too short to be valid.")
+        return v
+
+    @field_validator("app_secret")
+    @classmethod
+    def _v_app_secret(cls, v: str | None) -> str | None:
+        v = (v or "").strip() or None
+        if v is not None and len(v) < 10:
+            raise ValueError("App secret looks too short to be valid.")
+        return v
 
 
 class WhatsAppRequestCreate(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
+
+
+class WhatsAppTestMessage(BaseModel):
+    """"Send test message" from the settings UI — delivered to the
+    admin's own phone (not the connected business number itself; Meta's
+    API has no "message yourself" concept), using whichever
+    phone_number_id/access_token are already on file for this agency, so
+    a successful send is real proof the stored credentials actually
+    work, not just that they were accepted at connect-time."""
+    to: str
+
+    _v_to = field_validator("to")(classmethod(lambda cls, v: _phone(v)))
 
 
 class TeamMemberCreate(BaseModel):
@@ -328,6 +365,13 @@ class AdminAgencyUpdate(BaseModel):
     contact_phone: str | None = Field(default=None, max_length=40)
     website: str | None = None
     status: Literal["pending", "active", "suspended"] | None = None
+    default_language: Literal["en", "ar"] | None = None
+    # Deliberately absent from AgencySettingsUpdate — an agency can't turn
+    # its own features on/off, only a super admin can (see
+    # deps.require_feature, deps.AGENCY_FEATURE_KEYS). Must name EXACTLY
+    # the known feature set (no more, no fewer) so the stored JSON can
+    # never silently drift from what the rest of the app actually checks.
+    enabled_features: dict[str, bool] | None = None
     plan_id: int | None = None
     clear_plan: bool = False
 
@@ -338,6 +382,17 @@ class AdminAgencyUpdate(BaseModel):
 
     _v_website = field_validator("website")(classmethod(lambda cls, v: _optional_url(v)))
     _v_phone = field_validator("contact_phone")(classmethod(lambda cls, v: _optional_phone(v)))
+
+    @field_validator("enabled_features")
+    @classmethod
+    def _v_enabled_features(cls, v: dict[str, bool] | None) -> dict[str, bool] | None:
+        if v is None:
+            return None
+        from app.platform.deps import AGENCY_FEATURE_KEYS  # local import: deps imports nothing from here, but avoids any future cycle
+
+        if set(v.keys()) != AGENCY_FEATURE_KEYS:
+            raise ValueError(f"enabled_features must set exactly these keys: {sorted(AGENCY_FEATURE_KEYS)}")
+        return v
 
 
 class CreditAdjust(BaseModel):
@@ -425,6 +480,76 @@ class EnquiryRequest(BaseModel):
     _v_phone = field_validator("phone")(classmethod(lambda cls, v: _phone(v)))
 
 
+class FlightPassengerInfo(BaseModel):
+    """One traveler's details for a real Duffel order (see
+    app/tools/flights.create_order) — collected at checkout, matched
+    positionally to the offer's passenger_ids. Passport fields are
+    optional here even though Duffel requires them for some routes
+    (surfaced to the traveler via the offer's own passport_required flag)
+    — enforced by the frontend form showing them as required when that
+    flag is set, not re-validated server-side against route rules."""
+    title: str = Field(min_length=2, max_length=10)
+    gender: str = Field(min_length=1, max_length=1)
+    given_name: str = Field(min_length=1, max_length=80)
+    family_name: str = Field(min_length=1, max_length=80)
+    born_on: str = Field(max_length=20)
+    email: str
+    phone_number: str = Field(min_length=5, max_length=40)
+    passport_number: str | None = Field(default=None, max_length=40)
+    passport_expiry: str | None = Field(default=None, max_length=20)
+    passport_country: str | None = Field(default=None, min_length=2, max_length=2)
+
+    _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
+
+
+class FlightBookingRequest(BaseModel):
+    """A traveler booking a specific flight offer straight off the public
+    search results — not through the AI chat. The offer's own price is
+    what's actually charged (amount_cents, computed server-side from
+    total_amount × 100, never trusted from the client) — origin/
+    destination/description here are just for the lead note and the
+    Stripe line item label, not re-looked-up or re-priced.
+
+    offer_id/passenger_ids come straight from the search/fare-options
+    response the traveler picked (never re-derived), since Duffel offers
+    are route+time+fare-brand specific and expire in ~30 minutes — this
+    is what app/tools/flights.create_order actually books once payment
+    clears (see routers/stripe_webhook.py)."""
+    name: str = Field(min_length=2, max_length=120)
+    email: str
+    phone: str = Field(min_length=5, max_length=40)
+    origin: str = Field(min_length=2, max_length=10)
+    destination: str = Field(min_length=2, max_length=10)
+    departure_date: str = Field(max_length=20)
+    return_date: str | None = Field(default=None, max_length=20)
+    adults: int = Field(default=1, ge=1, le=9)
+    total_amount: str = Field(max_length=20)
+    currency: str = Field(min_length=3, max_length=3)
+    offer_id: str = Field(min_length=1, max_length=80)
+    passenger_ids: list[str] = Field(min_length=1, max_length=9)
+    passengers: list[FlightPassengerInfo] = Field(min_length=1, max_length=9)
+
+    _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
+    _v_phone = field_validator("phone")(classmethod(lambda cls, v: _phone(v)))
+
+
+class HotelBookingRequest(BaseModel):
+    """Same idea as FlightBookingRequest, for a specific hotel offer."""
+    name: str = Field(min_length=2, max_length=120)
+    email: str
+    phone: str = Field(min_length=5, max_length=40)
+    hotel_name: str = Field(min_length=1, max_length=200)
+    city: str = Field(min_length=1, max_length=120)
+    check_in: str = Field(max_length=20)
+    check_out: str = Field(max_length=20)
+    adults: int = Field(default=1, ge=1, le=9)
+    total_amount: str = Field(max_length=20)
+    currency: str = Field(min_length=3, max_length=3)
+
+    _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
+    _v_phone = field_validator("phone")(classmethod(lambda cls, v: _phone(v)))
+
+
 class DemoRequestCreate(BaseModel):
     """The "Request a demo" form on /for-agencies — not tied to any
     agencies row, since whoever submits it doesn't have an account yet."""
@@ -446,3 +571,22 @@ class DemoRequestCreate(BaseModel):
     @classmethod
     def _v_slots(cls, v: list[str]) -> list[str]:
         return [s.strip()[:60] for s in v if s.strip()]
+
+
+class PriceAlertCreate(BaseModel):
+    """"Notify me if this gets cheaper" from a Popular Searches preview
+    card (see repo.create_price_alert) — exactly one of (origin +
+    destination) or city is expected, matching kind, but enforcing that
+    precisely isn't worth the complexity here: public.py just stores
+    whichever of the two the frontend sent for that kind."""
+    kind: str = Field(pattern="^(flight|hotel)$")
+    origin: str | None = Field(default=None, max_length=80)
+    destination: str | None = Field(default=None, max_length=80)
+    city: str | None = Field(default=None, max_length=80)
+    email: str
+    phone: str | None = Field(default=None, max_length=40)
+    observed_price: str | None = Field(default=None, max_length=20)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+
+    _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
+    _v_phone = field_validator("phone")(classmethod(lambda cls, v: _optional_phone(v)))

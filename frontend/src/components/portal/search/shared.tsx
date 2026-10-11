@@ -247,6 +247,69 @@ export function PlanWithAiCard({
 }
 
 /** Heading row above a result list: title + summary on the left, controls on the right. */
+/** A row of toggle chips (e.g. "Nonstop", "4+ stars") plus an optional
+ * "Max price" number field — filters applied client-side on the current
+ * search's already-fetched results, same as the existing price/rating
+ * sort tabs, so this never triggers another API call. Used by both
+ * Flights and Hotels results. */
+export function FilterBar({
+  chips,
+  active,
+  onToggle,
+  maxPrice,
+  onMaxPrice,
+  onClear,
+}: {
+  chips: { key: string; label: string }[];
+  active: Set<string>;
+  onToggle: (key: string) => void;
+  maxPrice: string;
+  onMaxPrice: (value: string) => void;
+  onClear: () => void;
+}) {
+  const hasFilters = active.size > 0 || maxPrice.trim() !== "";
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface p-2.5">
+      {chips.map((chip) => {
+        const isActive = active.has(chip.key);
+        return (
+          <button
+            key={chip.key}
+            type="button"
+            aria-pressed={isActive}
+            onClick={() => onToggle(chip.key)}
+            className={clsx(
+              "rounded-full border px-3 py-1.5 text-xs font-semibold transition",
+              isActive
+                ? "border-brand bg-brand text-brand-foreground"
+                : "border-border bg-background text-muted hover:border-brand/40 hover:text-foreground"
+            )}
+          >
+            {chip.label}
+          </button>
+        );
+      })}
+      <label className="ml-auto flex items-center gap-1.5 text-xs text-muted">
+        Max price
+        <input
+          type="number"
+          min={0}
+          inputMode="numeric"
+          value={maxPrice}
+          onChange={(e) => onMaxPrice(e.target.value)}
+          placeholder="Any"
+          className="w-24 rounded-lg border border-border bg-background px-2 py-1 text-xs text-foreground focus:border-brand focus:outline-none"
+        />
+      </label>
+      {hasFilters && (
+        <button type="button" onClick={onClear} className="text-xs font-semibold text-brand hover:underline">
+          Clear
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function ResultsHeader({
   title,
   summary,

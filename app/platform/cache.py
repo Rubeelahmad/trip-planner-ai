@@ -1,0 +1,126 @@
+"""Redis read-through cache for hot, rarely-changing lookups (agency
+rows, WhatsApp channel credentials, the public package listing) — see
+repo.py's get_agency/get_agency_by_public_key/get_whatsapp_channel_*/
+list_live_packages for what's actually wired up, and WHY those four.
+
+Entirely optional: blank REDIS_URL (settings.redis_enabled == False) or a
+Redis connection failure both degrade to "always a cache miss" rather than
+raising, so caching is a pure performance optimization that can be flipped
+off, or just never configured, without anything breaking. Every public
+function here is safe to call unconditionally from repo.py regardless of
+whether Redis is configured or currently reachable.
+"""
+import json
+import logging
+from typing import Any
+
+import redis.asyncio as redis
+from redis.exceptions import RedisError
+
+from app.config import settings
+
+logger = logging.getLogger("trip_planner.platform.cache")
+
+_client: redis.Redis | None = None
+_connection_failed = False  # sticky for this process once a real op fails, so a dead Redis doesn't retry-and-fail on every single request
+
+
+async def init_cache() -> None:
+    global _client, _connection_failed
+    if not settings.redis_enabled:
+        return
+    client = redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=2, socket_timeout=2)
+    try:
+        await client.ping()
+    except RedisError as e:
+        logger.warning("Redis configured (%s) but unreachable — caching disabled for this run: %s", settings.redis_url, e)
+        _connection_failed = True
+        return
+    _client = client
+    logger.info("Redis cache connected")
+
+
+async def close_cache() -> None:
+    global _client
+    if _client is not None:
+        await _client.aclose()
+        _client = None
+
+
+def _active() -> bool:
+    return _client is not None and not _connection_failed
+
+
+async def get_json(key: str) -> Any | None:
+    if not _active():
+        return None
+    try:
+        raw = await _client.get(key)
+    except RedisError:
+        logger.warning("Redis GET failed for %s — falling back to a direct read", key, exc_info=True)
+        return None
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+async def set_json(key: str, value: Any, ttl_seconds: int | None = None) -> None:
+    if not _active():
+        return
+    try:
+        await _client.set(key, json.dumps(value, default=str), ex=ttl_seconds or settings.redis_cache_ttl_seconds)
+    except RedisError:
+        logger.warning("Redis SET failed for %s — proceeding without caching it", key, exc_info=True)
+
+
+async def delete(*keys: str) -> None:
+    if not _active() or not keys:
+        return
+    try:
+        await _client.delete(*keys)
+    except RedisError:
+        logger.warning("Redis DELETE failed for %s", keys, exc_info=True)
+
+
+async def delete_prefix(prefix: str) -> None:
+    """Invalidates every key under a prefix (e.g. all cached package-listing
+    filter combinations at once) — used where the write doesn't know the
+    exact set of cached keys a read might have produced."""
+    if not _active():
+        return
+    try:
+        keys = [k async for k in _client.scan_iter(match=f"{prefix}*")]
+        if keys:
+            await _client.delete(*keys)
+    except RedisError:
+        logger.warning("Redis SCAN/DELETE failed for prefix %s", prefix, exc_info=True)
+
+
+async def acquire_lock(key: str, ttl_seconds: int) -> bool:
+    """A distributed mutual-exclusion lock (`SET key 1 NX EX ttl_seconds`) —
+    used by search_cache.cached_search so that when MULTIPLE backend
+    processes/instances race on the same cold cache key (e.g. two
+    instances behind a load balancer both missing the same popular-route
+    cache at once), only one of them actually calls the upstream API; the
+    rest wait for it to finish and populate the cache instead of all
+    paying for the same call. `ttl_seconds` bounds how long a crashed
+    lock-holder can block others — it always expires on its own even if
+    release_lock is never called. Degrades to "always acquired" (True)
+    when Redis is unavailable, same as every other function here: a lock
+    that can't be coordinated should never block the work it exists to
+    make cheaper, just stop coordinating it (losing only the dedup, not
+    correctness — the caller falls back to fetching directly)."""
+    if not _active():
+        return True
+    try:
+        return bool(await _client.set(key, "1", nx=True, ex=ttl_seconds))
+    except RedisError:
+        logger.warning("Redis lock acquire failed for %s — proceeding without coordination", key, exc_info=True)
+        return True
+
+
+async def release_lock(key: str) -> None:
+    await delete(key)

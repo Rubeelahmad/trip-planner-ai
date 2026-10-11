@@ -91,6 +91,8 @@ async def signup(req: SignupRequest, request: Request):
         )
     except asyncpg.UniqueViolationError:
         raise HTTPException(status_code=409, detail="An account with this email already exists. Try signing in.")
+    except repo.AgencyNameTaken as e:
+        raise HTTPException(status_code=409, detail=str(e))
     logger.info("new agency signup pending approval: %s", req.agency_name)
     return await _session_payload(user)
 

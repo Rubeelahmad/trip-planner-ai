@@ -9,7 +9,7 @@
  * re-running the flight search, so it never double-bills the flight side.
  */
 import { useEffect, useState } from "react";
-import { ArrowRight, BedDouble, Plane, Sparkles } from "lucide-react";
+import { ArrowRight, BedDouble, ChevronDown, Sparkles } from "lucide-react";
 import type { FlightOfferOption, HotelOfferOption } from "@/lib/api";
 import { publicApi } from "@/lib/b2bApi";
 import { formatPrice } from "@/lib/format";
@@ -17,10 +17,31 @@ import { Badge, Card, Skeleton } from "@/components/ui";
 import { CtaLink } from "@/components/portal/search/shared";
 import { StarRating } from "@/components/portal/search/HotelCard";
 import { humanize, plural, formatMinutes, toAmount } from "@/components/portal/search/utils";
-import { offerMinutes } from "@/components/portal/search/FlightCard";
+import { CarrierMark, offerMinutes } from "@/components/portal/search/FlightCard";
+
+/** The hotel's own photo (from Duffel Stays, or the enriched mock fallback —
+ * see hotels.py) when one's available, falling back to a plain icon badge —
+ * same graceful-degrade pattern as FlightCard's airline logos. */
+function HotelThumb({ photoUrl, name }: { photoUrl?: string | null; name: string }) {
+  const [failed, setFailed] = useState(false);
+  if (photoUrl && !failed) {
+    return (
+      <span className="h-10 w-10 shrink-0 overflow-hidden rounded-xl ring-1 ring-border">
+        {/* eslint-disable-next-line @next/next/no-img-element -- external, unpredictable CDN domain; next/image would need every provider's host allow-listed */}
+        <img src={photoUrl} alt={name} className="h-full w-full object-cover" onError={() => setFailed(true)} />
+      </span>
+    );
+  }
+  return (
+    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand/10 text-brand">
+      <BedDouble className="h-4.5 w-4.5" />
+    </span>
+  );
+}
 
 export default function TripComboCard({
   cheapestFlight,
+  origin,
   destination,
   checkIn,
   checkOut,
@@ -28,6 +49,7 @@ export default function TripComboCard({
   planHref,
 }: {
   cheapestFlight: FlightOfferOption;
+  origin: string;
   destination: string;
   checkIn: string;
   checkOut: string;
@@ -36,6 +58,7 @@ export default function TripComboCard({
 }) {
   const [state, setState] = useState<"loading" | "found" | "none">("loading");
   const [hotel, setHotel] = useState<HotelOfferOption | null>(null);
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -49,6 +72,10 @@ export default function TripComboCard({
         const cheapest = [...res.options].sort((a, b) => (toAmount(a.price) ?? Infinity) - (toAmount(b.price) ?? Infinity))[0];
         setHotel(cheapest ?? null);
         setState(cheapest ? "found" : "none");
+        // The one genuine "a real traveler saw a bundle opportunity"
+        // signal behind the Popular Searches page's "Popular trips" row
+        // — fire-and-forget, never awaited, never blocks this card.
+        if (cheapest) void publicApi.tripComboViewed(origin, destination);
       })
       .catch(() => {
         if (!cancelled) setState("none");
@@ -56,7 +83,7 @@ export default function TripComboCard({
     return () => {
       cancelled = true;
     };
-  }, [destination, checkIn, checkOut, adults]);
+  }, [origin, destination, checkIn, checkOut, adults]);
 
   if (state === "none") return null;
 
@@ -66,6 +93,37 @@ export default function TripComboCard({
   const currency = cheapestFlight.currency || hotel?.currency || "USD";
   const nights = Math.max(1, Math.round((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / 86_400_000));
   const minutes = offerMinutes(cheapestFlight);
+  const firstSeg = cheapestFlight.itineraries[0]?.segments[0];
+
+  if (!expanded) {
+    return (
+      <button
+        type="button"
+        onClick={() => setExpanded(true)}
+        className="group flex w-full items-center justify-between gap-3 rounded-2xl border border-brand/25 bg-linear-to-br from-brand/10 to-accent/10 p-4 text-left shadow-sm transition hover:border-brand/40 hover:shadow-md sm:p-5"
+      >
+        <span className="flex min-w-0 items-center gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand text-brand-foreground shadow-md shadow-brand/25">
+            <Sparkles className="h-5 w-5" />
+          </span>
+          <span className="min-w-0">
+            <span className="block truncate text-sm font-bold">Bundle this flight with a hotel</span>
+            <span className="block truncate text-xs text-muted">
+              {state === "loading"
+                ? "Finding the cheapest nearby stay…"
+                : total !== null
+                  ? `Combined from ${formatPrice(total, currency)} · ${plural(nights, "night")}`
+                  : "See a combined price for your trip"}
+            </span>
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-xs font-semibold text-brand shadow-sm transition group-hover:bg-brand group-hover:text-brand-foreground">
+          View bundle
+          <ChevronDown className="h-3.5 w-3.5" />
+        </span>
+      </button>
+    );
+  }
 
   return (
     <Card className="border-brand/25 bg-linear-to-br from-brand/5 to-accent/5">
@@ -74,18 +132,25 @@ export default function TripComboCard({
           <Sparkles className="h-4 w-4 text-brand" />
           Complete your trip
         </h2>
-        {total !== null && (
-          <Badge tone="brand">
-            <span className="tabular-nums">{formatPrice(total, currency)}</span>&nbsp;combined
-          </Badge>
-        )}
+        <div className="flex items-center gap-2">
+          {total !== null && (
+            <Badge tone="brand">
+              <span className="tabular-nums">{formatPrice(total, currency)}</span>&nbsp;combined
+            </Badge>
+          )}
+          <button
+            type="button"
+            onClick={() => setExpanded(false)}
+            className="text-xs font-semibold text-muted hover:text-brand"
+          >
+            Hide
+          </button>
+        </div>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="flex items-start gap-3 rounded-xl border border-border bg-surface p-3.5">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand">
-            <Plane className="h-4.5 w-4.5" />
-          </span>
+          <CarrierMark code={firstSeg?.carrier ?? ""} logoUrl={firstSeg?.carrier_logo_url} name={firstSeg?.carrier_name} />
           <div className="min-w-0 flex-1">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Cheapest flight</p>
             <p className="truncate text-sm font-semibold">{minutes > 0 ? formatMinutes(minutes) : "Flight found"}</p>
@@ -95,7 +160,7 @@ export default function TripComboCard({
 
         {state === "loading" ? (
           <div className="flex items-center gap-3 rounded-xl border border-border bg-surface p-3.5">
-            <Skeleton className="h-9 w-9 shrink-0 rounded-lg" />
+            <Skeleton className="h-10 w-10 shrink-0 rounded-xl" />
             <div className="flex-1 space-y-2">
               <Skeleton className="h-3 w-20" />
               <Skeleton className="h-4 w-32" />
@@ -103,9 +168,7 @@ export default function TripComboCard({
           </div>
         ) : hotel ? (
           <div className="flex items-start gap-3 rounded-xl border border-border bg-surface p-3.5">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand">
-              <BedDouble className="h-4.5 w-4.5" />
-            </span>
+            <HotelThumb photoUrl={hotel.photo_url} name={hotel.name} />
             <div className="min-w-0 flex-1">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">
                 Cheapest hotel · {plural(nights, "night")}

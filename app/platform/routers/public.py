@@ -8,7 +8,7 @@ import logging
 import re
 from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile
 
 from app.agents.selection import (
     flight_offers_from_result,
@@ -24,11 +24,17 @@ from app.platform.deps import (
     WidgetContext,
     client_ip,
     get_widget_context,
+    require_feature,
     resolve_agency_key,
 )
-from app.platform.schemas import DemoRequestCreate, EnquiryRequest
-from app.tools.flights import search_flights
+from app.platform import stripe_gateway
+from app.platform.schemas import DemoRequestCreate, EnquiryRequest, FlightBookingRequest, HotelBookingRequest, PriceAlertCreate
+from app.tools.duffel_client import DuffelNotConfigured, resolve_place, suggest_places
+from app.tools.flights import get_fare_options, search_flights
 from app.tools.hotels import search_hotels
+from app.tools.ip_geolocation import display_label as geo_display_label
+from app.tools.ip_geolocation import locate_ip
+from app.tools.search_cache import cached_search
 
 logger = logging.getLogger("trip_planner.platform.public")
 
@@ -36,6 +42,15 @@ router = APIRouter(prefix="/api/public", tags=["public"])
 
 _enquiry_limiter = SlidingWindowLimiter(max_events=10, window_seconds=60 * 60)
 _search_limiter = SlidingWindowLimiter(max_events=60, window_seconds=10 * 60)
+# Autocomplete fires on (debounced) keystrokes rather than a deliberate
+# search submission — a much higher ceiling than _search_limiter, since
+# one person typing a city name can easily trigger 5-10 of these in a
+# few seconds even with debouncing.
+_places_limiter = SlidingWindowLimiter(max_events=120, window_seconds=60)
+# One fire-and-forget call per flight results page view (see TripComboCard),
+# not per keystroke — a traveler flipping through a handful of flight
+# searches in a sitting is the realistic ceiling.
+_trip_combo_limiter = SlidingWindowLimiter(max_events=30, window_seconds=10 * 60)
 # A demo request is a low-frequency, deliberate action (unlike a search),
 # so a tighter cap is plenty and makes the endpoint a poor spam target.
 _demo_request_limiter = SlidingWindowLimiter(max_events=5, window_seconds=60 * 60)
@@ -44,7 +59,13 @@ _ISO_DATE = r"^\d{4}-\d{2}-\d{2}$"
 
 
 async def _branding(agency: dict) -> dict:
-    branding = {k: agency[k] for k in ("name", "slug", "brand_color", "logo_url", "website", "contact_email", "contact_phone")}
+    branding = {
+        k: agency[k]
+        for k in (
+            "name", "slug", "brand_color", "logo_url", "website", "contact_email", "contact_phone",
+            "default_language", "enabled_features",
+        )
+    }
     # A digits-only number (no "+", spaces or punctuation) is exactly what
     # a wa.me deep link needs — never the raw access token/channel row,
     # just enough for the frontend to build "Message us on WhatsApp".
@@ -58,19 +79,45 @@ async def _branding(agency: dict) -> dict:
 
 
 @router.get("/context")
-async def context(x_agency_key: str | None = Header(default=None)):
+async def context(x_agency_key: str | None = Header(default=None), agy: str | None = Query(default=None, max_length=48)):
     """Branding for the portal header. Lenient on purpose (never errors) so
-    the portal can render a friendly "unavailable" state for a bad key."""
-    agency, problem = await resolve_agency_key(x_agency_key)
+    the portal can render a friendly "unavailable" state for a bad key/slug.
+
+    `agy` is the human-readable public URL alias (?agy=sunshine instead of
+    ?agency=pk_...) — resolved here, once, to the agency's real public_key,
+    which the response hands back so the frontend can cache it and use
+    X-Agency-Key for every other request exactly as before. The backend's
+    own notion of "which agency" is still always the key; the slug is
+    purely a prettier front door onto the same lookup (see
+    repo.get_agency_by_slug). `x_agency_key` wins if both are somehow
+    present, since it's the already-resolved, authoritative form."""
+    agency: dict | None
+    problem: str | None
+    if x_agency_key:
+        agency, problem = await resolve_agency_key(x_agency_key)
+    elif agy:
+        agency = await repo.get_agency_by_slug(agy.strip().lower())
+        problem = None if agency is None else ("inactive" if agency["status"] != "active" else None)
+        if agency is None:
+            problem = "invalid"
+    else:
+        agency, problem = None, None
+
     if problem == "invalid":
-        return {"agency": None, "available": False, "reason": "This planner link isn't valid."}
+        return {"agency": None, "available": False, "reason": "This planner link isn't valid.", "public_key": None}
     if problem == "inactive":
         return {
             "agency": await _branding(agency),
             "available": False,
             "reason": f"{agency['name']}'s AI planner is currently unavailable. Please contact them directly.",
+            "public_key": agency["public_key"],
         }
-    return {"agency": await _branding(agency) if agency else None, "available": True, "reason": None}
+    return {
+        "agency": await _branding(agency) if agency else None,
+        "available": True,
+        "reason": None,
+        "public_key": agency["public_key"] if agency else None,
+    }
 
 
 @router.get("/plans")
@@ -104,6 +151,7 @@ async def packages(
     destination: str | None = Query(default=None, max_length=100),
     ctx: WidgetContext = Depends(get_widget_context),
 ):
+    require_feature(ctx, "packages")
     rows = await repo.list_live_packages(agency_id=ctx.agency_id, destination=destination)
     return {"packages": [_public_package(p) for p in rows]}
 
@@ -229,6 +277,81 @@ def _price_key(option: dict) -> float:
         return float("inf")
 
 
+@router.get("/places/suggestions")
+async def places_suggestions(
+    request: Request,
+    query: str = Query(min_length=2, max_length=80),
+    ctx: WidgetContext = Depends(get_widget_context),
+):
+    """Origin/destination autocomplete for the Flights search form — not
+    billable (no _guard_search/credit cost), just a lookup, but still
+    rate-limited (see _places_limiter) since it fires on every debounced
+    keystroke rather than a deliberate search submission."""
+    ip = client_ip(request)
+    if _places_limiter.is_limited(ip):
+        raise HTTPException(status_code=429, detail="Too many requests — please slow down.")
+    _places_limiter.hit(ip)
+
+    try:
+        places = await suggest_places(query.strip())
+    except DuffelNotConfigured:
+        return {"places": []}
+    except Exception:  # noqa: BLE001 — autocomplete must never 500 the search form
+        logger.exception("places autocomplete failed for query=%r", query)
+        return {"places": []}
+    return {"places": places}
+
+
+@router.get("/geolocate-origin")
+async def geolocate_origin(request: Request, ctx: WidgetContext = Depends(get_widget_context)):
+    """Best-effort "where is this traveler probably flying from" guess, so
+    the Flights search form's ORIGIN field (never destination — travelers
+    pick where they're going, not where they already are) can start
+    pre-filled instead of blank on a first visit. Same IP->city lookup
+    (app.tools.ip_geolocation) already used to seed the AI chat planner's
+    own origin auto-fill (see agents/runner.py's client_location_hint) —
+    just also resolved here to an IATA code via Duffel's place search, so
+    the form field gets something it can submit directly, the same shape
+    AirportAutocomplete already writes when a traveler picks a place
+    themselves. A miss at any step (no geolocation, Duffel not configured,
+    no matching place) just means no suggestion — the form stays exactly
+    as blank as it always was, never an error the traveler sees."""
+    ip = client_ip(request)
+    if _places_limiter.is_limited(ip):
+        raise HTTPException(status_code=429, detail="Too many requests — please slow down.")
+    _places_limiter.hit(ip)
+
+    loc = await locate_ip(ip)
+    if loc is None:
+        return {"origin": None}
+    query = loc.get("city") or geo_display_label(loc)
+    if not query:
+        return {"origin": None}
+
+    try:
+        place = await resolve_place(query)
+    except DuffelNotConfigured:
+        return {"origin": None}
+    except Exception:  # noqa: BLE001 — a best-effort auto-fill must never 500 the search form
+        logger.exception("origin geolocation failed for query=%r", query)
+        return {"origin": None}
+    if not place or not place.get("iata_code"):
+        return {"origin": None}
+
+    label = f"{place['name']} ({place['iata_code']})" if place.get("name") else place["iata_code"]
+    return {"origin": {"iata_code": place["iata_code"], "label": label, "country_code": loc.get("country_code")}}
+
+
+_CABIN_CLASS_PATTERN = "^(economy|premium_economy|business|first)$"
+
+
+def _validate_passenger_mix(adults: int, children: int, infants: int) -> None:
+    if adults + children + infants > 9:
+        raise HTTPException(status_code=422, detail="A maximum of 9 travelers can be searched at once.")
+    if infants > adults:
+        raise HTTPException(status_code=422, detail="Each infant (under 2) must travel with an adult.")
+
+
 @router.get("/flights/search")
 async def flight_search(
     request: Request,
@@ -237,34 +360,55 @@ async def flight_search(
     departure_date: str = Query(pattern=_ISO_DATE),
     return_date: str | None = Query(default=None, pattern=_ISO_DATE),
     adults: int = Query(default=1, ge=1, le=9),
+    children: int = Query(default=0, ge=0, le=8),
+    infants: int = Query(default=0, ge=0, le=8),
+    cabin_class: str = Query(default="economy", pattern=_CABIN_CLASS_PATTERN),
     ctx: WidgetContext = Depends(get_widget_context),
 ):
+    require_feature(ctx, "flights")
     depart = _parse_date(departure_date, "Departure date")
     if return_date and _parse_date(return_date, "Return date") < depart:
         raise HTTPException(status_code=422, detail="Return date must be on or after the departure date.")
+    _validate_passenger_mix(adults, children, infants)
     cost = settings.credit_cost_flight_search
     _guard_search(request, ctx, cost)
 
+    # search_flights itself is Redis-cached (app/tools/search_cache.py) —
+    # shared with the agentic planner and WhatsApp, not just this route —
+    # so there's nothing cache-related to do here beyond calling it.
     try:
-        result = await search_flights(origin.strip(), destination.strip(), departure_date, return_date, adults, max_results=10)
+        result = await search_flights(
+            origin.strip(), destination.strip(), departure_date, return_date, adults,
+            children=children, infants=infants, cabin_class=cabin_class, max_results=10,
+        )
     except Exception:  # noqa: BLE001 — upstream API hiccup must not 500 the portal
         logger.exception("public flight search failed")
         raise HTTPException(status_code=502, detail="Flight search is temporarily unavailable. Please try again.")
 
     options = sorted(label_all_flight_options(flight_offers_from_result(result)), key=_price_key)
-    if options:
-        await repo.record_billable_event(
-            "flight_search", agency_id=ctx.agency_id, cost=cost, visitor_id=ctx.visitor_id,
-            metadata={"origin": origin.strip(), "destination": destination.strip(),
-                      "departure_date": departure_date, "return_date": return_date, "adults": adults},
-            reference=f"{origin.strip()}->{destination.strip()}",
-        )
     sample = "mock" in result
-    return {
+    response = {
         "options": options,
         "sample": sample,
         "error": None if options else (result.get("error") if not sample else None) or "No flights found for that route and date.",
     }
+    if options:
+        if not sample:
+            # record_price_sample dedupes to one (cheapest) sample per
+            # route per day, so re-recording the same cache-served price
+            # from a later identical request this same day is a no-op,
+            # not a false "new" data point for the "↓12% this week" badge.
+            cheapest = _price_key(options[0])
+            if cheapest != float("inf"):
+                await repo.record_price_sample("flight", f"{origin.strip()}:{destination.strip()}", cheapest)
+        await repo.record_billable_event(
+            "flight_search", agency_id=ctx.agency_id, cost=cost, visitor_id=ctx.visitor_id,
+            metadata={"origin": origin.strip(), "destination": destination.strip(),
+                      "departure_date": departure_date, "return_date": return_date, "adults": adults,
+                      "children": children, "infants": infants, "cabin_class": cabin_class},
+            reference=f"{origin.strip()}->{destination.strip()}",
+        )
+    return response
 
 
 @router.get("/hotels/search")
@@ -276,12 +420,15 @@ async def hotel_search(
     adults: int = Query(default=1, ge=1, le=9),
     ctx: WidgetContext = Depends(get_widget_context),
 ):
+    require_feature(ctx, "hotels")
     start = _parse_date(check_in, "Check-in")
     if _parse_date(check_out, "Check-out") <= start:
         raise HTTPException(status_code=422, detail="Check-out must be after check-in.")
     cost = settings.credit_cost_hotel_search
     _guard_search(request, ctx, cost)
 
+    # search_hotels itself is Redis-cached (app/tools/search_cache.py) —
+    # shared with the agentic planner and WhatsApp, not just this route.
     try:
         result = await search_hotels(city.strip(), check_in, check_out, adults, max_results=10)
     except Exception:  # noqa: BLE001
@@ -289,110 +436,419 @@ async def hotel_search(
         raise HTTPException(status_code=502, detail="Hotel search is temporarily unavailable. Please try again.")
 
     options = sorted(label_all_hotel_options(hotel_offers_from_result(result)), key=_price_key)
-    if options:
-        await repo.record_billable_event(
-            "hotel_search", agency_id=ctx.agency_id, cost=cost, visitor_id=ctx.visitor_id,
-            metadata={"city": city.strip(), "check_in": check_in, "check_out": check_out, "adults": adults},
-            reference=city.strip(),
-        )
     sample = "mock" in result
-    return {
+    response = {
         "options": options,
         "sample": sample,
         "nights": (date.fromisoformat(check_out) - start).days,
         "error": None if options else (result.get("error") if not sample else None) or "No hotels found for those dates.",
     }
+    if options:
+        if not sample:
+            cheapest = _price_key(options[0])
+            if cheapest != float("inf"):
+                await repo.record_price_sample("hotel", city.strip(), cheapest)
+        await repo.record_billable_event(
+            "hotel_search", agency_id=ctx.agency_id, cost=cost, visitor_id=ctx.visitor_id,
+            metadata={"city": city.strip(), "check_in": check_in, "check_out": check_out, "adults": adults},
+            reference=city.strip(),
+        )
+    return response
 
 
-@router.get("/trip-recommendations")
-async def trip_recommendations(
-    request: Request,
-    origin: str = Query(min_length=2, max_length=80),
-    destination: str = Query(min_length=2, max_length=80),
+def _amount_cents(total_amount: str) -> int:
+    try:
+        return round(float(total_amount) * 100)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="Invalid price.")
+
+
+async def _start_offer_checkout(
+    *, ctx: WidgetContext, name: str, email: str, phone: str, source: str, note: str,
+    description: str, total_amount: str, currency: str, success_path: str, cancel_path: str,
+    on_session_created=None,
+) -> dict:
+    """Shared by flight/hotel booking below: upsert the lead, start a
+    Stripe Checkout session for this exact offer's price, return its URL.
+    Requires an agency context — direct platform/marketplace traffic (no
+    X-Agency-Key) has no agency to collect payment on behalf of, so can't
+    book directly here.
+
+    `on_session_created`, if given, is awaited with (lead, session_id)
+    right after the Stripe session exists — flights.book uses this to
+    write the flight_order_requests row the webhook needs to actually
+    create the Duffel order once payment clears; hotels has nothing
+    equivalent yet (see hotels/book) so it just omits the hook."""
+    if ctx.agency_id is None:
+        raise HTTPException(status_code=400, detail="Booking isn't available outside an agency's planner.")
+    if not settings.stripe_enabled:
+        raise HTTPException(status_code=409, detail="Online booking isn't set up for this agency yet.")
+
+    agency = await repo.get_agency(ctx.agency_id)
+    if agency is None:
+        raise HTTPException(status_code=404, detail="Agency not found.")
+
+    lead = await repository.upsert_lead(name.strip(), email, phone.strip(), agency_id=ctx.agency_id, source=source, note=note)
+    amount_cents = _amount_cents(total_amount)
+
+    base = settings.frontend_base_url.rstrip("/")
+    success_url = f"{base}{success_path}&session_id={{CHECKOUT_SESSION_ID}}&agency={agency['public_key']}"
+    cancel_url = f"{base}{cancel_path}?agency={agency['public_key']}"
+
+    try:
+        session_id, checkout_url = await stripe_gateway.create_lead_booking_checkout_session(
+            lead, agency, amount_cents=amount_cents, currency=currency, description=description,
+            success_url=success_url, cancel_url=cancel_url,
+        )
+    except stripe_gateway.StripeGatewayError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    if on_session_created is not None:
+        await on_session_created(lead, session_id)
+
+    await repo.record_event(
+        source, agency_id=ctx.agency_id, visitor_id=ctx.visitor_id,
+        metadata={"lead_id": lead["id"], "amount_cents": amount_cents, "currency": currency},
+    )
+    return {"checkout_url": checkout_url}
+
+
+@router.get("/flights/fare-options")
+async def flight_fare_options(
+    origin: str = Query(min_length=2, max_length=10),
+    destination: str = Query(min_length=2, max_length=10),
     departure_date: str = Query(pattern=_ISO_DATE),
     return_date: str | None = Query(default=None, pattern=_ISO_DATE),
     adults: int = Query(default=1, ge=1, le=9),
+    children: int = Query(default=0, ge=0, le=8),
+    infants: int = Query(default=0, ge=0, le=8),
+    itinerary_key: str = Query(min_length=1, max_length=500),
     ctx: WidgetContext = Depends(get_widget_context),
 ):
-    """Flights and hotels for the same trip, fetched together and returned
-    side by side — backs the "recommended trips" view that pairs a best
-    flight with a best hotel instead of making the traveler run two
-    separate searches and mentally combine them. Hotel dates follow the
-    flight dates (check-in on departure, check-out on return — falling
-    back to a 3-night stay if there's no return date, e.g. a one-way
-    search) since that's the common case; nights are shown so a traveler
-    can see exactly what's being compared."""
-    depart = _parse_date(departure_date, "Departure date")
-    if return_date:
-        ret = _parse_date(return_date, "Return date")
-        if ret < depart:
-            raise HTTPException(status_code=422, detail="Return date must be on or after the departure date.")
-        check_in, check_out = departure_date, return_date
+    """Every fare brand/cabin for one specific physical flight (picked from
+    a prior /flights/search result) — the step between the results list
+    and checkout, matching Duffel's own "Fare options" page (Basic/
+    Comfort/Premium for the same flight)."""
+    _validate_passenger_mix(adults, children, infants)
+    try:
+        fares = await get_fare_options(origin, destination, departure_date, return_date, adults, itinerary_key, children=children, infants=infants)
+    except Exception:  # noqa: BLE001
+        logger.exception("fare options lookup failed")
+        raise HTTPException(status_code=502, detail="Could not load fare options. Please try again.")
+    return {"fares": fares}
+
+
+@router.post("/flights/book", status_code=201)
+async def book_flight(req: FlightBookingRequest, ctx: WidgetContext = Depends(get_widget_context)):
+    trip = f"{req.origin.strip().upper()} → {req.destination.strip().upper()}"
+    note = (
+        f"Direct flight booking: {trip}, departing {req.departure_date}"
+        + (f", returning {req.return_date}" if req.return_date else "")
+        + f", {req.adults} adult(s) — {req.currency} {req.total_amount}"
+    )
+
+    async def _store_order_request(lead: dict, session_id: str) -> None:
+        await repo.create_flight_order_request(
+            ctx.agency_id, lead["id"], session_id, req.offer_id, req.passenger_ids, req.total_amount, req.currency,
+            [p.model_dump() for p in req.passengers],
+        )
+
+    return await _start_offer_checkout(
+        ctx=ctx, name=req.name, email=req.email, phone=req.phone,
+        source="flight_booking", note=note,
+        description=f"Flight {trip} — {req.departure_date}",
+        total_amount=req.total_amount, currency=req.currency,
+        success_path="/flights/booking-confirmation?", cancel_path="/flights",
+        on_session_created=_store_order_request,
+    )
+
+
+@router.post("/hotels/book", status_code=201)
+async def book_hotel(req: HotelBookingRequest, ctx: WidgetContext = Depends(get_widget_context)):
+    note = (
+        f"Direct hotel booking: {req.hotel_name}, {req.city}, {req.check_in} → {req.check_out}, "
+        f"{req.adults} adult(s) — {req.currency} {req.total_amount}"
+    )
+    return await _start_offer_checkout(
+        ctx=ctx, name=req.name, email=req.email, phone=req.phone,
+        source="hotel_booking", note=note,
+        description=f"{req.hotel_name} — {req.check_in} to {req.check_out}",
+        total_amount=req.total_amount, currency=req.currency,
+        success_path="/hotels/booking-confirmation?", cancel_path="/hotels",
+    )
+
+
+@router.get("/bookings/status")
+async def booking_status(session_id: str = Query(min_length=8, max_length=200)):
+    """Polled by the booking confirmation page right after the Stripe
+    redirect — the webhook (routers/stripe_webhook.py) usually beats the
+    traveler back to this page, but this also covers it arriving a few
+    seconds late by just reporting "pending" until it does."""
+    booking = await repo.get_public_booking_status(session_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="Booking not found.")
+    # A flight whose Duffel order creation failed after payment cleared is
+    # reported distinctly ("failed", with a reason) — not lumped in with
+    # "pending", which would have the confirmation page poll forever for a
+    # booking that's never coming. Hotels (no flight_order_requests row)
+    # and a flight still awaiting the webhook both read as the lead's own
+    # payment status, unaffected by the LEFT JOIN finding nothing/pending.
+    flight_status = booking.get("flight_order_status")
+    if flight_status == "failed":
+        status = "failed"
+    elif booking["status"] == "booked" and flight_status in (None, "booked"):
+        status = "booked"
     else:
-        check_in = departure_date
-        check_out = (depart + timedelta(days=3)).isoformat()
+        status = "pending"
+    return {
+        "status": status,
+        "name": booking["name"],
+        "amount_cents": booking["booking_value_cents"],
+        "currency": booking["booking_currency"],
+        "booking_reference": booking.get("booking_reference"),
+        "error_message": booking.get("error_message") if status == "failed" else None,
+    }
 
-    flight_cost = settings.credit_cost_flight_search
-    hotel_cost = settings.credit_cost_hotel_search
-    _guard_search(request, ctx, flight_cost + hotel_cost)
 
-    async def _flights():
-        try:
-            return await search_flights(origin.strip(), destination.strip(), departure_date, return_date, adults, max_results=10)
-        except Exception:  # noqa: BLE001
-            logger.exception("trip_recommendations: flight search failed")
-            return {"error": "Flight search is temporarily unavailable."}
+# Same representative dates the Popular Searches page always previewed
+# with client-side (today+14 / today+21 for flights, a 4-night stay from
+# today+14 for hotels) — kept here now that the preview fetch happens
+# server-side instead, so a cache hit on the ordinary /flights/search or
+# /hotels/search endpoint (same route/city, same dates, same party size)
+# is reused rather than quietly diverging into its own cache key.
+_PREVIEW_DEPARTURE_OFFSET_DAYS = 14
+_PREVIEW_RETURN_OFFSET_DAYS = 21
+_PREVIEW_HOTEL_STAY_NIGHTS = 4
+_PREVIEW_MAX_RESULTS = 10
+# A slow/unreachable upstream must never hang the whole bundle (and
+# therefore every visitor waiting on it) — past this, that one route/city
+# just previews with no price, same as the frontend's own former
+# per-card timeout. A route/city given as a free-text name rather than an
+# IATA code (e.g. "London" instead of "LHR") costs 1-2 extra sequential
+# Duffel Places lookups before the actual search even starts (see
+# resolve_iata_code/resolve_place) — each of those plus the search itself
+# can be slow under the concurrency this bundle generates (a dozen+
+# routes/cities fetched at once), so this needs real headroom rather than
+# matching a single plain search's typical latency.
+_PREVIEW_FETCH_TIMEOUT_SECONDS = 15.0
+# How long the fully-assembled preview bundle (routes/cities + their live
+# cheapest fare/rate) is shared by every visitor before the next page
+# load pays to rebuild it — see _build_popular_previews. These are
+# representative preview prices, not a live quote a traveler is about to
+# book (the real search/checkout flow always re-searches fresh), so an
+# hour of staleness is a fine tradeoff for a further cut in live fan-out.
+_POPULAR_PREVIEW_TTL_SECONDS = 60 * 60
+# If a build comes back with EVERY preview unresolved (e.g. Duffel was
+# rate-limited or briefly down for the whole fetch), caching that for the
+# full hour above would mean every card on the page shows "—" for an
+# hour even once the upstream problem has cleared. A bundle like that
+# gets a much shorter TTL instead, so the next request retries soon
+# rather than being stuck serving an all-blank page.
+_POPULAR_PREVIEW_RETRY_TTL_SECONDS = 2 * 60
 
-    async def _hotels():
-        try:
-            return await search_hotels(destination.strip(), check_in, check_out, adults, max_results=10)
-        except Exception:  # noqa: BLE001
-            logger.exception("trip_recommendations: hotel search failed")
-            return {"error": "Hotel search is temporarily unavailable."}
 
-    flights_result, hotels_result = await asyncio.gather(_flights(), _hotels())
-
-    flight_options = sorted(label_all_flight_options(flight_offers_from_result(flights_result)), key=_price_key)
-    hotel_options = sorted(label_all_hotel_options(hotel_offers_from_result(hotels_result)), key=_price_key)
-
-    if flight_options:
-        await repo.record_billable_event(
-            "flight_search", agency_id=ctx.agency_id, cost=flight_cost, visitor_id=ctx.visitor_id,
-            metadata={"origin": origin.strip(), "destination": destination.strip(),
-                      "departure_date": departure_date, "return_date": return_date, "adults": adults, "via": "recommendations"},
-            reference=f"{origin.strip()}->{destination.strip()}",
+async def _preview_flight(origin: str, destination: str) -> dict | None:
+    """One representative cheapest-fare offer for a route, in the same
+    shape /flights/search already returns (so the frontend's existing
+    FlightOfferOption rendering needs no special-casing) — or None if the
+    search failed, timed out, or turned up nothing."""
+    today = date.today()
+    departure = (today + timedelta(days=_PREVIEW_DEPARTURE_OFFSET_DAYS)).isoformat()
+    return_date = (today + timedelta(days=_PREVIEW_RETURN_OFFSET_DAYS)).isoformat()
+    try:
+        result = await asyncio.wait_for(
+            search_flights(origin, destination, departure, return_date, 1, max_results=_PREVIEW_MAX_RESULTS),
+            timeout=_PREVIEW_FETCH_TIMEOUT_SECONDS,
         )
-    if hotel_options:
-        await repo.record_billable_event(
-            "hotel_search", agency_id=ctx.agency_id, cost=hotel_cost, visitor_id=ctx.visitor_id,
-            metadata={"city": destination.strip(), "check_in": check_in, "check_out": check_out,
-                      "adults": adults, "via": "recommendations"},
-            reference=destination.strip(),
-        )
+    except Exception:  # noqa: BLE001 — one bad preview must never break the whole bundle
+        return None
+    options = sorted(label_all_flight_options(flight_offers_from_result(result)), key=_price_key)
+    return options[0] if options else None
 
-    combo = None
-    if flight_options and hotel_options:
-        cheapest_flight = min(flight_options, key=_price_key)
-        cheapest_hotel = min(hotel_options, key=_price_key)
-        try:
-            total = _price_key(cheapest_flight) + _price_key(cheapest_hotel)
-            combo = {
-                "flight": cheapest_flight,
-                "hotel": cheapest_hotel,
-                "total_price": round(total, 2) if total != float("inf") else None,
-                "currency": cheapest_flight.get("currency") or cheapest_hotel.get("currency") or "USD",
-            }
-        except (TypeError, ValueError):
-            combo = None
+
+async def _preview_hotel(city: str) -> dict | None:
+    """Same idea as _preview_flight, for a hotel city."""
+    today = date.today()
+    check_in = (today + timedelta(days=_PREVIEW_DEPARTURE_OFFSET_DAYS)).isoformat()
+    check_out = (today + timedelta(days=_PREVIEW_DEPARTURE_OFFSET_DAYS + _PREVIEW_HOTEL_STAY_NIGHTS)).isoformat()
+    try:
+        result = await asyncio.wait_for(
+            search_hotels(city, check_in, check_out, 2, max_results=_PREVIEW_MAX_RESULTS),
+            timeout=_PREVIEW_FETCH_TIMEOUT_SECONDS,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    options = sorted(label_all_hotel_options(hotel_offers_from_result(result)), key=_price_key)
+    return options[0] if options else None
+
+
+async def _gather_dict(keys, fetch) -> dict:
+    keys = list(keys)
+    results = await asyncio.gather(*(fetch(k) for k in keys))
+    return dict(zip(keys, results))
+
+
+def _trip_combo(flight: dict | None, hotel: dict | None) -> dict | None:
+    if not flight or not hotel:
+        return None
+    total = _price_key(flight) + _price_key(hotel)
+    if total == float("inf"):
+        return None
+    return {
+        "flight": flight, "hotel": hotel,
+        "total_price": round(total, 2),
+        "currency": flight.get("currency") or hotel.get("currency") or "USD",
+    }
+
+
+async def _build_popular_previews(agency_id: int | None) -> dict:
+    """The full "Top searches" payload: popular flight routes, hotel
+    cities and trips (repo.py's Redis-backed rollups over activity_events,
+    unchanged) each paired with ONE live representative offer — what used
+    to be a separate live Duffel/Stays search fired by every visitor's own
+    browser for every single card (up to ~30 live searches per page load,
+    the Popular Searches page's actual cost driver). That fan-out now
+    happens here instead, server-side, and the fully-assembled result is
+    cached as one bundle (see the /popular-searches handler below) — so
+    the live cost is paid once per TTL window for ALL visitors combined,
+    not once per visitor. A route/city appearing in more than one list
+    (common — "popular trips" is sourced from real flight+hotel combos,
+    so it overlaps with "popular flights"/"popular hotels" more often
+    than not) is only ever searched once, here, via the dict keyed by
+    route/city rather than one lookup per list."""
+    flights, hotels, trips = await asyncio.gather(
+        repo.get_popular_flight_routes(agency_id),
+        repo.get_popular_hotel_cities(agency_id),
+        repo.get_popular_trip_destinations(agency_id),
+    )
+
+    async def _with_trend(rows: list[dict], kind: str, key_fn) -> list[dict]:
+        trends = await asyncio.gather(*(repo.get_price_trend(kind, key_fn(r)) for r in rows))
+        return [{**r, "price_change_pct": t} for r, t in zip(rows, trends)]
+
+    flights, hotels, trips = await asyncio.gather(
+        _with_trend(flights, "flight", lambda r: f"{r['origin']}:{r['destination']}"),
+        _with_trend(hotels, "hotel", lambda r: r["city"]),
+        _with_trend(trips, "flight", lambda r: f"{r['origin']}:{r['destination']}"),
+    )
+
+    flight_keys = {(r["origin"], r["destination"]) for r in flights} | {(r["origin"], r["destination"]) for r in trips}
+    hotel_keys = {h["city"] for h in hotels} | {r["destination"] for r in trips}
+
+    flight_previews, hotel_previews = await asyncio.gather(
+        _gather_dict(flight_keys, lambda k: _preview_flight(*k)),
+        _gather_dict(hotel_keys, _preview_hotel),
+    )
 
     return {
-        "flights": {"options": flight_options, "sample": "mock" in flights_result,
-                    "error": None if flight_options else flights_result.get("error")},
-        "hotels": {"options": hotel_options, "sample": "mock" in hotels_result,
-                   "nights": (date.fromisoformat(check_out) - date.fromisoformat(check_in)).days,
-                   "error": None if hotel_options else hotels_result.get("error")},
-        "best_value_combo": combo,
+        "flights": [{**r, "cheapest": flight_previews.get((r["origin"], r["destination"]))} for r in flights],
+        "hotels": [{**h, "cheapest": hotel_previews.get(h["city"])} for h in hotels],
+        "trips": [
+            {**r, "combo": _trip_combo(flight_previews.get((r["origin"], r["destination"])), hotel_previews.get(r["destination"]))}
+            for r in trips
+        ],
     }
+
+
+def _popular_preview_ttl(bundle: dict) -> int:
+    """Only trust the long TTL when at least one preview in the bundle
+    actually resolved — see _POPULAR_PREVIEW_RETRY_TTL_SECONDS."""
+    rows = bundle["flights"] + bundle["hotels"] + bundle["trips"]
+    resolved = any(r.get("cheapest") or r.get("combo") for r in rows)
+    return _POPULAR_PREVIEW_TTL_SECONDS if resolved else _POPULAR_PREVIEW_RETRY_TTL_SECONDS
+
+
+# Deliberately much shorter than this endpoint's own Redis TTL (up to an
+# hour) — this is what a CDN/reverse-proxy cache placed in front of the
+# API would be told to trust (via the Cache-Control header below), and
+# its only job is to absorb a BURST of identical requests (many visitors
+# loading the Popular Searches page for the same agency within the same
+# minute) before they ever reach this process or Redis at all, not to
+# replace the backend's own longer-lived cache. Kept short and safely
+# below even the shortest backend TTL (the 2-minute failure-retry case)
+# so an edge cache can never serve a result the backend itself would
+# already consider stale by the time it expires.
+_EDGE_CACHE_MAX_AGE_SECONDS = 60
+
+
+@router.get("/popular-searches")
+async def popular_searches(response: Response, ctx: WidgetContext = Depends(get_widget_context)):
+    """Top searched flight routes, hotel cities and full trips (last 30
+    days, scoped to this agency's own widget traffic or the whole
+    platform on the marketplace site), each with one live representative
+    price already attached — powers every card on the Popular Searches
+    page from this one response, with no further per-card search needed
+    client-side. See _build_popular_previews for how the live portion is
+    fetched and shared; the whole bundle is itself Redis-cached (and
+    single-flight-coalesced against concurrent cache misses, see
+    search_cache.cached_search) for _POPULAR_PREVIEW_TTL_SECONDS — unless
+    every single preview in it failed to resolve (see
+    _popular_preview_ttl), in which case it's kept only briefly so a
+    transient Duffel outage/rate-limit doesn't get locked in as "no
+    prices available" for the rest of the hour. Each entry also carries
+    `price_change_pct` (see repo.get_price_trend) — null until there's
+    enough sampled history for that route/city.
+
+    Sets Cache-Control/Vary so that if a CDN or reverse proxy is ever put
+    in front of this API (recommended once there are enough agencies/
+    visitors that repeat reads of the exact same agency's bundle become
+    frequent), it has what it needs to cache this response itself —
+    purely public, non-personalized-per-visitor data, scoped by the
+    agency key alone (see Vary), so it's safe to cache at the edge the
+    same way for every visitor of a given agency."""
+    require_feature(ctx, "popular_searches")
+    cache_key = f"popular_previews:{ctx.agency_id if ctx.agency_id is not None else 'all'}"
+    bundle = await cached_search(
+        cache_key, lambda: _build_popular_previews(ctx.agency_id), ttl_seconds=_popular_preview_ttl
+    )
+    response.headers["Cache-Control"] = f"public, max-age={_EDGE_CACHE_MAX_AGE_SECONDS}"
+    response.headers["Vary"] = "X-Agency-Key"
+    return bundle
+
+
+@router.post("/trip-combo-viewed", status_code=204)
+async def trip_combo_viewed(
+    request: Request,
+    origin: str = Query(min_length=2, max_length=80),
+    destination: str = Query(min_length=2, max_length=80),
+    ctx: WidgetContext = Depends(get_widget_context),
+):
+    """Fired by TripComboCard ("Complete your trip") whenever a REAL
+    flight search on the Flights page turns up a matching hotel — the
+    one genuine, organic signal behind "Popular trips" (see
+    repo.get_popular_trip_destinations). Free (no credits, not itself a
+    search), fire-and-forget from the frontend: this never blocks or
+    fails the flight results the traveler is already looking at."""
+    ip = client_ip(request)
+    if _trip_combo_limiter.is_limited(ip):
+        return
+    _trip_combo_limiter.hit(ip)
+    await repo.record_billable_event(
+        "trip_combo_viewed", agency_id=ctx.agency_id, cost=0, visitor_id=ctx.visitor_id,
+        metadata={"origin": origin.strip(), "destination": destination.strip()},
+        reference=f"{origin.strip()}->{destination.strip()}",
+    )
+
+
+@router.post("/price-alerts", status_code=201)
+async def create_price_alert(body: PriceAlertCreate, ctx: WidgetContext = Depends(get_widget_context)):
+    """"Notify me if this gets cheaper" from a Popular Searches preview
+    card — stores the subscription and sends the traveler a confirmation
+    email (best-effort, see notifications.notify_price_alert_confirmation).
+    Actually detecting a drop and emailing again is a follow-up job, not
+    built here — see repo.create_price_alert's docstring."""
+    if body.kind == "flight" and not (body.origin and body.destination):
+        raise HTTPException(status_code=422, detail="A flight alert needs both an origin and a destination.")
+    if body.kind == "hotel" and not body.city:
+        raise HTTPException(status_code=422, detail="A hotel alert needs a city.")
+
+    alert = await repo.create_price_alert(
+        kind=body.kind, email=body.email, phone=body.phone,
+        origin=body.origin, destination=body.destination, city=body.city,
+        agency_id=ctx.agency_id, observed_price=body.observed_price, currency=body.currency,
+    )
+    await notifications.notify_price_alert_confirmation(alert)
+    return {"id": alert["id"], "status": alert["status"]}
 
 
 @router.post("/plans/{trip_search_id}/pdf", status_code=201)

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
 
 /* `dark:` follows the app's own theme toggle (data-theme on <html>, set
    before paint by THEME_INIT_SCRIPT) rather than only the OS preference. */
@@ -113,6 +114,52 @@ body {
 .h-scroll-visible::-webkit-scrollbar-thumb {
   background: var(--brand);
   border-radius: 9999px;
+}
+
+/* The Popular Searches page's auto-scrolling flight/hotel card rows have
+   their own motion as the scroll affordance, so a native scrollbar
+   underneath would just be visual clutter (it never actually moves,
+   since the row scrolls itself via the .marquee-track transform below,
+   not native scroll position). */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* AutoCarousel (PopularSearchCarousels.tsx) — a continuous left-to-right
+   scroll built from two back-to-back copies of the same cards, animated
+   0% -> -50%; since both halves are identical, the reset at -50% is
+   invisible. Pausing on hover/focus is what makes a card clickable
+   despite the row always being in motion; the JS pointer/touch pause in
+   the component covers touch devices, which don't have a hover state. */
+.marquee-track {
+  animation-name: marquee-scroll;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.marquee-track:hover,
+.marquee-track:focus-within {
+  animation-play-state: paused;
+}
+
+@keyframes marquee-scroll {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marquee-track {
+    animation-play-state: paused;
+  }
 }
 
 /* react-phone-number-input theming — matches the app's CSS-variable
@@ -304,4 +351,149 @@ body {
   .pulse-ring {
     animation: pulse-ring 2.2s ease-out infinite;
   }
+}
+
+/* The floating "chat on WhatsApp" widget (WhatsAppFloatingButton.tsx) —
+   an expanding ring in the agency's own brand color (var(--brand), same
+   variable TenantProvider sets from the agency's branding — see
+   applyBrandColor in lib/tenant.ts) so the widget matches the rest of
+   the site's theming rather than a fixed WhatsApp green, plus a pop-in
+   used both on first mount and whenever the card/attention bubble opens.
+   `.whatsapp-pulse` is `infinite` but only applied by the component for
+   the ~8s the one-time attention bubble is visible (a few pulses, then
+   it stops) — it's not meant to run for the page's whole lifetime. */
+@keyframes whatsapp-pulse-ring {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 10px color-mix(in srgb, var(--brand) 0%, transparent);
+  }
+}
+
+@keyframes whatsapp-pop-in {
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  70% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .whatsapp-pulse {
+    animation: whatsapp-pulse-ring 2.4s ease-out infinite;
+  }
+
+  .whatsapp-pop-in {
+    animation: whatsapp-pop-in 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+}
+
+/* The delayed lead-capture popup (RequireLeadInfo.tsx renders the page
+   normally and only opens this after ~15s) uses LeadCaptureModal's
+   `assemble` variant — the backdrop fades in, the card itself scales up,
+   and each piece inside it (icon, heading, close button, description,
+   each field, the button row) flies in from its own `--piece-x`/
+   `--piece-y` offset after its own `--piece-delay`, so the card visibly
+   assembles from its parts instead of appearing as one block. */
+@keyframes lead-modal-backdrop-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes lead-modal-card-in {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+
+@keyframes lead-piece-in {
+  from {
+    opacity: 0;
+    transform: translate(var(--piece-x, 0), var(--piece-y, 0));
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lead-modal-backdrop {
+    animation: lead-modal-backdrop-in 0.5s ease-out both;
+  }
+
+  .lead-modal-card {
+    animation: lead-modal-card-in 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+
+  .lead-piece {
+    opacity: 0;
+    animation: lead-piece-in 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: var(--piece-delay, 0ms);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lead-piece {
+    opacity: 1;
+  }
+}
+
+/* The take-off/landing dual-range time sliders (TimeRangeSlider.tsx) —
+   two overlapping <input type="range">s with the track hidden (a custom
+   one is drawn behind them) and pointer-events re-enabled on just the
+   thumb, the standard technique for a dual-handle slider without a
+   library. */
+.range-thumb::-webkit-slider-thumb {
+  appearance: none;
+  pointer-events: auto;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--brand);
+  border: 2px solid var(--surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  cursor: pointer;
+}
+.range-thumb::-moz-range-thumb {
+  pointer-events: auto;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--brand);
+  border: 2px solid var(--surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  cursor: pointer;
+}
+.range-thumb::-webkit-slider-runnable-track {
+  background: transparent;
+}
+.range-thumb::-moz-range-track {
+  background: transparent;
+}
+
+/* Edge/IE draw their own "clear field" (x) button inside text inputs,
+   themed with the OS accent color — it clashes with our own clear
+   buttons (AirportAutocomplete, etc.) and can't be restyled, so every
+   text/date/search input gets the custom button instead and this one
+   hidden. */
+input::-ms-clear,
+input::-ms-reveal {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  pointer-events: none !important;
+}
+input[type="search"]::-webkit-search-cancel-button {
+  display: none !important;
 }

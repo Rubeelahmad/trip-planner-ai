@@ -106,7 +106,7 @@ app/
   routers/chat.py            /api/threads, /api/threads/{id}/turn(/stream), /api/leads
   platform/                  B2B layer: security (scrypt/JWT), deps (auth + tenancy), repo, analytics,
                              seed (plans + super admin), schemas, routers/{auth,agency,admin,public}.py
-  tools/                     Free travel-API clients (Amadeus, Open-Meteo, Nominatim, FX)
+  tools/                     Free travel-API clients (Duffel, Open-Meteo, Nominatim, FX)
   agent.py                   Legacy single-shot planner (kept for /plan-trip + MCP)
 frontend/                  Next.js: traveller portal (chat, flights, hotels, packages), agency + admin
                              dashboards, B2B landing/auth pages, public/embed.js website launcher
@@ -162,10 +162,25 @@ current one with `"tools"` support. To use OpenAI instead, set
 
 ### 4. (Optional) live flight/hotel data
 
-Leave `AMADEUS_API_KEY`/`SECRET` blank for illustrative mock data, or get
-a free sandbox key at https://developers.amadeus.com/register.
+Leave `DUFFEL_API_KEY` blank for illustrative mock data, or get a free,
+permanent test-mode key (no credit card, no time limit) at
+https://app.duffel.com/join. Replaces Amadeus's Self-Service sandbox,
+decommissioned 2026-07-17.
 
-### 5. Frontend
+### 5. (Optional) Redis cache
+
+Leave `REDIS_URL` blank and everything works exactly as before, just
+without the read-through cache in front of a handful of hot, rarely-
+changing lookups (agency rows, WhatsApp channel credentials, the public
+package listing — see `app/platform/cache.py`). To enable it locally:
+
+```bash
+docker run -d -p 6379:6379 redis:7-alpine
+```
+
+then set `REDIS_URL=redis://localhost:6379/0` in `.env`.
+
+### 6. Frontend
 
 ```bash
 cd frontend
@@ -415,8 +430,8 @@ offline via `respx`-mocked HTTP.
 
 ## Docker (optional)
 
-`docker-compose.yml` runs Postgres + the backend + the frontend together
-for a from-scratch local setup:
+`docker-compose.yml` runs Postgres + Redis + the backend + the frontend
+together for a from-scratch local setup:
 
 ```bash
 docker compose up --build

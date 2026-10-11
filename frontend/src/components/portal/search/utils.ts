@@ -20,6 +20,20 @@ function fromYmd(ymd: string): Date | null {
   return d.getMonth() === Number(m[2]) - 1 ? d : null;
 }
 
+/** ISO 3166-1 alpha-2 country code ("AE", "US") -> flag emoji ("🇦🇪",
+ * "🇺🇸") — built from Unicode regional indicator symbols, no image/network
+ * needed. Returns "" for a missing/invalid code (2-letter codes only, A-Z)
+ * so a caller can just do `{flag && <span>{flag}</span>}` rather than
+ * rendering an empty/broken glyph. */
+export function countryFlag(code: string | null | undefined): string {
+  if (!code || !/^[A-Za-z]{2}$/.test(code)) return "";
+  const upper = code.toUpperCase();
+  const REGIONAL_INDICATOR_OFFSET = 0x1f1e6 - 65; // 'A'
+  return String.fromCodePoint(
+    ...Array.from(upper, (c) => c.charCodeAt(0) + REGIONAL_INDICATOR_OFFSET)
+  );
+}
+
 /** Today's local calendar date as YYYY-MM-DD. Impure on purpose — call it
  * from a lazy useState initializer or an event handler, not during render. */
 export function todayYmd(): string {
@@ -68,6 +82,22 @@ export function formatMinutes(total: number): string {
 export function clockTime(isoLocal: string): string {
   const m = /T(\d{2}):(\d{2})/.exec(isoLocal);
   return m ? `${m[1]}:${m[2]}` : "—";
+}
+
+/** Airport-local date-time → minutes since midnight (0-1439), for the
+ * take-off/landing time-of-day filter sliders. */
+export function minutesOfDay(isoLocal: string): number {
+  const m = /T(\d{2}):(\d{2})/.exec(isoLocal);
+  return m ? Number(m[1]) * 60 + Number(m[2]) : 0;
+}
+
+/** "570" -> "09:30", for the time-of-day slider's labels. */
+export function minutesToClock(totalMinutes: number): string {
+  const h = Math.floor(totalMinutes / 60)
+    .toString()
+    .padStart(2, "0");
+  const m = (totalMinutes % 60).toString().padStart(2, "0");
+  return `${h}:${m}`;
 }
 
 /** Airport-local ISO date-time → "Tue, Oct 20". */

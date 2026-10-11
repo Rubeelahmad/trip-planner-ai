@@ -7,6 +7,7 @@
 
 const VISITOR_KEY = "ptt_visitor_id";
 const AGENCY_KEY = "ptt_agency_key";
+const AGENCY_SLUG = "ptt_agency_slug";
 
 function safeGet(storage: Storage | undefined, key: string): string | null {
   try {
@@ -46,7 +47,10 @@ export function getVisitorId(): string {
  * an empty value clears it (back to the platform's own site). A malformed
  * key is passed through as-is so the backend can answer with a friendly
  * "this planner link isn't valid" instead of silently dropping to the
- * platform's own site. */
+ * platform's own site. This is the legacy/internal form — still what
+ * every request after the first actually authenticates with (see
+ * tenantHeaders), but no longer what a shared public URL looks like
+ * (see getAgencySlug/setResolvedAgencyKey). */
 export function getAgencyKey(): string | null {
   if (typeof window === "undefined") return null;
   const params = new URLSearchParams(window.location.search);
@@ -56,6 +60,43 @@ export function getAgencyKey(): string | null {
     return value;
   }
   return safeGet(window.sessionStorage, AGENCY_KEY);
+}
+
+/** `?agy=sunshine` — the human-readable public URL form (see
+ * repo.get_agency_by_slug). Same "URL wins and is remembered for this
+ * tab, empty clears it" convention as getAgencyKey. TenantProvider
+ * resolves this to a real public_key once on mount (via GET
+ * /api/public/context?agy=...) and caches that resolved key through
+ * setResolvedAgencyKey — this function only ever deals with the slug
+ * itself, never the key. */
+export function getAgencySlug(): string | null {
+  if (typeof window === "undefined") return null;
+  const params = new URLSearchParams(window.location.search);
+  if (params.has("agy")) {
+    const value = (params.get("agy") || "").trim().toLowerCase() || null;
+    safeSet(window.sessionStorage, AGENCY_SLUG, value);
+    return value;
+  }
+  return safeGet(window.sessionStorage, AGENCY_SLUG);
+}
+
+/** Called once a ?agy=<slug> URL has been resolved to a real agency, so
+ * every request after this one authenticates with X-Agency-Key exactly
+ * as if the traveler had arrived via the legacy ?agency=<key> link —
+ * getAgencyKey()'s session-storage fallback picks this up automatically
+ * since the current URL has no ?agency= param to take priority over it. */
+export function setResolvedAgencyKey(key: string | null): void {
+  if (typeof window === "undefined") return;
+  safeSet(window.sessionStorage, AGENCY_KEY, key);
+}
+
+/** Called once an agency's slug is known (whether the traveler arrived
+ * via ?agy=, via the legacy ?agency=<key>, or an already-cached session)
+ * — so tenant.href() always builds pretty ?agy=<slug> links from here on,
+ * even for a visit that started on an old key-based link. */
+export function setKnownAgencySlug(slug: string | null): void {
+  if (typeof window === "undefined") return;
+  safeSet(window.sessionStorage, AGENCY_SLUG, slug);
 }
 
 export function tenantHeaders(): Record<string, string> {

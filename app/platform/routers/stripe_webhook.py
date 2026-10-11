@@ -10,12 +10,14 @@ helps recover from a transient failure.
 """
 import logging
 
+import httpx
 import stripe
 from fastapi import APIRouter, Header, HTTPException, Request
 
 from app.config import settings
 from app.platform import crypto, repo, stripe_gateway
 from app.platform.whatsapp_gateway import WhatsAppSendError, send_post_booking_menu, send_text_message
+from app.tools import flights as flights_tool
 
 logger = logging.getLogger("trip_planner.platform.stripe_webhook")
 
@@ -52,20 +54,59 @@ async def _apply_lead_booking_payment(session: dict, event: dict) -> None:
     if lead is None:
         return
 
+    booking_reference = await _create_duffel_order_if_pending(session_id)
+
     try:
         channel = await repo.get_whatsapp_channel_by_agency(lead["agency_id"])
         conversation = await repo.get_whatsapp_conversation_by_lead_admin(lead["id"])
         if channel and conversation:
             access_token = crypto.decrypt_secret(channel["access_token_encrypted"])
+            confirmation_text = "Payment received — your trip is booked! ✅ We'll be in touch with your confirmation details shortly."
+            if booking_reference:
+                confirmation_text = f"Payment received — your flight is booked! ✅ Booking reference: {booking_reference}"
             await send_text_message(
                 phone_number_id=channel["phone_number_id"], access_token=access_token, to=conversation["wa_id"],
-                text="Payment received — your trip is booked! ✅ We'll be in touch with your confirmation details shortly.",
+                text=confirmation_text,
             )
             await send_post_booking_menu(
                 phone_number_id=channel["phone_number_id"], access_token=access_token, to=conversation["wa_id"],
             )
     except (WhatsAppSendError, ValueError):
         logger.exception("failed to send WhatsApp booking confirmation for lead_id=%s", lead["id"])
+
+
+async def _create_duffel_order_if_pending(session_id: str) -> str | None:
+    """If this Checkout Session was for a direct flight booking (see
+    routers/public.py's book_flight), the real Duffel order — an actual
+    PNR — is only created now, after payment has genuinely cleared, never
+    before: Duffel offers expire in ~30 minutes, so creating it earlier
+    (e.g. at checkout-start) would often book against a stale, re-priced
+    offer for someone who hasn't even paid yet. Returns the booking
+    reference on success, None if there was nothing pending (a hotel
+    booking, or a flight order already processed by a retried webhook
+    delivery) — never raises, since a Duffel-side failure here must not
+    turn into a lost/retried Stripe payment the traveler already made."""
+    pending = await repo.get_pending_flight_order_request(session_id)
+    if pending is None:
+        return None
+    try:
+        order = await flights_tool.create_order(
+            pending["offer_id"], pending["passenger_ids"], pending["passengers"],
+            pending["total_amount"], pending["currency"],
+        )
+    except (httpx.HTTPStatusError, httpx.RequestError) as e:
+        error = e.response.text[:500] if isinstance(e, httpx.HTTPStatusError) else str(e)
+        logger.error("Duffel order creation failed for session %s: %s", session_id, error)
+        await repo.mark_flight_order_failed(session_id, error)
+        return None
+    except Exception:  # noqa: BLE001 — never let an unexpected error here break the webhook's 200
+        logger.exception("unexpected error creating Duffel order for session %s", session_id)
+        await repo.mark_flight_order_failed(session_id, "Unexpected error creating the booking.")
+        return None
+
+    booking_reference = order.get("booking_reference")
+    await repo.mark_flight_order_booked(session_id, order.get("id", ""), booking_reference)
+    return booking_reference
 
 
 @router.post("/webhook")

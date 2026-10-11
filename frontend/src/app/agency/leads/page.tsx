@@ -277,7 +277,7 @@ export default function LeadsPage() {
               description={t("leads.noLeadsYetBody")}
               action={
                 agency ? (
-                  <ButtonLink href={plannerUrl(agency.public_key)} newTab size="sm" icon={ExternalLink}>
+                  <ButtonLink href={plannerUrl(agency.slug)} newTab size="sm" icon={ExternalLink}>
                     {t("overview.openPlanner")}
                   </ButtonLink>
                 ) : undefined

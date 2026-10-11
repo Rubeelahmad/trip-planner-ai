@@ -48,10 +48,23 @@ async def send_text_message(*, phone_number_id: str, access_token: str, to: str,
             )
         if resp.status_code >= 400:
             logger.error("WhatsApp send failed (%s): %s", resp.status_code, resp.text[:500])
-            raise WhatsAppSendError(f"WhatsApp API returned {resp.status_code}")
+            raise WhatsAppSendError(f"WhatsApp API returned {resp.status_code}: {_meta_error_message(resp)}")
     except httpx.HTTPError as e:
         logger.error("WhatsApp send request failed: %s", e)
         raise WhatsAppSendError(str(e)) from e
+
+
+def _meta_error_message(resp: httpx.Response) -> str:
+    """Meta's own human-readable reason (e.g. "Re-engagement message"
+    outside the 24h customer-service window, or an invalid/expired
+    token) — surfaced to whoever's debugging a failed send (notably the
+    settings-page "Send test message" button, see routers/agency.py's
+    test_whatsapp_channel) instead of just a bare status code."""
+    try:
+        detail = resp.json().get("error", {})
+        return detail.get("error_user_msg") or detail.get("message") or resp.text[:200]
+    except (ValueError, AttributeError):
+        return resp.text[:200]
 
 
 async def send_button_menu(

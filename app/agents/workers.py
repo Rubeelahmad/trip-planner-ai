@@ -96,12 +96,25 @@ async def weather_agent(state: AgentState) -> Command:
 async def flights_agent(state: AgentState) -> Command:
     trip = state["trip_request"]
     origin = trip.get("origin") or "the nearest major international airport to the user"
+    end_date = trip.get("end_date")
+    # Spelled out as the exact literal tool arguments to pass (not just
+    # mentioned in prose) — same fix as weather_agent's explicit
+    # start_date/end_date copy below. Left as prose, a tool-calling LLM
+    # reliably searched one-way even for a round-trip request: it would
+    # pass departure_date but quietly drop return_date (which defaults to
+    # None on search_flights_tool), never actually omitting it on purpose.
+    return_date_instruction = (
+        f'return_date="{end_date}"' if end_date else "return_date=null (the traveler gave no return date — a one-way search is correct here)"
+    )
     system = (
         "You are a flight-search agent for a trip planner. Search flight offers "
         f"from origin={origin!r} to destination={trip.get('destination')!r}, "
-        f"departing {trip.get('start_date')} and returning {trip.get('end_date')}, "
         f"for {trip.get('adults', 1)} adult(s). Call search_flights_tool with your "
-        "best-guess IATA/city names for origin and destination. If a home_currency "
+        "best-guess IATA/city names for origin and destination, and pass exactly "
+        f'these literal values, copied verbatim — departure_date="{trip.get("start_date")}" '
+        f"and {return_date_instruction}. Do not reformat, reword, or recompute them, "
+        "and do not omit return_date when a real end_date is given above — this is a "
+        "round trip unless told otherwise. If a home_currency "
         f"({trip.get('home_currency')}) is set and you got a price back, optionally "
         "call convert_currency_tool once to show the cost in that currency. Then "
         "reply with one short sentence summarizing what you found (no tool call)."
@@ -128,10 +141,11 @@ async def hotels_agent(state: AgentState) -> Command:
     trip = state["trip_request"]
     system = (
         "You are a hotel-search agent for a trip planner. Search hotel offers "
-        f"in destination={trip.get('destination')!r} for check_in={trip.get('start_date')} "
-        f"to check_out={trip.get('end_date')}, for {trip.get('adults', 1)} adult(s). "
-        "Call search_hotels_tool. Then reply with one short sentence summarizing "
-        "what you found (no tool call)."
+        f"in destination={trip.get('destination')!r}, for {trip.get('adults', 1)} adult(s). "
+        "Call search_hotels_tool with your best-guess city name, and pass exactly "
+        f'these literal values, copied verbatim — check_in="{trip.get("start_date")}" and '
+        f'check_out="{trip.get("end_date")}". Do not reformat, reword, or recompute them. '
+        "Then reply with one short sentence summarizing what you found (no tool call)."
     )
     results, summary = await _run_tool_loop(system, HOTEL_TOOLS)
 

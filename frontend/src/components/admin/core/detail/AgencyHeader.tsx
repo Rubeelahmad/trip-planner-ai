@@ -99,7 +99,7 @@ export default function AgencyHeader({
             </Button>
           )}
           <LinkButton
-            href={`/?agency=${encodeURIComponent(agency.public_key)}`}
+            href={`/?agy=${encodeURIComponent(agency.slug)}`}
             external
             icon={ExternalLink}
             aria-label={`Open ${agency.name}'s planner in a new tab`}

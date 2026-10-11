@@ -4,14 +4,17 @@
  * Add to any page on your travel agency's website:
  *
  *   <script src="https://YOUR-PLANNER-HOST/embed.js"
- *           data-agency="pk_your_public_key"
+ *           data-agency="your-agency-slug"
  *           data-color="#d6136c"
  *           data-label="Plan with AI"
  *           data-position="right" async></script>
  *
  * It adds a floating button that opens your branded AI trip planner (with
  * the Flights / Hotels / Packages tabs) in a panel — no other setup needed.
- * The public key only identifies your agency; it is safe to publish.
+ * data-agency identifies your agency; it is safe to publish. Newly-copied
+ * embeds use your agency's readable URL slug (e.g. "sunshine") — an older
+ * embed using the old public_key form (starts with "pk_") still works
+ * unchanged, detected automatically below.
  */
 (function () {
   "use strict";
@@ -19,11 +22,15 @@
   if (!script || window.__planToTravelLauncher) return;
   window.__planToTravelLauncher = true;
 
-  var key = script.getAttribute("data-agency");
-  if (!key) {
+  var agency = script.getAttribute("data-agency");
+  if (!agency) {
     console.warn("[Plan To Travel] embed.js: missing data-agency attribute.");
     return;
   }
+  // The old form (a public_key, always prefixed "pk_") used ?agency=;
+  // the newer, human-readable slug form uses ?agy= — both resolve to the
+  // same agency server-side (see routers/public.py's /context).
+  var isLegacyKey = agency.slice(0, 3) === "pk_";
   var color = /^#[0-9a-f]{6}$/i.test(script.getAttribute("data-color") || "")
     ? script.getAttribute("data-color")
     : "#d6136c";
@@ -35,7 +42,7 @@
   } catch (e) {
     return;
   }
-  var plannerUrl = origin + "/?agency=" + encodeURIComponent(key);
+  var plannerUrl = origin + "/?" + (isLegacyKey ? "agency" : "agy") + "=" + encodeURIComponent(agency);
 
   var css =
     ".ptt-launcher{position:fixed;bottom:20px;" + side + ":20px;z-index:2147483000;display:flex;align-items:center;gap:8px;" +

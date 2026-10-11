@@ -765,7 +765,7 @@ async def _resolve_booking_offer(conversation: dict, channel: dict, agency_id: i
     agency = await repo.get_agency(agency_id)
     destination = (values.get("trip_request") or {}).get("destination") or "your trip"
     try:
-        url = await stripe_gateway.create_lead_booking_checkout_session(
+        _session_id, url = await stripe_gateway.create_lead_booking_checkout_session(
             lead, agency, amount_cents=round(total * 100), currency=currency,
             description=f"Trip to {destination}",
         )
@@ -1014,13 +1014,59 @@ async def run_whatsapp_takeover_sweep() -> None:
             )
 
 
+_ABANDONMENT_NUDGE_TEXT = (
+    "👋 Just checking in — still planning your trip? I'm here whenever you're ready, "
+    "just send me a message and we'll pick up right where we left off."
+)
+
+
+async def run_whatsapp_abandonment_sweep() -> None:
+    """One pass of the drop-off recovery sweep: every conversation where
+    the AI's last reply has gone completely unanswered for
+    settings.whatsapp_abandonment_nudge_minutes gets one gentle "still
+    there?" message — real outbound re-engagement, unlike
+    run_whatsapp_takeover_sweep above (which only ever acts on a
+    conversation already stuck waiting on a human). See
+    repo.list_abandoned_whatsapp_conversations for exactly which
+    conversations qualify and why. Called on the same timer as the
+    takeover sweep (see whatsapp_takeover_sweep_loop)."""
+    minutes = settings.whatsapp_abandonment_nudge_minutes
+    if minutes <= 0:
+        return
+
+    abandoned = await repo.list_abandoned_whatsapp_conversations(minutes, settings.whatsapp_abandonment_nudge_max_age_days)
+    for row in abandoned:
+        try:
+            channel = {
+                "agency_id": row["agency_id"],
+                "phone_number_id": row["phone_number_id"],
+                "access_token_encrypted": row["access_token_encrypted"],
+            }
+            await _send_reply_via_channel(channel, row["wa_id"], kind="text", text=_ABANDONMENT_NUDGE_TEXT)
+            await repo.mark_whatsapp_abandonment_nudge_sent(row["id"])
+            logger.info(
+                "Sent abandonment nudge (proactive sweep) for agency_id=%s wa_id=%s",
+                row["agency_id"], row["wa_id"],
+            )
+        except Exception:  # noqa: BLE001 — one stuck conversation must never block the rest of the sweep
+            logger.exception(
+                "failed to send WhatsApp abandonment nudge for agency_id=%s wa_id=%s",
+                row.get("agency_id"), row.get("wa_id"),
+            )
+
+
 async def whatsapp_takeover_sweep_loop(interval_seconds: int = 60) -> None:
-    """Runs run_whatsapp_takeover_sweep() forever, once per interval.
-    Started as a background task in app.main's lifespan and cancelled on
-    shutdown — a single bad sweep is logged and never kills the loop."""
+    """Runs run_whatsapp_takeover_sweep() and run_whatsapp_abandonment_sweep()
+    forever, once per interval. Started as a background task in
+    app.main's lifespan and cancelled on shutdown — either sweep failing
+    is logged and never kills the loop or blocks the other sweep."""
     while True:
         try:
             await run_whatsapp_takeover_sweep()
         except Exception:  # noqa: BLE001
             logger.exception("WhatsApp takeover sweep failed")
+        try:
+            await run_whatsapp_abandonment_sweep()
+        except Exception:  # noqa: BLE001
+            logger.exception("WhatsApp abandonment sweep failed")
         await asyncio.sleep(interval_seconds)

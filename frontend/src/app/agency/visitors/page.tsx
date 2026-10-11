@@ -141,7 +141,7 @@ export default function VisitorsPage() {
                       </ButtonLink>
                     ) : (
                       agency && (
-                        <ButtonLink href={plannerUrl(agency.public_key)} newTab size="sm" icon={ExternalLink}>
+                        <ButtonLink href={plannerUrl(agency.slug)} newTab size="sm" icon={ExternalLink}>
                           {t("visitors.openMyPlanner")}
                         </ButtonLink>
                       )

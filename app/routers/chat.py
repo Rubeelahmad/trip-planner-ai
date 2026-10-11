@@ -17,7 +17,7 @@ from app.config import settings
 from app.db import repository
 from app.llm import LLMNotConfigured
 from app.platform import repo as platform_repo
-from app.platform.deps import SlidingWindowLimiter, WidgetContext, client_ip, get_widget_context
+from app.platform.deps import SlidingWindowLimiter, WidgetContext, client_ip, get_widget_context, require_feature
 from app.tools.hotels import search_hotels
 from app.schemas import (
     CreateThreadRequest,
@@ -74,6 +74,7 @@ async def create_thread(
     req: CreateThreadRequest | None = Body(default=None),
     ctx: WidgetContext = Depends(get_widget_context),
 ):
+    require_feature(ctx, "plan_with_ai")
     if ctx.visitor_id is None:
         raise HTTPException(status_code=400, detail="Missing or invalid X-Visitor-Id header.")
     thread = await repository.create_thread(

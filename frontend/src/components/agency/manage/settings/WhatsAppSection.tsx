@@ -1,35 +1,33 @@
 "use client";
 
 import { useId, useState } from "react";
-import { CheckCircle2, Clock, HelpCircle, Key, MessageCircle, Phone, Plug, ShieldCheck, Trash2 } from "lucide-react";
-import { Button, Card, CardHeader, ErrorNotice, Field, Input, Notice, Skeleton, Textarea } from "@/components/ui";
+import { CheckCircle2, Clock, HelpCircle, MessageCircle, Send } from "lucide-react";
+import { Button, Card, CardHeader, ErrorNotice, Field, Notice, Skeleton, Textarea } from "@/components/ui";
+import PhoneInput from "@/components/ui/PhoneInput";
 import { toast } from "@/components/ui/toast";
 import { agencyApi } from "@/lib/b2bApi";
 import { useApi, useMutation } from "@/lib/useApi";
-import { AdminOnlyHint, ConfirmModal } from "@/components/agency/manage/shared";
+import { AdminOnlyHint } from "@/components/agency/manage/shared";
 import { formatDate } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
-interface FormValues {
-  phoneNumberId: string;
-  accessToken: string;
-  wabaId: string;
-  displayPhoneNumber: string;
-  appSecret: string;
-}
-
-const EMPTY: FormValues = { phoneNumberId: "", accessToken: "", wabaId: "", displayPhoneNumber: "", appSecret: "" };
-
+/** Deliberately NOT self-service past "request" and "test": connecting,
+ * editing, or disconnecting an agency's WhatsApp number is handled by
+ * the Plan To Travel team from the platform admin dashboard
+ * (AdminWhatsAppCard) — an agency here can only see its current status,
+ * ask the team to connect/change a number, and send a real test message
+ * to confirm an already-connected number actually works. This is a
+ * deliberate product decision (credential handling stays centralized
+ * with the platform team), not a missing feature. */
 export default function WhatsAppSection({ canManage }: { canManage: boolean }) {
   const { t } = useLanguage();
-  const { data, error, reload, setData } = useApi(() => agencyApi.whatsapp.get(), []);
-  const connect = useMutation(agencyApi.whatsapp.connect);
-  const disconnect = useMutation(agencyApi.whatsapp.disconnect);
+  const { data, error, reload } = useApi(() => agencyApi.whatsapp.get(), []);
   const requestSetup = useMutation(agencyApi.whatsapp.requestSetup);
-  const [values, setValues] = useState<FormValues>(EMPTY);
-  const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
+  const sendTest = useMutation(agencyApi.whatsapp.test);
   const [requestNote, setRequestNote] = useState("");
   const [showRequestForm, setShowRequestForm] = useState(false);
+  const [requestSent, setRequestSent] = useState(false);
+  const [testTo, setTestTo] = useState("");
   const uid = useId();
   const id = (f: string) => `${uid}-${f}`;
 
@@ -52,39 +50,23 @@ export default function WhatsAppSection({ canManage }: { canManage: boolean }) {
   }
 
   const channel = data.channel;
-  const webhookAvailable = data.webhook_available;
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!values.phoneNumberId.trim() || !values.accessToken.trim() || !values.appSecret.trim()) return;
-    const res = await connect.run({
-      phone_number_id: values.phoneNumberId.trim(),
-      access_token: values.accessToken.trim(),
-      waba_id: values.wabaId.trim() || undefined,
-      display_phone_number: values.displayPhoneNumber.trim() || undefined,
-      app_secret: values.appSecret.trim(),
-    });
-    if (!res) return;
-    setData({ channel: res.channel, webhook_available: webhookAvailable, request_pending: false });
-    setValues(EMPTY);
-    toast.success(t("settings.whatsapp.connectedToast"));
-  }
-
-  async function confirmDisconnect() {
-    const res = await disconnect.run();
-    if (!res) return;
-    setConfirmingDisconnect(false);
-    setData({ channel: null, webhook_available: webhookAvailable, request_pending: false });
-    toast.success(t("settings.whatsapp.disconnectedToast"));
-  }
+  const requestPending = data.request_pending || requestSent;
 
   async function submitRequest() {
     const res = await requestSetup.run(requestNote.trim() || undefined);
     if (!res) return;
-    setData({ channel: null, webhook_available: webhookAvailable, request_pending: true });
     setShowRequestForm(false);
     setRequestNote("");
+    setRequestSent(true);
     toast.success(t("settings.whatsapp.requestSentToast"));
+  }
+
+  async function submitTest(e: React.FormEvent) {
+    e.preventDefault();
+    if (!testTo.trim()) return;
+    const res = await sendTest.run(testTo.trim());
+    if (!res) return;
+    toast.success(t("settings.whatsapp.testSuccessToast"));
   }
 
   return (
@@ -94,18 +76,6 @@ export default function WhatsAppSection({ canManage }: { canManage: boolean }) {
         title={t("settings.whatsapp.title")}
         description={t("settings.whatsapp.description")}
       />
-
-      {!webhookAvailable && (
-        <Notice tone="info" title={t("settings.whatsapp.notSetupTitle")}>
-          {t("settings.whatsapp.notSetupBody")}
-        </Notice>
-      )}
-
-      {!channel && data.request_pending && (
-        <Notice tone="brand" icon={Clock} title={t("settings.whatsapp.requestSentTitle")}>
-          {t("settings.whatsapp.requestSentBody")}
-        </Notice>
-      )}
 
       {channel ? (
         <div className="space-y-4">
@@ -122,128 +92,73 @@ export default function WhatsAppSection({ canManage }: { canManage: boolean }) {
               </p>
             </div>
           </div>
+
           {canManage ? (
-            <Button variant="ghost" icon={Trash2} onClick={() => setConfirmingDisconnect(true)}>
-              {t("settings.whatsapp.disconnect")}
-            </Button>
+            <div className="space-y-3 rounded-xl border border-border bg-surface/50 p-4">
+              <p className="flex items-center gap-1.5 text-sm font-semibold">
+                <Send className="h-4 w-4 text-brand" aria-hidden />
+                {t("settings.whatsapp.testSectionTitle")}
+              </p>
+              <p className="text-xs text-muted">{t("settings.whatsapp.testSectionIntro")}</p>
+              <form onSubmit={submitTest} className="flex flex-wrap items-end gap-3">
+                <Field label={t("settings.whatsapp.testFieldLabel")} htmlFor={id("testTo")} className="min-w-56 flex-1">
+                  <PhoneInput id={id("testTo")} value={testTo} onChange={setTestTo} />
+                </Field>
+                <Button type="submit" size="sm" icon={Send} loading={sendTest.busy} disabled={!testTo.trim()}>
+                  {t("settings.whatsapp.testButton")}
+                </Button>
+              </form>
+              {sendTest.error && <ErrorNotice message={sendTest.error} />}
+            </div>
           ) : (
-            <AdminOnlyHint>{t("settings.whatsapp.adminOnlyDisconnect")}</AdminOnlyHint>
+            <AdminOnlyHint>{t("settings.whatsapp.adminOnlyTest")}</AdminOnlyHint>
+          )}
+
+          <p className="text-xs leading-relaxed text-muted">{t("settings.whatsapp.managedByPlatform")}</p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <Notice tone="info" title={t("settings.whatsapp.notConnectedTitle")}>
+            {t("settings.whatsapp.notConnectedBody")}
+          </Notice>
+
+          {requestPending ? (
+            <Notice tone="brand" icon={Clock} title={t("settings.whatsapp.requestSentTitle")}>
+              {t("settings.whatsapp.requestSentBody")}
+            </Notice>
+          ) : canManage ? (
+            <div>
+              {!showRequestForm ? (
+                <Button icon={HelpCircle} onClick={() => setShowRequestForm(true)}>
+                  {t("settings.whatsapp.requestButton")}
+                </Button>
+              ) : (
+                <div className="space-y-2.5 rounded-xl border border-border bg-surface/50 p-4">
+                  <p className="text-xs text-muted">{t("settings.whatsapp.requestFormIntro")}</p>
+                  <Textarea
+                    value={requestNote}
+                    onChange={(e) => setRequestNote(e.target.value)}
+                    placeholder={t("settings.whatsapp.requestNotePlaceholder")}
+                    rows={2}
+                    maxLength={1000}
+                  />
+                  {requestSetup.error && <ErrorNotice message={requestSetup.error} />}
+                  <div className="flex gap-2">
+                    <Button size="sm" loading={requestSetup.busy} onClick={submitRequest}>
+                      {t("settings.whatsapp.sendRequest")}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setShowRequestForm(false)} disabled={requestSetup.busy}>
+                      {t("common.cancel")}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <AdminOnlyHint>{t("settings.whatsapp.adminOnlyRequest")}</AdminOnlyHint>
           )}
         </div>
-      ) : data.request_pending ? null : canManage ? (
-        <form onSubmit={submit} className="space-y-4">
-          <p className="text-xs leading-relaxed text-muted">
-            {t("settings.whatsapp.formIntro")}
-          </p>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label={t("settings.whatsapp.fieldPhoneLabel")} htmlFor={id("phone")} hint={t("settings.whatsapp.fieldPhoneHint")}>
-              <Input
-                id={id("phone")}
-                icon={Phone}
-                value={values.phoneNumberId}
-                onChange={(e) => setValues((v) => ({ ...v, phoneNumberId: e.target.value }))}
-                placeholder="123456789012345"
-                required
-              />
-            </Field>
-            <Field label={t("settings.whatsapp.fieldTokenLabel")} htmlFor={id("token")} hint={t("settings.whatsapp.fieldTokenHint")}>
-              <Input
-                id={id("token")}
-                icon={Key}
-                type="password"
-                value={values.accessToken}
-                onChange={(e) => setValues((v) => ({ ...v, accessToken: e.target.value }))}
-                placeholder="EAAG..."
-                required
-              />
-            </Field>
-            <Field label={t("settings.whatsapp.fieldDisplayLabel")} htmlFor={id("display")} hint={t("settings.whatsapp.fieldDisplayHint")}>
-              <Input
-                id={id("display")}
-                value={values.displayPhoneNumber}
-                onChange={(e) => setValues((v) => ({ ...v, displayPhoneNumber: e.target.value }))}
-                placeholder="+1 555 010 0000"
-              />
-            </Field>
-            <Field
-              label={t("settings.whatsapp.fieldSecretLabel")}
-              htmlFor={id("secret")}
-              hint={t("settings.whatsapp.fieldSecretHint")}
-            >
-              <Input
-                id={id("secret")}
-                icon={ShieldCheck}
-                type="password"
-                value={values.appSecret}
-                onChange={(e) => setValues((v) => ({ ...v, appSecret: e.target.value }))}
-                required
-              />
-            </Field>
-          </div>
-          {connect.error && <ErrorNotice message={connect.error} />}
-          <div className="flex flex-wrap items-center gap-3">
-            <Button
-              type="submit"
-              icon={Plug}
-              loading={connect.busy}
-              disabled={!webhookAvailable || !values.phoneNumberId.trim() || !values.accessToken.trim()}
-            >
-              {t("settings.whatsapp.connectButton")}
-            </Button>
-            {!showRequestForm && (
-              <button
-                type="button"
-                onClick={() => setShowRequestForm(true)}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-muted underline-offset-2 hover:text-brand hover:underline"
-              >
-                <HelpCircle className="h-3.5 w-3.5" aria-hidden />
-                {t("settings.whatsapp.preferWeSetup")}
-              </button>
-            )}
-          </div>
-
-          {showRequestForm && (
-            <div className="space-y-2.5 rounded-xl border border-border bg-surface/50 p-4">
-              <p className="text-xs text-muted">
-                {t("settings.whatsapp.requestFormIntro")}
-              </p>
-              <Textarea
-                value={requestNote}
-                onChange={(e) => setRequestNote(e.target.value)}
-                placeholder={t("settings.whatsapp.requestNotePlaceholder")}
-                rows={2}
-                maxLength={1000}
-              />
-              {requestSetup.error && <ErrorNotice message={requestSetup.error} />}
-              <div className="flex gap-2">
-                <Button size="sm" loading={requestSetup.busy} onClick={submitRequest}>
-                  {t("settings.whatsapp.sendRequest")}
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => setShowRequestForm(false)} disabled={requestSetup.busy}>
-                  {t("common.cancel")}
-                </Button>
-              </div>
-            </div>
-          )}
-        </form>
-      ) : (
-        <AdminOnlyHint>{t("settings.whatsapp.adminOnlyConnect")}</AdminOnlyHint>
       )}
-
-      <ConfirmModal
-        open={confirmingDisconnect}
-        onClose={() => setConfirmingDisconnect(false)}
-        title={t("settings.whatsapp.confirmDisconnectTitle")}
-        description={t("settings.whatsapp.confirmDisconnectDescription")}
-        confirmLabel={t("settings.whatsapp.disconnect")}
-        confirmVariant="danger"
-        confirmIcon={Trash2}
-        busy={disconnect.busy}
-        error={disconnect.error}
-        onConfirm={confirmDisconnect}
-      >
-        <p>{t("settings.whatsapp.confirmDisconnectBody")}</p>
-      </ConfirmModal>
     </Card>
   );
 }

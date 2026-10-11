@@ -1,14 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import PortalShell from "@/components/portal/PortalShell";
+import RequireFeature from "@/components/portal/RequireFeature";
 import RequireLeadInfo from "@/components/portal/RequireLeadInfo";
 import { useTenant } from "@/components/portal/TenantProvider";
 import ThreadSidebar from "@/components/chat/ThreadSidebar";
 import ChatWindow from "@/components/chat/ChatWindow";
 import { ApiError, checkHealth } from "@/lib/api";
 import { createThread, deleteThread, listThreads, type ThreadSummary } from "@/lib/chatApi";
+import type { AgencyFeatureKey } from "@/lib/b2bApi";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 export default function Home() {
@@ -21,14 +24,52 @@ export default function Home() {
 
   return (
     <PortalShell fullHeight apiOnline={apiOnline}>
-      <RequireLeadInfo
-        title={t("requireLeadInfo.planTitle")}
-        description={t("requireLeadInfo.planDescription")}
-      >
-        <ChatPlanner />
-      </RequireLeadInfo>
+      <HomeGate>
+        <RequireLeadInfo
+          title={t("requireLeadInfo.planTitle")}
+          description={t("requireLeadInfo.planDescription")}
+        >
+          <ChatPlanner />
+        </RequireLeadInfo>
+      </HomeGate>
     </PortalShell>
   );
+}
+
+// "/" doubles as this site's home/landing route regardless of which
+// features an agency has turned on — unlike the other gated pages (which
+// a traveler only reaches by clicking a nav item that's already hidden,
+// or an old bookmark), landing HERE is often just "the agency's link",
+// with no feature in mind yet. So instead of a plain RequireFeature gate
+// (which would make the homepage itself look broken for an agency that
+// disabled AI planning but still offers Flights/Hotels), a disabled AI
+// planner redirects straight to the first feature that IS enabled. Only
+// an agency with every single feature turned off falls through to the
+// plain gate below.
+const HOME_FALLBACKS: { feature: AgencyFeatureKey; path: string }[] = [
+  { feature: "flights", path: "/flights" },
+  { feature: "hotels", path: "/hotels" },
+  { feature: "packages", path: "/packages" },
+  { feature: "popular_searches", path: "/popular-searches" },
+];
+
+function HomeGate({ children }: { children: React.ReactNode }) {
+  const tenant = useTenant();
+  const router = useRouter();
+  const enabled = tenant.agency?.enabled_features.plan_with_ai ?? true;
+  const fallback = HOME_FALLBACKS.find((f) => tenant.agency?.enabled_features[f.feature]);
+
+  useEffect(() => {
+    if (!enabled && fallback) router.replace(tenant.href(fallback.path));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- tenant.href is a fresh function every render; re-running this on every render would be harmless but pointless
+  }, [enabled, fallback, router]);
+
+  // While redirecting to a feature that IS enabled, render nothing rather
+  // than flash the "not available" gate first. If NOTHING is enabled
+  // (no fallback either), fall through to that gate — there's genuinely
+  // nowhere else to send them.
+  if (!enabled && fallback) return null;
+  return <RequireFeature feature="plan_with_ai">{children}</RequireFeature>;
 }
 
 /** `?q=<text>` hand-off from the Flights/Hotels/Packages tabs ("Plan this

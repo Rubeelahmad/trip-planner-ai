@@ -127,6 +127,29 @@ class WidgetContext:
         return self.agency["id"] if self.agency else None
 
 
+# A super-admin-only entitlement (agencies.enabled_features — see
+# schema.sql) controlling which traveler-facing sections of the widget are
+# actually turned on for a given agency, e.g. one that doesn't sell hotels
+# gets "hotels" switched off so that tab/search is hidden in the UI AND
+# rejected here server-side, rather than just quietly returning real
+# results for a service the agency never agreed to offer. Every key here
+# must match a key in that column's default JSON exactly (see
+# AdminAgencyUpdate's validator in schemas.py, which uses this same set).
+AGENCY_FEATURE_KEYS = {"plan_with_ai", "flights", "hotels", "packages", "popular_searches"}
+
+
+def require_feature(ctx: WidgetContext, feature: str) -> None:
+    """No-op for direct/marketplace traffic (ctx.agency is None) — every
+    feature is always available there. For an agency's own widget, raises
+    403 if a super admin has turned this feature off for them. Missing
+    from the stored JSON (e.g. an agency row from before this key existed)
+    defaults to enabled, matching the column's own DEFAULT."""
+    if ctx.agency is None:
+        return
+    if not (ctx.agency.get("enabled_features") or {}).get(feature, True):
+        raise HTTPException(status_code=403, detail="This feature isn't available on this agency's planner.")
+
+
 async def resolve_agency_key(raw_key: str | None) -> tuple[dict | None, str | None]:
     """Returns (agency, problem). problem is None when the key is absent
     (direct traffic) or resolves to an active agency."""

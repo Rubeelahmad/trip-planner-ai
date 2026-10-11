@@ -58,7 +58,7 @@ export default function AgencySettingsPage() {
     setAgency(updated);
   }
 
-  const plannerHref = agency ? `/?agency=${encodeURIComponent(agency.public_key)}` : null;
+  const plannerHref = agency ? `/?agy=${encodeURIComponent(agency.slug)}` : null;
 
   return (
     <>

@@ -21,6 +21,7 @@ import { AreaChart, ChartLegend, CHART_COLORS, type ChartSeries } from "@/compon
 import AgencyHeader from "@/components/admin/core/detail/AgencyHeader";
 import BillingCard from "@/components/admin/core/detail/BillingCard";
 import CreditsCard from "@/components/admin/core/detail/CreditsCard";
+import FeaturesCard from "@/components/admin/core/detail/FeaturesCard";
 import ProfileCard from "@/components/admin/core/detail/ProfileCard";
 import { PackagesCard, PublicKeyCard } from "@/components/admin/core/detail/SideCards";
 import AdminWhatsAppCard from "@/components/admin/core/detail/WhatsAppCard";
@@ -180,7 +181,7 @@ export default function AdminAgencyDetailPage() {
                   }
                   action={
                     <LinkButton
-                      href={`/?agency=${encodeURIComponent(agency.public_key)}`}
+                      href={`/?agy=${encodeURIComponent(agency.slug)}`}
                       external
                       size="sm"
                       icon={ExternalLink}
@@ -210,6 +211,11 @@ export default function AdminAgencyDetailPage() {
           <div className="min-w-0 space-y-6">
             <ProfileCard
               key={agency.id}
+              agency={agency}
+              onSaved={(updated) => detail.setData((prev) => (prev ? { ...prev, agency: updated } : (prev ?? null)))}
+            />
+            <FeaturesCard
+              key={`features-${agency.id}`}
               agency={agency}
               onSaved={(updated) => detail.setData((prev) => (prev ? { ...prev, agency: updated } : (prev ?? null)))}
             />

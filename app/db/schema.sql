@@ -104,6 +104,24 @@ CREATE TABLE IF NOT EXISTS agencies (
     public_key TEXT NOT NULL UNIQUE,
     brand_color TEXT NOT NULL DEFAULT '#d6136c',
     logo_url TEXT,
+    -- What language a first-time traveler sees on this agency's widget
+    -- before they've ever picked one themselves (see LanguageProvider.tsx —
+    -- an explicit later choice, stored client-side, always overrides this).
+    -- Settable by the agency itself (agency.py's /settings) or by a super
+    -- admin (admin.py's agency update) — not detected from the visitor's
+    -- own region, which the product deliberately doesn't do.
+    default_language TEXT NOT NULL DEFAULT 'en' CHECK (default_language IN ('en', 'ar')),
+    -- Which traveler-facing sections of this agency's widget are actually
+    -- turned on — a super-admin-only entitlement (see admin.py's agency
+    -- update; deliberately NOT agency-self-service), not a cosmetic
+    -- preference: an agency that doesn't sell hotels, say, gets "hotels"
+    -- set false so that tab/search is hidden AND rejected server-side
+    -- (see deps.require_feature) rather than just quietly not working,
+    -- which would read as the platform itself being broken. Every key
+    -- defaults true so existing/new agencies keep full functionality
+    -- unless a super admin deliberately turns something off.
+    enabled_features JSONB NOT NULL DEFAULT
+        '{"plan_with_ai": true, "flights": true, "hotels": true, "packages": true, "popular_searches": true}'::jsonb,
     plan_id BIGINT REFERENCES plans(id) ON DELETE SET NULL,
     credits_balance INTEGER NOT NULL DEFAULT 0 CHECK (credits_balance >= 0),
     trial_credits_granted BOOLEAN NOT NULL DEFAULT FALSE,
@@ -282,9 +300,39 @@ CREATE TABLE IF NOT EXISTS activity_events (
 CREATE INDEX IF NOT EXISTS idx_events_agency_created ON activity_events (agency_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_type_created ON activity_events (event_type, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_agency_visitor_ref ON activity_events (agency_id, visitor_ref, created_at DESC);
+-- Matches repo.py's get_popular_flight_routes/hotel_cities/trip_destinations
+-- WHERE clause exactly (event_type = X AND (agency_id = Y OR platform-wide)
+-- AND created_at > window) — at a handful of agencies the two 2-column
+-- indexes above are plenty, but once this table holds millions of rows
+-- across thousands of agencies, a per-agency rollup benefits from
+-- narrowing by event_type+agency_id together before the time-range scan
+-- rather than residually filtering one of the two after using the other.
+CREATE INDEX IF NOT EXISTS idx_events_type_agency_created ON activity_events (event_type, agency_id, created_at DESC);
 -- Backs repo.record_billable_event's "already recorded/charged?" check.
 CREATE INDEX IF NOT EXISTS idx_events_dedupe
     ON activity_events (event_type, (metadata->>'dedupe_key'));
+
+-- "Notify me if this gets cheaper" subscriptions from the Popular Searches
+-- page's flight/hotel preview cards (see repo.py's create_price_alert).
+-- Storage + confirmation only today — a recurring job that re-checks
+-- get_price_trend and actually dispatches a "price dropped" email isn't
+-- part of this table, just the subscriber list it would read from.
+CREATE TABLE IF NOT EXISTS price_alerts (
+    id BIGSERIAL PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('flight', 'hotel')),
+    origin TEXT,
+    destination TEXT,
+    city TEXT,
+    email TEXT NOT NULL,
+    phone TEXT,
+    agency_id BIGINT REFERENCES agencies(id) ON DELETE SET NULL,
+    observed_price NUMERIC(12, 2),
+    currency TEXT,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'notified', 'cancelled')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_price_alerts_pending ON price_alerts (kind, status, created_at DESC);
 
 -- A database from before visitor_ref existed had a raw `visitor_id`
 -- column here instead — drop it (its rows predate per-tenant pseudonyms
@@ -303,6 +351,11 @@ ALTER TABLE threads ADD COLUMN IF NOT EXISTS visitor_id TEXT;
 ALTER TABLE threads ADD COLUMN IF NOT EXISTS visitor_ref TEXT;
 CREATE INDEX IF NOT EXISTS idx_threads_visitor ON threads (visitor_id, agency_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_threads_agency_visitor_ref ON threads (agency_id, visitor_ref);
+
+ALTER TABLE agencies ADD COLUMN IF NOT EXISTS default_language TEXT NOT NULL DEFAULT 'en'
+    CHECK (default_language IN ('en', 'ar'));
+ALTER TABLE agencies ADD COLUMN IF NOT EXISTS enabled_features JSONB NOT NULL DEFAULT
+    '{"plan_with_ai": true, "flights": true, "hotels": true, "packages": true, "popular_searches": true}'::jsonb;
 
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS agency_id BIGINT REFERENCES agencies(id) ON DELETE CASCADE;
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'new'
@@ -516,6 +569,13 @@ ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS pending_proposals JS
 ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS awaiting_feedback BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS feedback_requested BOOLEAN NOT NULL DEFAULT FALSE;
 
+-- When the last abandoned-chat "still there?" nudge was sent (see
+-- repo.list_abandoned_whatsapp_conversations) — compared against the
+-- AI's own last message timestamp so a fresh idle period (the traveler
+-- came back, then went quiet again) is eligible for exactly one more
+-- nudge, not silence forever after the first one.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS abandonment_nudge_sent_at TIMESTAMPTZ;
+
 -- Traveler satisfaction captured at the end of a WhatsApp conversation —
 -- feeds the agency ranking/quality score planned for the future (see
 -- repo.compute_lead_score for the existing lead-value scoring this will
@@ -568,3 +628,28 @@ CREATE INDEX IF NOT EXISTS idx_leads_source ON leads (source);
 -- exist separately, but Postgres can only use one of them per scan without
 -- a combined index covering both.
 CREATE INDEX IF NOT EXISTS idx_packages_agency_status ON packages (agency_id, status);
+
+-- Bridges the gap between "traveler paid us via Stripe" and "we actually
+-- issued a real Duffel flight order" — written at /flights/book time
+-- (before the Stripe redirect, so the exact offer_id/passengers are still
+-- on hand), consumed by the Stripe webhook's success handler (routers/
+-- stripe_webhook.py) once payment clears, since the real airline booking
+-- only happens then: Duffel offers expire in ~30 minutes and re-pricing a
+-- stale offer_id isn't meaningful before the traveler has actually paid.
+CREATE TABLE IF NOT EXISTS flight_order_requests (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    lead_id BIGINT REFERENCES leads(id) ON DELETE SET NULL,
+    stripe_checkout_session_id TEXT NOT NULL UNIQUE,
+    offer_id TEXT NOT NULL,
+    passenger_ids JSONB NOT NULL,
+    total_amount TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    passengers JSONB NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'booked', 'failed')),
+    duffel_order_id TEXT,
+    booking_reference TEXT,
+    error_message TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

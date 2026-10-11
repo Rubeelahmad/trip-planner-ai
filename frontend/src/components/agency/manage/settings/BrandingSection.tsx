@@ -2,10 +2,10 @@
 
 import { useId, useRef, useState } from "react";
 import clsx from "clsx";
-import { AlertTriangle, Camera, Check, Globe, Image as ImageIcon, Lock, Mail, Palette, RotateCcw, Save } from "lucide-react";
+import { AlertTriangle, Camera, Check, Globe, Image as ImageIcon, Languages, Lock, Mail, Palette, RotateCcw, Save } from "lucide-react";
 import { isValidPhoneNumber } from "react-phone-number-input";
 import { ApiError } from "@/lib/api";
-import { Button, Card, CardHeader, ErrorNotice, Field, Input } from "@/components/ui";
+import { Button, Card, CardHeader, ErrorNotice, Field, Input, Select } from "@/components/ui";
 import PhoneInput from "@/components/ui/PhoneInput";
 import { useMutation } from "@/lib/useApi";
 import { agencyApi, type Agency } from "@/lib/b2bApi";
@@ -27,6 +27,7 @@ interface Values {
   logo: string;
   website: string;
   phone: string;
+  language: "en" | "ar";
 }
 
 function valuesFrom(agency: Agency): Values {
@@ -36,6 +37,7 @@ function valuesFrom(agency: Agency): Values {
     logo: agency.logo_url ?? "",
     website: agency.website ?? "",
     phone: agency.contact_phone ?? "",
+    language: agency.default_language,
   };
 }
 
@@ -72,6 +74,7 @@ function validate(v: Values, t: (key: string) => string) {
       logo_url: logo.error ? v.logo.trim() : logo.value,
       website: website.error ? v.website.trim() : website.value,
       contact_phone: phone || null,
+      default_language: v.language,
     },
   };
 }
@@ -83,6 +86,7 @@ function changes(next: ReturnType<typeof validate>["next"], agency: Agency): Set
   if ((next.logo_url ?? null) !== (agency.logo_url || null)) body.logo_url = next.logo_url;
   if ((next.website ?? null) !== (agency.website || null)) body.website = next.website;
   if ((next.contact_phone ?? null) !== (agency.contact_phone || null)) body.contact_phone = next.contact_phone;
+  if (next.default_language !== agency.default_language) body.default_language = next.default_language;
   return body;
 }
 
@@ -374,6 +378,21 @@ export default function BrandingSection({
                 autoComplete="url"
                 error={show("website")}
               />
+            </Field>
+
+            <Field label={t("settings.branding.languageLabel")} htmlFor={`${uid}-language`} hint={t("settings.branding.languageHint")}>
+              <div className="relative">
+                <Languages className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                <Select
+                  id={`${uid}-language`}
+                  value={values.language}
+                  onChange={(e) => setValues((v) => ({ ...v, language: e.target.value as "en" | "ar" }))}
+                  className="pl-9"
+                >
+                  <option value="en">{t("settings.branding.languageEnglish")}</option>
+                  <option value="ar">{t("settings.branding.languageArabic")}</option>
+                </Select>
+              </div>
             </Field>
           </fieldset>
 

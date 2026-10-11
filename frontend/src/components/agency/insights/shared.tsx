@@ -120,9 +120,9 @@ export function ButtonLink({
   );
 }
 
-/** The agency's own traveller portal (opens with its publishable key). */
-export function plannerUrl(publicKey: string): string {
-  return `/?agency=${encodeURIComponent(publicKey)}`;
+/** The agency's own traveller portal (opens with its readable public slug). */
+export function plannerUrl(slug: string): string {
+  return `/?agy=${encodeURIComponent(slug)}`;
 }
 
 // --- pagination -------------------------------------------------------------------

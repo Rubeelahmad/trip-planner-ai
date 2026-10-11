@@ -26,3 +26,6 @@ cryptography>=42
 stripe>=11.1
 boto3>=1.35
 reportlab>=4.2
+
+# --- Caching (optional — see app/platform/cache.py) ---
+redis>=5.2

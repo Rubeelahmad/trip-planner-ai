@@ -10,9 +10,25 @@ class Settings(BaseSettings):
 
     # --- Legacy single-shot planner (kept for backward compat / MCP) ---
     anthropic_api_key: str = ""
+    # Amadeus's free Self-Service sandbox (what these pointed at) was
+    # permanently decommissioned on 2026-07-17 — kept here only so an old
+    # .env with these set doesn't crash on startup; app/tools/flights.py
+    # and hotels.py no longer read them. See duffel_* below.
     amadeus_api_key: str = ""
     amadeus_api_secret: str = ""
     amadeus_base_url: str = "https://test.api.amadeus.com"
+
+    # --- Duffel (flights + hotels search; Amadeus's replacement) ---
+    # A free "test mode" key (prefixed duffel_test_) works indefinitely
+    # with no time limit and no credit card — sign up at
+    # https://app.duffel.com/join. Flights test-mode data is a simulated
+    # "Duffel Airways" offer for any real route; hotels test-mode data
+    # only exists at one fixed sandbox location (see hotels.py), not
+    # wherever the traveler actually asked about — both are clearly
+    # labeled as such in the tool's own response, same convention as the
+    # old _mock_flights/_mock_hotels fallback notes.
+    duffel_api_key: str = ""
+    duffel_base_url: str = "https://api.duffel.com"
 
     # --- LangGraph multi-agent chat planner ---
     # "groq" (free, fast — Llama 3.3 70B) or "openai". Groq is the default
@@ -21,6 +37,12 @@ class Settings(BaseSettings):
     llm_provider: str = "groq"
     llm_model: str = ""  # override; defaults per-provider if empty
     llm_temperature: float = 0.2
+    # When both GROQ_API_KEY and OPENAI_API_KEY are set, automatically
+    # retry on the other provider if the primary one rate-limits mid-call
+    # — see app/llm.py's _FallbackChatModel. Set to false to hard-fail on
+    # a rate limit instead (e.g. to guarantee zero OpenAI spend even with
+    # both keys configured).
+    llm_fallback_enabled: bool = True
 
     groq_api_key: str = ""
     openai_api_key: str = ""
@@ -32,6 +54,13 @@ class Settings(BaseSettings):
     postgres_db: str = "trip_planner"
     postgres_user: str = "postgres"
     postgres_password: str = ""
+
+    # --- Redis (read-through cache for hot, rarely-changing lookups) ---
+    # Blank = disabled, same convention as Stripe/WhatsApp below — every
+    # cache.py call degrades to a direct DB read rather than erroring, so
+    # this is purely a performance optimization, never a hard dependency.
+    redis_url: str = ""
+    redis_cache_ttl_seconds: int = 60
 
     # --- CORS ---
     cors_allow_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
@@ -139,6 +168,19 @@ class Settings(BaseSettings):
     # any time regardless of this setting.
     whatsapp_takeover_auto_release_minutes: int = 5
 
+    # A traveler who just stops replying mid-conversation (no pending
+    # gate, no human takeover — just went quiet after a normal AI turn)
+    # gets one gentle "still there?" nudge once the AI's last message has
+    # gone unanswered this long — real drop-off recovery, not just the
+    # takeover-release sweep above (which only covers conversations
+    # already stuck waiting on a human). Set to 0 to disable. Never
+    # re-nudges for the same idle period, and never fires for a
+    # conversation quieter than whatsapp_abandonment_nudge_max_age_days
+    # (so turning this on doesn't suddenly message months-old abandoned
+    # threads in one go) — see repo.list_abandoned_whatsapp_conversations.
+    whatsapp_abandonment_nudge_minutes: int = 180
+    whatsapp_abandonment_nudge_max_age_days: int = 14
+
     # --- B2B platform: demo-request notifications ---
     # Fires when an agency submits "Request a demo" on the landing page.
     # Email is plain SMTP (no third-party API account needed — any real
@@ -215,6 +257,18 @@ class Settings(BaseSettings):
     @property
     def stripe_webhooks_enabled(self) -> bool:
         return bool(self.stripe_secret_key and self.stripe_webhook_secret)
+
+    @property
+    def redis_enabled(self) -> bool:
+        return bool(self.redis_url)
+
+    @property
+    def duffel_enabled(self) -> bool:
+        return bool(self.duffel_api_key)
+
+    @property
+    def duffel_test_mode(self) -> bool:
+        return self.duffel_api_key.startswith("duffel_test_")
 
     @property
     def storage_enabled(self) -> bool:

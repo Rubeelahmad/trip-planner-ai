@@ -3,7 +3,7 @@
 import clsx from "clsx";
 import { Award, BadgePercent, BedDouble, Star } from "lucide-react";
 import type { HotelOfferOption } from "@/lib/api";
-import { Skeleton } from "@/components/ui";
+import { Button, Skeleton } from "@/components/ui";
 import { formatPrice } from "@/lib/format";
 import { CtaLink } from "@/components/portal/search/shared";
 import { humanize, plural, toAmount } from "@/components/portal/search/utils";
@@ -106,10 +106,12 @@ export default function HotelCard({
   hotel,
   nights,
   planHref,
+  onViewDetails,
 }: {
   hotel: HotelOfferOption;
   nights: number;
   planHref: string;
+  onViewDetails: () => void;
 }) {
   const amount = toAmount(hotel.price);
   const currency = hotel.currency || "USD";
@@ -149,7 +151,10 @@ export default function HotelCard({
               </p>
             )}
           </div>
-          <CtaLink href={planHref} variant="soft" className="mt-4 w-full">
+          <Button onClick={onViewDetails} className="mt-4 w-full">
+            View details &amp; book
+          </Button>
+          <CtaLink href={planHref} variant="soft" className="mt-2 w-full">
             Plan a stay with AI
           </CtaLink>
         </div>

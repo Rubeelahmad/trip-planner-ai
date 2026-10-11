@@ -227,7 +227,10 @@ function Frame({
  * route group (for-agencies, privacy) has no such ancestor; `useTenant()`
  * degrades gracefully to its documented default (`agency: null`) in that
  * case rather than throwing, which is the correct behavior there too —
- * those pages were never meant to show per-agency branding anyway. */
+ * those pages were never meant to show per-agency branding anyway.
+ *
+ * WhatsAppFloatingButton also lives in that same layout rather than here,
+ * for the same reason — see the comment there. */
 export default function PortalShell({
   children,
   fullHeight = false,

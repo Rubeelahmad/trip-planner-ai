@@ -1,14 +1,16 @@
 "use client";
 
+import { useState } from "react";
 import clsx from "clsx";
 import { Plane } from "lucide-react";
 import type { FlightItinerary, FlightOfferOption } from "@/lib/api";
-import { Badge, Skeleton } from "@/components/ui";
+import { Badge, Button, Skeleton } from "@/components/ui";
 import { formatPrice } from "@/lib/format";
 import { CtaLink } from "@/components/portal/search/shared";
 import {
   adultsPhrase,
   clockTime,
+  countryFlag,
   dayShift,
   formatMinutes,
   isoDurationMinutes,
@@ -22,11 +24,27 @@ export function offerMinutes(offer: FlightOfferOption): number {
   return offer.itineraries.reduce((sum, itin) => sum + isoDurationMinutes(itin.duration), 0);
 }
 
-function CarrierMark({ code }: { code: string }) {
+/** The real airline logo (Duffel's own artwork, see flights.py's
+ * carrier_logo_url) when one's available, falling back to the original
+ * text-code badge — for a carrier Duffel has no logo art for, or if the
+ * image fails to load (a broken/blocked URL shouldn't leave a blank gap). */
+export function CarrierMark({ code, logoUrl, name }: { code: string; logoUrl?: string | null; name?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (logoUrl && !failed) {
+    return (
+      <span
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-background ring-1 ring-border"
+        title={name || `Airline ${code}`}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element -- external, unpredictable CDN domain; next/image would need every airline's host allow-listed */}
+        <img src={logoUrl} alt={name || code} className="h-7 w-7 object-contain" onError={() => setFailed(true)} />
+      </span>
+    );
+  }
   return (
     <span
       className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand/10 font-mono text-xs font-bold tracking-wide text-brand ring-1 ring-brand/15"
-      title={`Airline ${code}`}
+      title={name || `Airline ${code}`}
       aria-hidden
     >
       {code.slice(0, 3) || <Plane className="h-4 w-4" />}
@@ -44,7 +62,7 @@ function stopsLabel(itin: FlightItinerary): { text: string; nonstop: boolean } {
   return { text: `${plural(stops, "stop")} via ${via}`, nonstop: false };
 }
 
-function ItineraryRow({ itin, label }: { itin: FlightItinerary; label: string }) {
+function ItineraryRow({ itin, label, badges }: { itin: FlightItinerary; label: string; badges?: string[] }) {
   const first = itin.segments[0];
   const last = itin.segments[itin.segments.length - 1];
   if (!first || !last) return null;
@@ -54,14 +72,28 @@ function ItineraryRow({ itin, label }: { itin: FlightItinerary; label: string })
 
   return (
     <div className="flex gap-3 sm:gap-4">
-      <CarrierMark code={first.carrier} />
+      <CarrierMark code={first.carrier} logoUrl={first.carrier_logo_url} name={first.carrier_name} />
       <div className="min-w-0 flex-1">
-        <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">{label}</p>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">{label}</p>
+          {badges && badges.length > 0 && (
+            <span className="flex flex-wrap items-center gap-1.5">
+              {badges.map((b) => (
+                <Badge key={b} tone={LABEL_TONE[b] ?? "brand"} dot>
+                  {b}
+                </Badge>
+              ))}
+            </span>
+          )}
+        </div>
 
         <div className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 sm:gap-4">
           <div>
             <p className="text-lg font-bold leading-tight tabular-nums sm:text-xl">{clockTime(first.departure)}</p>
-            <p className="text-xs font-semibold text-foreground/80">{first.from}</p>
+            <p className="text-xs font-semibold text-foreground/80">
+              {countryFlag(first.from_country) && <span aria-hidden>{countryFlag(first.from_country)} </span>}
+              {first.from}
+            </p>
             <p className="text-[11px] text-muted">{shortDay(first.departure)}</p>
           </div>
 
@@ -96,7 +128,10 @@ function ItineraryRow({ itin, label }: { itin: FlightItinerary; label: string })
                 </sup>
               )}
             </p>
-            <p className="text-xs font-semibold text-foreground/80">{last.to}</p>
+            <p className="text-xs font-semibold text-foreground/80">
+              {countryFlag(last.to_country) && <span aria-hidden>{countryFlag(last.to_country)} </span>}
+              {last.to}
+            </p>
             <p className="text-[11px] text-muted">{shortDay(last.arrival)}</p>
           </div>
         </div>
@@ -119,10 +154,12 @@ export default function FlightCard({
   offer,
   adults,
   planHref,
+  onViewDetails,
 }: {
   offer: FlightOfferOption;
   adults: number;
   planHref: string;
+  onViewDetails: () => void;
 }) {
   const amount = toAmount(offer.price);
   const roundTrip = offer.itineraries.length > 1;
@@ -130,20 +167,12 @@ export default function FlightCard({
     <article className="rounded-2xl border border-border bg-surface p-4 shadow-sm transition hover:border-brand/40 hover:shadow-md sm:p-5">
       <div className="flex flex-col gap-4 md:flex-row md:items-stretch">
         <div className="min-w-0 flex-1 space-y-5">
-          {offer.labels.length > 0 && (
-            <div className="-mb-1 flex flex-wrap gap-1.5">
-              {offer.labels.map((label) => (
-                <Badge key={label} tone={LABEL_TONE[label] ?? "brand"} dot>
-                  {label}
-                </Badge>
-              ))}
-            </div>
-          )}
           {offer.itineraries.map((itin, i) => (
             <ItineraryRow
               key={i}
               itin={itin}
               label={roundTrip ? (i === 0 ? "Outbound" : "Return") : "Outbound"}
+              badges={i === 0 ? offer.labels : undefined}
             />
           ))}
         </div>
@@ -158,7 +187,10 @@ export default function FlightCard({
               {roundTrip ? " · round trip" : ""}
             </p>
           </div>
-          <CtaLink href={planHref} className="md:w-full">
+          <Button onClick={onViewDetails} className="md:w-full">
+            View details &amp; book
+          </Button>
+          <CtaLink href={planHref} variant="soft" className="md:w-full">
             Plan this trip with AI
           </CtaLink>
         </div>

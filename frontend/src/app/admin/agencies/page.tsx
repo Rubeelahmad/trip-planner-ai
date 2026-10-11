@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
-import { Building2, ChevronRight, Plus, Search, SearchX, ShieldCheck } from "lucide-react";
+import { Building2, ChevronRight, Download, MessageCircle, Plus, Search, SearchX, ShieldCheck } from "lucide-react";
 import {
   Badge,
   Button,
@@ -40,6 +40,13 @@ const TAB_LABELS: Record<StatusTab, string> = {
   suspended: "Suspended",
 };
 
+type WhatsAppFilter = "all" | "connected" | "not_connected";
+const WHATSAPP_FILTERS: { value: WhatsAppFilter; label: string }[] = [
+  { value: "all", label: "Any WhatsApp" },
+  { value: "connected", label: "Connected" },
+  { value: "not_connected", label: "Not connected" },
+];
+
 /** Only runs client-side: dashboard pages render after the auth check. */
 function readParam(name: string): string | null {
   if (typeof window === "undefined") return null;
@@ -71,8 +78,10 @@ export default function AdminAgenciesPage() {
   const { data, error, loading, reload } = useApi(() => adminApi.agencies(), []);
   const [tab, setTab] = useState<StatusTab>(initialTab);
   const [query, setQuery] = useState("");
+  const [whatsappFilter, setWhatsappFilter] = useState<WhatsAppFilter>("all");
   const [createOpen, setCreateOpen] = useState(() => readParam("new") === "1");
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   const all = data?.agencies ?? [];
   const counts: Record<StatusTab, number> = {
@@ -82,7 +91,21 @@ export default function AdminAgenciesPage() {
     suspended: all.filter((a) => a.status === "suspended").length,
   };
   const q = query.trim().toLowerCase();
-  const rows = all.filter((a) => (tab === "all" || a.status === tab) && matches(a, q));
+  const rows = all.filter(
+    (a) =>
+      (tab === "all" || a.status === tab) &&
+      matches(a, q) &&
+      (whatsappFilter === "all" || a.whatsapp_connected === (whatsappFilter === "connected"))
+  );
+
+  async function exportCsv() {
+    setExporting(true);
+    try {
+      await adminApi.exportAgenciesCsv(tab === "all" ? {} : { status: tab });
+    } finally {
+      setExporting(false);
+    }
+  }
 
   function changeTab(next: StatusTab) {
     setTab(next);
@@ -102,9 +125,14 @@ export default function AdminAgenciesPage() {
         title="Agencies"
         description="Every travel company on the platform."
         actions={
-          <Button icon={Plus} onClick={() => setCreateOpen(true)}>
-            Add agency
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" icon={Download} loading={exporting} onClick={exportCsv}>
+              Export CSV
+            </Button>
+            <Button icon={Plus} onClick={() => setCreateOpen(true)}>
+              Add agency
+            </Button>
+          </div>
         }
       />
 
@@ -118,19 +146,39 @@ export default function AdminAgenciesPage() {
             count: data ? counts[s] : undefined,
           }))}
         />
-        <div className="w-full md:w-72">
-          <label htmlFor="agency-search" className="sr-only">
-            Search agencies
-          </label>
-          <Input
-            id="agency-search"
-            type="search"
-            icon={Search}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by name or email"
-            autoComplete="off"
-          />
+        <div className="flex w-full flex-col gap-2 sm:flex-row md:w-auto">
+          <div className="flex gap-1.5">
+            {WHATSAPP_FILTERS.map((f) => (
+              <button
+                key={f.value}
+                type="button"
+                onClick={() => setWhatsappFilter(f.value)}
+                aria-pressed={whatsappFilter === f.value}
+                className={clsx(
+                  "whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition",
+                  whatsappFilter === f.value
+                    ? "border-brand bg-brand text-brand-foreground"
+                    : "border-border text-muted hover:border-brand/40"
+                )}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <div className="w-full md:w-72">
+            <label htmlFor="agency-search" className="sr-only">
+              Search agencies
+            </label>
+            <Input
+              id="agency-search"
+              type="search"
+              icon={Search}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search by name or email"
+              autoComplete="off"
+            />
+          </div>
         </div>
       </div>
 
@@ -186,6 +234,7 @@ export default function AdminAgenciesPage() {
                 <TH className="text-right">Credits</TH>
                 <TH className="text-right">AI searches · 30d</TH>
                 <TH className="text-right">Leads</TH>
+                <TH>WhatsApp</TH>
                 <TH>Status</TH>
                 <TH>Joined</TH>
                 <TH>
@@ -275,6 +324,18 @@ function AgencyRow({
       </TD>
       <TD className="text-right tabular-nums">{formatNumber(a.searches_30d)}</TD>
       <TD className="text-right tabular-nums">{formatNumber(a.leads_total)}</TD>
+      <TD>
+        {a.whatsapp_connected ? (
+          <span title={a.whatsapp_number ?? undefined}>
+            <Badge tone="success">
+              <MessageCircle className="h-3 w-3" />
+              Connected
+            </Badge>
+          </span>
+        ) : (
+          <Badge tone="neutral">Not connected</Badge>
+        )}
+      </TD>
       <TD>
         <AgencyStatusBadge status={a.status} />
       </TD>

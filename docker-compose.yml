@@ -15,6 +15,16 @@ services:
       timeout: 5s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   backend:
     build: .
     env_file:
@@ -26,8 +36,13 @@ services:
       POSTGRES_PASSWORD: trip_planner_app
       POSTGRES_DB: trip_planner
       CORS_ALLOW_ORIGINS: http://localhost:3000
+      # Blank in .env is fine (caching just stays disabled) — set here so
+      # a compose-up gets it working out of the box without extra setup.
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     ports:
       - "8000:8000"

@@ -128,19 +128,30 @@ function Sidebar({
         <Link href={`/${area}`} onClick={onNavigate}>
           <Logo />
         </Link>
-        <div className="mt-4 flex items-center gap-2 rounded-xl border border-border bg-background px-3 py-2">
-          {area === "admin" ? (
-            <ShieldCheck className="h-4 w-4 shrink-0 text-brand" />
-          ) : (
-            <Building2 className="h-4 w-4 shrink-0 text-brand" />
-          )}
-          <div className="min-w-0">
-            <p className="truncate text-xs font-semibold">{area === "admin" ? "Platform admin" : agency?.name}</p>
-            <p className="truncate text-[10px] text-muted">
-              {area === "admin" ? "Plan To Travel HQ" : agency?.plan_name ?? "No plan yet"}
-            </p>
+        {area === "admin" ? (
+          // Deliberately NOT the shared `--brand` color (the same bright
+          // orange an agency's own dashboard — and their public widget —
+          // uses) and deliberately bolder than a plain bordered box: this
+          // is the one spot in the sidebar that's always visible, so it's
+          // what has to make "this is the platform console, not an
+          // agency's own dashboard" obvious at a glance, not just on
+          // close reading of the small print underneath it.
+          <div className="mt-4 flex items-center gap-2.5 rounded-xl bg-slate-900 px-3 py-2.5 text-white shadow-sm dark:bg-indigo-600">
+            <ShieldCheck className="h-4 w-4 shrink-0" />
+            <div className="min-w-0">
+              <p className="truncate text-xs font-bold uppercase tracking-wide">Super Admin</p>
+              <p className="truncate text-[10px] text-white/70">Managing every agency</p>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-border bg-background px-3 py-2">
+            <Building2 className="h-4 w-4 shrink-0 text-brand" />
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold">{agency?.name}</p>
+              <p className="truncate text-[10px] text-muted">{agency?.plan_name ?? "No plan yet"}</p>
+            </div>
+          </div>
+        )}
       </div>
 
       <nav className="flex-1 space-y-0.5 overflow-y-auto px-3" aria-label="Dashboard">
@@ -154,7 +165,9 @@ function Sidebar({
               className={clsx(
                 "flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition",
                 active
-                  ? "bg-brand text-brand-foreground shadow-sm"
+                  ? area === "admin"
+                    ? "bg-slate-900 text-white shadow-sm dark:bg-indigo-600"
+                    : "bg-brand text-brand-foreground shadow-sm"
                   : "text-foreground/70 hover:bg-foreground/5 hover:text-foreground"
               )}
             >
@@ -185,7 +198,7 @@ function Sidebar({
             </p>
           </Link>
           <a
-            href={`/?agency=${encodeURIComponent(agency.public_key)}`}
+            href={`/?agy=${encodeURIComponent(agency.slug)}`}
             target="_blank"
             rel="noreferrer"
             className="mt-2 flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-muted transition hover:text-brand"
@@ -241,6 +254,26 @@ function AgencyStatusBanner({ agency }: { agency: Agency }) {
     );
   }
   return null;
+}
+
+/** Shown above every admin page's content — the sidebar badge is enough
+ * once you know to look for it, but this is the thing that's impossible
+ * to miss even glancing at a screenshot or a second monitor: a strong
+ * visual "you are in the platform console" marker, distinct from the
+ * agency dashboard's own orange theme, on literally every /admin/* page
+ * since this lives in the shared shell rather than any one page. */
+function AdminModeBanner() {
+  return (
+    <div className="mb-6 flex items-center gap-3 rounded-2xl bg-slate-900 px-4 py-3 text-white shadow-sm dark:bg-indigo-600">
+      <ShieldCheck className="h-5 w-5 shrink-0" />
+      <div className="min-w-0">
+        <p className="text-sm font-bold">Super Admin Console</p>
+        <p className="text-xs text-white/70">
+          You&apos;re viewing the platform-wide control panel — actions here can affect every agency, not just one.
+        </p>
+      </div>
+    </div>
+  );
 }
 
 export default function DashboardShell({ area, children }: { area: Area; children: ReactNode }) {
@@ -364,7 +397,14 @@ export default function DashboardShell({ area, children }: { area: Area; childre
             >
               <Menu className="h-4 w-4" />
             </button>
-            <Logo />
+            <div className="flex items-center gap-2">
+              <Logo />
+              {area === "admin" && (
+                <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white dark:bg-indigo-600">
+                  Admin
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <LanguageToggle />
               <ThemeToggle />
@@ -372,6 +412,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
           </div>
           <main className="flex-1 px-4 py-6 sm:px-8 sm:py-8">
             <div className="mx-auto max-w-6xl">
+              {area === "admin" && <AdminModeBanner />}
               {area === "agency" && agency && <AgencyStatusBanner agency={agency} />}
               {children}
             </div>

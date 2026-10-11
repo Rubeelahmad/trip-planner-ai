@@ -29,9 +29,9 @@ from app.platform.schemas import (
     ProposalSend,
     ProposalSendAll,
     TeamMemberCreate,
-    WhatsAppChannelConnect,
     WhatsAppRequestCreate,
     WhatsAppReplySend,
+    WhatsAppTestMessage,
 )
 from app.platform.security import decode_access_token, hash_password
 from app.platform.stripe_gateway import StripeGatewayError
@@ -733,34 +733,29 @@ async def get_whatsapp_channel(user: CurrentUser = Depends(require_agency_user))
     }
 
 
-@router.post("/whatsapp", status_code=201)
-async def connect_whatsapp_channel(req: WhatsAppChannelConnect, user: CurrentUser = Depends(require_agency_admin)):
-    if not (settings.whatsapp_webhook_enabled and settings.whatsapp_encryption_configured):
-        raise HTTPException(
-            status_code=503,
-            detail="WhatsApp isn't set up on this platform yet — contact Plan To Travel support.",
-        )
+@router.post("/whatsapp/test")
+async def test_whatsapp_channel(req: WhatsAppTestMessage, user: CurrentUser = Depends(require_agency_admin)):
+    """Sends a real WhatsApp message using whatever's actually on file —
+    not a simulated/dry-run check — so a success here is genuine proof
+    the stored phone_number_id + access token work, the same way a
+    failure surfaces Meta's own real reason (expired/invalid token, or
+    the recipient hasn't messaged this number in the last 24h, which
+    free-form text sends require — see whatsapp_gateway._meta_error_message)
+    rather than the admin finding out only when a real traveler's message
+    goes unanswered."""
+    channel = await repo.get_whatsapp_channel_by_agency(user.agency_id)
+    if not channel:
+        raise HTTPException(status_code=404, detail="Connect WhatsApp before sending a test message.")
+    access_token = crypto.decrypt_secret(channel["access_token_encrypted"])
+    to = req.to.lstrip("+")
     try:
-        channel = await repo.upsert_whatsapp_channel(
-            user.agency_id,
-            phone_number_id=req.phone_number_id,
-            access_token_encrypted=crypto.encrypt_secret(req.access_token),
-            waba_id=req.waba_id,
-            display_phone_number=req.display_phone_number,
-            app_secret_encrypted=crypto.encrypt_secret(req.app_secret) if req.app_secret else None,
+        await send_text_message(
+            phone_number_id=channel["phone_number_id"], access_token=access_token, to=to,
+            text="This is a test message from Plan To Travel — your WhatsApp integration is working correctly.",
         )
-    except asyncpg.UniqueViolationError:
-        raise HTTPException(
-            status_code=409,
-            detail="This WhatsApp phone number is already connected to another agency.",
-        )
-    await repo.resolve_whatsapp_setup_request(user.agency_id, "fulfilled")
-    return {"channel": repo.public_whatsapp_channel(channel)}
-
-
-@router.delete("/whatsapp", status_code=204)
-async def disconnect_whatsapp_channel(user: CurrentUser = Depends(require_agency_admin)):
-    await repo.delete_whatsapp_channel(user.agency_id)
+    except WhatsAppSendError as e:
+        raise HTTPException(status_code=502, detail=f"Test message failed: {e}")
+    return {"status": "sent"}
 
 
 @router.post("/whatsapp/request", status_code=201)

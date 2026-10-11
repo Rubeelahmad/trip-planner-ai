@@ -134,7 +134,7 @@ export function GetStartedCard({
     {
       title: "Try your planner yourself",
       description: "Plan a sample trip to see exactly what your travellers will see. Your own AI searches use credits too.",
-      href: plannerUrl(agency.public_key),
+      href: plannerUrl(agency.slug),
       cta: "Open planner",
       icon: Compass,
       newTab: true,

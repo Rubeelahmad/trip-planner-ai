@@ -53,3 +53,29 @@ async def notify_demo_request(request: dict) -> None:
             )
         except whatsapp_gateway.WhatsAppSendError:
             logger.warning("demo request WhatsApp notification failed", exc_info=True)
+
+
+async def notify_price_alert_confirmation(alert: dict) -> None:
+    """Confirms a "notify me if this gets cheaper" subscription to the
+    traveler who requested it (Popular Searches page) — sent to THEM, not
+    the platform team, unlike every other function here. Same best-effort
+    contract: the alert row is already saved by the time this runs, so a
+    broken SMTP config must never turn the subscribe action into an
+    error — the traveler just doesn't get a confirmation email, the
+    subscription is still live. There's no price-drop email yet (that
+    needs a recurring job reading repo.get_price_trend against pending
+    alerts, not built here) — this is only the "you're on the list" receipt."""
+    if not settings.smtp_enabled:
+        return
+    if alert["kind"] == "flight":
+        what = f"{alert['origin']} → {alert['destination']}"
+    else:
+        what = alert["city"]
+    body = (
+        f"You'll get an email here at {alert['email']} if the price for {what} drops.\n\n"
+        "No action needed — just keep an eye on your inbox."
+    )
+    try:
+        await email_gateway.send_email(alert["email"], f"Price alert set for {what}", body)
+    except email_gateway.EmailSendError:
+        logger.warning("price alert confirmation email failed", exc_info=True)

@@ -1,6 +1,28 @@
-"""Hotel search via Amadeus Self-Service 'Hotel Search' (free sandbox)."""
-from app.tools.amadeus_client import AmadeusNotConfigured, amadeus_get
-from app.tools.flights import resolve_iata_code
+"""Hotel search via the Duffel Stays API — Amadeus's free sandbox
+replacement, see config.py and duffel_client.py.
+
+Test-mode caveat (real Duffel API limitation, not something we can work
+around): Duffel's hotel sandbox inventory only exists at one fixed
+location (lat -24.38, lon -128.32) — searching real coordinates in test
+mode returns nothing. So in test mode this always searches that fixed
+location instead of wherever the traveler actually asked about, clearly
+labeled via the "note" field. Flights don't have this limitation (see
+flights.py) — only Stays' test data is location-locked."""
+import logging
+
+import httpx
+
+from app.config import settings
+from app.tools.duffel_client import DuffelNotConfigured, duffel_post, resolve_place
+from app.tools.search_cache import DEFAULT_TTL_SECONDS, cached_search
+
+logger = logging.getLogger("trip_planner.tools.hotels")
+
+_TEST_MODE_COORDINATES = {"latitude": -24.38, "longitude": -128.32}
+
+
+def _hotel_cache_key(city: str, check_in: str, check_out: str, adults: int, max_results: int) -> str:
+    return f"search:hotel:{city.strip().lower()}:{check_in}:{check_out}:{adults}:{max_results}"
 
 
 async def search_hotels(
@@ -10,64 +32,156 @@ async def search_hotels(
     adults: int = 1,
     max_results: int = 5,
 ) -> dict:
-    """Search hotel offers in a city for a given date range."""
+    """Search hotel offers in a city for a given date range — Redis-cached
+    (see search_cache.cached_search) so the public HTTP endpoints, the
+    agentic planner, and WhatsApp all share one cache instead of each
+    hitting Duffel fresh."""
+    cache_key = _hotel_cache_key(city, check_in, check_out, adults, max_results)
+    return await cached_search(
+        cache_key,
+        lambda: _search_hotels_uncached(city, check_in, check_out, adults, max_results),
+        is_cacheable=lambda r: bool(r.get("hotels")) and "mock" not in r,
+        ttl_seconds=DEFAULT_TTL_SECONDS,
+    )
+
+
+async def _search_hotels_uncached(city: str, check_in: str, check_out: str, adults: int, max_results: int) -> dict:
     try:
-        city_code = city if len(city) == 3 and city.isalpha() else await resolve_iata_code(city)
-        if not city_code:
-            return {"error": f"Could not resolve city code for {city}"}
+        if settings.duffel_test_mode:
+            coordinates = _TEST_MODE_COORDINATES
+            radius = 2
+            resolved_label = city
+        else:
+            place = await resolve_place(city)
+            if not place or place.get("latitude") is None:
+                return {"error": f"Could not resolve a location for {city}"}
+            coordinates = {"latitude": place["latitude"], "longitude": place["longitude"]}
+            radius = 10
+            resolved_label = place.get("name") or city
 
-        hotel_list = await amadeus_get(
-            "/v1/reference-data/locations/hotels/by-city",
-            {"cityCode": city_code.upper()},
-        )
-        hotel_ids = [h["hotelId"] for h in hotel_list.get("data", [])[:max_results]]
-        if not hotel_ids:
-            return {"error": f"No hotels found for {city_code}"}
-
-        offers_data = await amadeus_get(
-            "/v3/shopping/hotel-offers",
+        data = await duffel_post(
+            "/stays/search",
             {
-                "hotelIds": ",".join(hotel_ids),
-                "checkInDate": check_in,
-                "checkOutDate": check_out,
-                "adults": adults,
-                "currency": "USD",
+                "location": {"radius": radius, "geographic_coordinates": coordinates},
+                "check_in_date": check_in,
+                "check_out_date": check_out,
+                "guests": [{"type": "adult"} for _ in range(max(1, adults))],
+                "rooms": 1,
             },
         )
-    except AmadeusNotConfigured as e:
-        return {"error": str(e), "mock": _mock_hotels(city, check_in, check_out)}
+    except DuffelNotConfigured as e:
+        return {"error": str(e), "mock": await _mock_hotels(city, check_in, check_out)}
+    except httpx.HTTPStatusError as e:
+        # Most notably: Stays is a separately-gated Duffel product (403
+        # "This feature is not enabled for your account") — a standing
+        # account-level state, not a transient blip, but still something
+        # the traveler must get *a* real answer for rather than a 502.
+        # Any other live API error degrades the same way: best-effort,
+        # never crash the search over an upstream hiccup.
+        logger.warning("Duffel Stays search failed (%s), falling back to mock data", e.response.status_code)
+        return {
+            "error": f"Hotel search unavailable: {e.response.text[:200]}",
+            "mock": await _mock_hotels(city, check_in, check_out),
+        }
+    except httpx.RequestError as e:
+        logger.warning("Duffel Stays search request failed: %s", e)
+        return {"error": "Hotel search temporarily unavailable.", "mock": await _mock_hotels(city, check_in, check_out)}
 
     hotels = []
-    for entry in offers_data.get("data", []):
-        hotel = entry["hotel"]
-        offer = entry["offers"][0] if entry.get("offers") else None
+    for result in ((data.get("data") or {}).get("results") or [])[:max_results]:
+        accommodation = result.get("accommodation") or {}
+        location = accommodation.get("location") or {}
+        coords = location.get("geographic_coordinates") or {}
         hotels.append({
-            "name": hotel.get("name"),
-            "hotel_id": hotel.get("hotelId"),
-            "price": offer["price"]["total"] if offer else None,
-            "currency": offer["price"]["currency"] if offer else None,
-            "room_type": offer.get("room", {}).get("typeEstimated", {}).get("category") if offer else None,
-            # Amadeus's static hotel content includes a star-rating string
-            # for some (not all) properties — passed through as-is when
-            # present; select_hotel treats a missing rating as "unrated"
-            # rather than guessing one.
-            "rating": hotel.get("rating"),
+            "name": accommodation.get("name"),
+            "hotel_id": accommodation.get("id"),
+            "price": result.get("cheapest_rate_total_amount"),
+            "currency": result.get("cheapest_rate_currency"),
+            # Not broken out by room type at search time (that needs a
+            # separate per-result "fetch rates" call) — None here, same
+            # as Amadeus's optional field, which select_hotel/itinerary
+            # already treat as "unspecified" rather than requiring it.
+            "room_type": None,
+            "rating": accommodation.get("rating"),
+            "review_score": accommodation.get("review_score"),
+            "review_count": accommodation.get("review_count"),
+            "address": (location.get("address") or {}).get("line_one"),
+            "latitude": coords.get("latitude"),
+            "longitude": coords.get("longitude"),
+            "amenities": [a.get("description") for a in (accommodation.get("amenities") or []) if a.get("description")][:8],
+            "photo_url": next((p.get("url") for p in (accommodation.get("photos") or []) if p.get("url")), None),
         })
 
-    return {"city": city_code, "hotels": hotels}
+    result = {"city": resolved_label, "hotels": hotels}
+    if settings.duffel_test_mode:
+        result["note"] = (
+            "Duffel test-mode data — sandbox inventory only exists at one fixed demo "
+            "location, not the city actually searched. Switch to a live API key for real per-city results."
+        )
+    return result
 
 
-def _mock_hotels(city: str, check_in: str, check_out: str) -> dict:
-    """Illustrative fallback used only when Amadeus credentials are absent —
+_MOCK_AMENITIES = [
+    ["Free WiFi", "Air conditioning", "24-hour front desk"],
+    ["Free WiFi", "Breakfast included", "Fitness centre", "Airport shuttle"],
+    ["Free WiFi", "Swimming pool", "Spa", "Room service", "Bar"],
+    ["Free WiFi", "Swimming pool", "Spa", "Concierge", "Valet parking", "Private beach"],
+]
+
+
+async def _mock_hotels(city: str, check_in: str, check_out: str) -> dict:
+    """Illustrative fallback used only when Duffel credentials are absent
+    (or Stays isn't yet enabled on the account, see search_hotels above) —
     four options spanning price and rating, so select_hotel (app/agents/
-    selection.py) has a real "cheapest vs. top-rated" choice to present."""
+    selection.py) has a real "cheapest vs. top-rated" choice to present,
+    and the hotel detail page / map has real-enough data (a genuine city
+    centre point, scattered pins around it) to be fully usable before any
+    live provider is connected."""
     name = city.title()
+    # A real city centre via Duffel's free (non-gated) Places lookup, so
+    # the map centres correctly even for entirely mock listings — falls
+    # back to no coordinates (map just doesn't render) if the place can't
+    # be resolved, e.g. DUFFEL_API_KEY is also unset.
+    center = None
+    try:
+        place = await resolve_place(city)
+        if place and place.get("latitude") is not None:
+            center = (place["latitude"], place["longitude"])
+    except Exception:  # noqa: BLE001 — the mock must render even if this lookup fails
+        logger.debug("mock hotel geocoding failed for %r", city, exc_info=True)
+
+    offsets = [(0.004, -0.006), (-0.003, 0.005), (0.006, 0.003), (-0.005, -0.004)]
+    hotels = [
+        {
+            "name": f"Budget Inn {name}", "hotel_id": "MOCK1", "price": "79.00", "currency": "USD",
+            "room_type": "STANDARD", "rating": "3", "review_score": 7.2, "review_count": 412,
+            "address": f"12 Market Street, {name}", "amenities": _MOCK_AMENITIES[0], "photo_url": None,
+        },
+        {
+            "name": f"Central Hotel {name}", "hotel_id": "MOCK2", "price": "120.00", "currency": "USD",
+            "room_type": "STANDARD", "rating": "3.5", "review_score": 8.0, "review_count": 896,
+            "address": f"45 Central Avenue, {name}", "amenities": _MOCK_AMENITIES[1], "photo_url": None,
+        },
+        {
+            "name": f"{name} Grand Plaza", "hotel_id": "MOCK3", "price": "185.00", "currency": "USD",
+            "room_type": "DELUXE", "rating": "4.2", "review_score": 8.9, "review_count": 1530,
+            "address": f"8 Plaza Boulevard, {name}", "amenities": _MOCK_AMENITIES[2], "photo_url": None,
+        },
+        {
+            "name": f"{name} Luxury Suites", "hotel_id": "MOCK4", "price": "265.00", "currency": "USD",
+            "room_type": "SUITE", "rating": "4.8", "review_score": 9.4, "review_count": 2108,
+            "address": f"1 Harbourfront Drive, {name}", "amenities": _MOCK_AMENITIES[3], "photo_url": None,
+        },
+    ]
+    for hotel, (dlat, dlng) in zip(hotels, offsets):
+        if center:
+            hotel["latitude"] = center[0] + dlat
+            hotel["longitude"] = center[1] + dlng
+        else:
+            hotel["latitude"] = None
+            hotel["longitude"] = None
+
     return {
-        "note": "Sample data — configure AMADEUS_API_KEY/SECRET for live prices.",
-        "hotels": [
-            {"name": f"Budget Inn {name}", "hotel_id": "MOCK1", "price": "79.00", "currency": "USD", "room_type": "STANDARD", "rating": "3"},
-            {"name": f"Central Hotel {name}", "hotel_id": "MOCK2", "price": "120.00", "currency": "USD", "room_type": "STANDARD", "rating": "3.5"},
-            {"name": f"{name} Grand Plaza", "hotel_id": "MOCK3", "price": "185.00", "currency": "USD", "room_type": "DELUXE", "rating": "4.2"},
-            {"name": f"{name} Luxury Suites", "hotel_id": "MOCK4", "price": "265.00", "currency": "USD", "room_type": "SUITE", "rating": "4.8"},
-        ],
+        "note": "Sample data — configure DUFFEL_API_KEY for test-mode prices (free, see https://app.duffel.com/join).",
+        "hotels": hotels,
     }

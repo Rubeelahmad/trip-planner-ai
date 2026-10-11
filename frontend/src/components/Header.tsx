@@ -9,21 +9,32 @@ import LanguageToggle from "@/components/LanguageToggle";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useTenant } from "@/components/portal/TenantProvider";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
+import type { AgencyFeatureKey } from "@/lib/b2bApi";
 
 interface NavItem {
   href: string;
   labelKey: string;
   icon: LucideIcon;
-  /** Only on the platform's own site — hidden on an agency's widget. */
-  directOnly?: boolean;
+  /** Super-admin-controlled entitlement (agency.enabled_features) this
+   * item is gated behind — hidden whenever the current agency has turned
+   * it off. Backend-enforced too (deps.require_feature), so hiding the
+   * nav link is a courtesy, not the only thing stopping someone from
+   * reaching it. */
+  feature: AgencyFeatureKey;
 }
 
+// Popular searches is scoped to whichever site it's viewed on (see
+// public.py's popular_searches, which reads ctx.agency_id) — an agency's
+// widget gets ITS OWN top searches/trending routes/destinations map, not
+// the whole marketplace's, backed by the same curated fallback for a
+// brand-new agency with no traffic yet (repo.py's _fallback_*_rows). So
+// it belongs in every tenant's nav, not just the platform's own site.
 const NAV: NavItem[] = [
-  { href: "/", labelKey: "nav.planWithAi", icon: Sparkles },
-  { href: "/flights", labelKey: "nav.flights", icon: Plane },
-  { href: "/hotels", labelKey: "nav.hotels", icon: BedDouble },
-  { href: "/packages", labelKey: "nav.packages", icon: Package },
-  { href: "/quick", labelKey: "nav.quickPlan", icon: Zap, directOnly: true },
+  { href: "/", labelKey: "nav.planWithAi", icon: Sparkles, feature: "plan_with_ai" },
+  { href: "/flights", labelKey: "nav.flights", icon: Plane, feature: "flights" },
+  { href: "/hotels", labelKey: "nav.hotels", icon: BedDouble, feature: "hotels" },
+  { href: "/packages", labelKey: "nav.packages", icon: Package, feature: "packages" },
+  { href: "/popular-searches", labelKey: "nav.popularSearches", icon: Zap, feature: "popular_searches" },
 ];
 
 function AgencyMark({ name, logoUrl }: { name: string; logoUrl: string | null }) {
@@ -54,7 +65,10 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
   const tenant = useTenant();
   const { t } = useLanguage();
   const isAgency = Boolean(tenant.agency);
-  const items = NAV.filter((item) => !(item.directOnly && (isAgency || tenant.agencyKey)));
+  // The platform's own marketplace site (no agency) always shows every
+  // tab; an agency's widget hides whatever a super admin has turned off
+  // for them (see FeaturesCard.tsx, deps.require_feature).
+  const items = NAV.filter((item) => tenant.agency?.enabled_features[item.feature] ?? true);
 
   return (
     <header className="sticky top-0 z-30 border-b border-border/80 bg-surface/85 backdrop-blur-md">

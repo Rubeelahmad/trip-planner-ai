@@ -13,6 +13,7 @@ from app.agents.graph import close_graph, init_graph
 from app.config import settings
 from app.db.pool import close_pool, init_pool
 from app.platform import storage
+from app.platform.cache import close_cache, init_cache
 from app.platform.routers.admin import router as admin_router
 from app.platform.routers.agency import router as agency_router
 from app.platform.routers.auth import router as auth_router
@@ -43,6 +44,7 @@ async def lifespan(app: FastAPI):
     # token-signing key, rather than on the first login attempt.
     resolve_jwt_secret()
     await init_pool()
+    await init_cache()
     try:
         await run_seed()
         await init_graph()
@@ -61,6 +63,7 @@ async def lifespan(app: FastAPI):
             await sweep_task
         await close_graph()
         await close_pool()
+        await close_cache()
 
 
 app = FastAPI(

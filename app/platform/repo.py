@@ -9,13 +9,13 @@ injection vector.
 import logging
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import asyncpg
 
 from app.db.pool import get_pool
-from app.platform import security
+from app.platform import cache, security
 
 logger = logging.getLogger("trip_planner.platform.repo")
 
@@ -49,13 +49,25 @@ def _slugify(name: str) -> str:
     return (slug or "agency")[:48]
 
 
+class AgencyNameTaken(Exception):
+    """Raised when a new agency's name would produce a slug that's
+    already in use. Used to come out the other side silently — the old
+    behavior appended a random 6-hex-char suffix (sunshine-holidays ->
+    sunshine-holidays-a1b2c3) — but that defeats the whole point of
+    moving public URLs from the opaque public_key to a readable slug
+    (see routers/public.py's /context ?agy= resolution): a traveler-
+    facing URL with a random suffix isn't meaningfully better branding
+    than the key it replaced. Telling the agency up front to pick a
+    different name keeps every slug clean."""
+
+
 # --- agencies -----------------------------------------------------------
 
 _AGENCY_SELECT = """
     SELECT a.id, a.name, a.slug, a.contact_email, a.contact_phone, a.website,
-           a.status, a.public_key, a.brand_color, a.logo_url, a.plan_id,
-           a.credits_balance, a.trial_credits_granted, a.current_period_end,
-           a.created_at, a.updated_at,
+           a.status, a.public_key, a.brand_color, a.logo_url, a.default_language,
+           a.enabled_features, a.plan_id, a.credits_balance, a.trial_credits_granted,
+           a.current_period_end, a.created_at, a.updated_at,
            p.name AS plan_name, p.billing_type AS plan_billing_type
     FROM agencies a
     LEFT JOIN plans p ON p.id = a.plan_id
@@ -65,7 +77,9 @@ _AGENCY_SELECT = """
 async def _unique_slug(conn, name: str) -> str:
     base = _slugify(name)
     taken = await conn.fetchval("SELECT 1 FROM agencies WHERE slug = $1", base)
-    return base if not taken else f"{base}-{secrets.token_hex(3)}"
+    if taken:
+        raise AgencyNameTaken(f'An agency named "{name}" already exists. Please choose a different name.')
+    return base
 
 
 async def create_agency_with_owner(
@@ -112,12 +126,74 @@ async def create_agency_with_owner(
     return agency, dict(user)
 
 
+def _agency_cache_key(agency_id: int) -> str:
+    return f"agency:id:{agency_id}"
+
+
 async def get_agency(agency_id: int) -> dict | None:
-    return _row(await get_pool().fetchrow(_AGENCY_SELECT + " WHERE a.id = $1", agency_id))
+    # Looked up on nearly every authenticated request and every WhatsApp
+    # webhook delivery (branding, credits balance, plan) — cached briefly
+    # rather than re-querying every time. Writers invalidate this key
+    # directly (see invalidate_agency_cache below); the short TTL is just
+    # a safety net for the couple of raw UPDATE statements that don't.
+    key = _agency_cache_key(agency_id)
+    cached = await cache.get_json(key)
+    if cached is not None:
+        return cached
+    row = _row(await get_pool().fetchrow(_AGENCY_SELECT + " WHERE a.id = $1", agency_id))
+    if row is not None:
+        await cache.set_json(key, row)
+    return row
 
 
 async def get_agency_by_public_key(public_key: str) -> dict | None:
-    return _row(await get_pool().fetchrow(_AGENCY_SELECT + " WHERE a.public_key = $1", public_key))
+    # The public widget's entry point (resolve public_key -> agency) on
+    # essentially every visitor page load — a short TTL keeps a rotated
+    # key from serving the old agency for longer than that, without
+    # needing to track "the old key" through rotate_public_key.
+    key = f"agency:pubkey:{public_key}"
+    cached = await cache.get_json(key)
+    if cached is not None:
+        return cached
+    row = _row(await get_pool().fetchrow(_AGENCY_SELECT + " WHERE a.public_key = $1", public_key))
+    if row is not None:
+        await cache.set_json(key, row, ttl_seconds=30)
+    return row
+
+
+async def get_agency_by_slug(slug: str) -> dict | None:
+    # Resolves the human-readable public URL (?agy=<slug>) to the same
+    # agency row get_agency_by_public_key would — used exactly once, at
+    # routers/public.py's /context, to hand the frontend back the real
+    # public_key it then uses for every subsequent request (X-Agency-Key
+    # header). Slugs aren't rotatable like the key is, so no short-TTL
+    # staleness concern here — same cache lifetime as get_agency.
+    key = f"agency:slug:{slug.lower()}"
+    cached = await cache.get_json(key)
+    if cached is not None:
+        return cached
+    row = _row(await get_pool().fetchrow(_AGENCY_SELECT + " WHERE a.slug = $1", slug.lower()))
+    if row is not None:
+        await cache.set_json(key, row)
+    return row
+
+
+async def invalidate_agency_cache(agency_id: int) -> None:
+    # The id-keyed cache is the one most readers hit, but get_agency_by_slug
+    # (the public ?agy=<slug> bootstrap path) caches the same row under a
+    # SEPARATE key — without also clearing that one here, any agency edit
+    # (profile, branding, default_language, ...) would keep serving stale
+    # data to a traveler landing via the slug for up to that cache's own
+    # TTL. Slug is immutable once set (see _unique_slug), so reading it
+    # directly, uncached, is always safe and current. public_key is NOT
+    # included here on purpose — see rotate_public_key's own comment on
+    # why a rotated key's old cache entry is deliberately left to expire
+    # on its own instead of being tracked down and cleared.
+    slug = await get_pool().fetchval("SELECT slug FROM agencies WHERE id = $1", agency_id)
+    keys = [_agency_cache_key(agency_id)]
+    if slug:
+        keys.append(f"agency:slug:{slug.lower()}")
+    await cache.delete(*keys)
 
 
 async def list_agencies(status: str | None = None, q: str | None = None) -> list[dict]:
@@ -132,7 +208,9 @@ async def list_agencies(status: str | None = None, q: str | None = None) -> list
     sql = f"""
         SELECT agg.*,
                COALESCE(s.searches_30d, 0) AS searches_30d,
-               COALESCE(l.leads_total, 0) AS leads_total
+               COALESCE(l.leads_total, 0) AS leads_total,
+               COALESCE(w.is_active, FALSE) AS whatsapp_connected,
+               w.display_phone_number AS whatsapp_number
         FROM ({_AGENCY_SELECT}{where}) agg
         LEFT JOIN (
             SELECT agency_id, count(*) AS searches_30d FROM activity_events
@@ -142,6 +220,10 @@ async def list_agencies(status: str | None = None, q: str | None = None) -> list
         LEFT JOIN (
             SELECT agency_id, count(*) AS leads_total FROM leads GROUP BY agency_id
         ) l ON l.agency_id = agg.id
+        -- One row per agency (agency_id is UNIQUE on this table), so a
+        -- plain join is enough here — unlike searches_30d/leads_total
+        -- above, this doesn't need its own aggregating subquery.
+        LEFT JOIN agency_whatsapp_channels w ON w.agency_id = agg.id
         ORDER BY agg.created_at DESC
     """
     return _rows(await get_pool().fetch(sql, *values))
@@ -149,18 +231,20 @@ async def list_agencies(status: str | None = None, q: str | None = None) -> list
 
 _AGENCY_UPDATABLE = {
     "name", "contact_email", "contact_phone", "website", "status",
-    "brand_color", "logo_url", "plan_id", "current_period_end",
+    "brand_color", "logo_url", "default_language", "enabled_features",
+    "plan_id", "current_period_end",
 }
 
 
 async def update_agency(agency_id: int, **fields: Any) -> dict | None:
     if not fields:
         return await get_agency(agency_id)
-    set_sql, values = _build_update("agencies", _AGENCY_UPDATABLE, fields)
+    set_sql, values = _build_update("agencies", _AGENCY_UPDATABLE, fields, jsonb={"enabled_features"})
     values.append(agency_id)
     await get_pool().execute(
         f"UPDATE agencies SET {set_sql}, updated_at = now() WHERE id = ${len(values)}", *values
     )
+    await invalidate_agency_cache(agency_id)
     return await get_agency(agency_id)
 
 
@@ -169,6 +253,7 @@ async def rotate_public_key(agency_id: int) -> dict | None:
         "UPDATE agencies SET public_key = $2, updated_at = now() WHERE id = $1",
         agency_id, generate_public_key(),
     )
+    await invalidate_agency_cache(agency_id)
     return await get_agency(agency_id)
 
 
@@ -192,6 +277,7 @@ async def approve_agency(agency_id: int, trial_credits: int) -> dict | None:
                 await conn.execute(
                     "UPDATE agencies SET trial_credits_granted = TRUE WHERE id = $1", agency_id
                 )
+    await invalidate_agency_cache(agency_id)
     return await get_agency(agency_id)
 
 
@@ -350,6 +436,7 @@ async def _adjust_credits_conn(conn, agency_id: int, delta: int, reason: str, re
         """,
         agency_id, delta, row["credits_balance"], reason, reference,
     )
+    await invalidate_agency_cache(agency_id)
     return row["credits_balance"]
 
 
@@ -460,6 +547,7 @@ async def _mark_invoice_paid_conn(conn, invoice_id: int, *, reason: str, referen
                 """,
                 inv["agency_id"], inv["plan_id"],
             )
+            await invalidate_agency_cache(inv["agency_id"])
     return dict(inv)
 
 
@@ -591,6 +679,7 @@ async def create_package(agency_id: int, **fields: Any) -> dict:
         fields.get("currency", "USD"), fields["summary"], fields.get("highlights", []), fields.get("image_url"),
         fields.get("gallery_urls", []),
     )
+    await invalidate_live_packages_cache()
     return await get_package(package_id)
 
 
@@ -626,6 +715,8 @@ async def update_agency_package(agency_id: int, package_id: int, **fields: Any) 
         """,
         *values,
     )
+    if row:
+        await invalidate_live_packages_cache()
     return await get_package(package_id) if row else None
 
 
@@ -634,6 +725,8 @@ async def withdraw_agency_package(agency_id: int, package_id: int) -> dict | Non
         "UPDATE packages SET status = 'removed', updated_at = now() WHERE id = $1 AND agency_id = $2 RETURNING id",
         package_id, agency_id,
     )
+    if row:
+        await invalidate_live_packages_cache()
     return await get_package(package_id) if row else None
 
 
@@ -665,7 +758,12 @@ async def review_package(package_id: int, *, status: str, starts_at: datetime | 
         """,
         package_id, status, starts_at, ends_at, note,
     )
+    if row:
+        await invalidate_live_packages_cache()
     return await get_package(package_id) if row else None
+
+
+_LIVE_PACKAGES_CACHE_PREFIX = "packages:live:"
 
 
 async def list_live_packages(agency_id: int | None = None, destination: str | None = None) -> list[dict]:
@@ -673,7 +771,19 @@ async def list_live_packages(agency_id: int | None = None, destination: str | No
     _PACKAGE_SELECT) — travelers land on what other travelers have
     actually engaged with, not just the newest submissions. Ties (the
     common case: a brand new package with no views yet) fall back to
-    newest first, so it isn't stuck at the bottom of an all-zero sort."""
+    newest first, so it isn't stuck at the bottom of an all-zero sort.
+
+    Cached briefly: this is the public widget's package listing, read far
+    more often than packages change. popularity_score is a live view/
+    enquiry count, so the ranking can lag by a few seconds under caching
+    — an acceptable trade-off for how much read traffic this saves.
+    Content changes (a new/edited/withdrawn package) invalidate the whole
+    prefix immediately via invalidate_live_packages_cache, independent of
+    the TTL, so a withdrawn package never keeps showing."""
+    key = f"{_LIVE_PACKAGES_CACHE_PREFIX}{agency_id}:{(destination or '').lower()}"
+    cached = await cache.get_json(key)
+    if cached is not None:
+        return cached
     conditions, values = [_LIVE_PACKAGE_CONDITION], []
     if agency_id is not None:
         values.append(agency_id)
@@ -681,10 +791,16 @@ async def list_live_packages(agency_id: int | None = None, destination: str | No
     if destination:
         values.append(f"%{destination.lower()}%")
         conditions.append(f"lower(pk.destination) LIKE ${len(values)}")
-    return _rows(await get_pool().fetch(
+    rows = _rows(await get_pool().fetch(
         f"{_PACKAGE_SELECT} WHERE {' AND '.join(conditions)} ORDER BY popularity_score DESC, pk.created_at DESC",
         *values,
     ))
+    await cache.set_json(key, rows, ttl_seconds=20)
+    return rows
+
+
+async def invalidate_live_packages_cache() -> None:
+    await cache.delete_prefix(_LIVE_PACKAGES_CACHE_PREFIX)
 
 
 async def get_live_package(package_id: int) -> dict | None:
@@ -777,6 +893,250 @@ async def list_recent_events(agency_id: int, limit: int = 50) -> list[dict]:
         """,
         agency_id, limit,
     ))
+
+
+# --- popular searches (Popular Searches page "Top searches" cards) ---------
+
+_POPULAR_SEARCH_WINDOW_DAYS = 30
+_POPULAR_SEARCH_CACHE_TTL_SECONDS = 15 * 60
+
+# A route/city counts as "trending" when this week's search volume both
+# clears a minimum floor (so 1 search -> 0 last week doesn't read as a
+# trend) and meaningfully beats the week before it — not just noise.
+_TRENDING_MIN_RECENT_SEARCHES = 3
+_TRENDING_MULTIPLIER = 1.5
+
+_TRENDING_SELECT = """
+       count(*) FILTER (WHERE created_at > now() - interval '7 days') AS recent_7d,
+       count(*) FILTER (
+           WHERE created_at <= now() - interval '7 days' AND created_at > now() - interval '14 days'
+       ) AS prior_7d
+"""
+
+
+def _mark_trending(rows: list[dict]) -> list[dict]:
+    out = []
+    for r in rows:
+        recent = r.pop("recent_7d")
+        prior = r.pop("prior_7d")
+        r["trending"] = recent >= _TRENDING_MIN_RECENT_SEARCHES and recent > prior * _TRENDING_MULTIPLIER
+        out.append(r)
+    return out
+
+
+# A brand-new agency (or the marketplace site before it has real traffic)
+# has zero rows in activity_events, which used to mean every "Popular
+# searches" row — flights, hotels, the destinations map — just rendered
+# empty. These curated fallbacks (real, well-known routes/cities, not
+# live data) fill that gap so the page always has something to show,
+# WITHOUT changing how many live preview searches get fired: they flow
+# through the exact same _build_popular_previews/popular_searches bundle
+# in public.py as real rows would, so they're still deduped, single-
+# flight-coalesced and cached for an hour like everything else — adding
+# these doesn't add any new Duffel call pattern, just fills otherwise-
+# empty slots up to the usual `limit`. Used ONLY when the real rollup is
+# completely empty; as soon as an agency has even one real search, its
+# own data takes over entirely rather than being padded out with these.
+_FALLBACK_HOTEL_CITIES = ["Dubai", "Berlin", "Paris", "Lahore", "Istanbul", "London"]
+_FALLBACK_FLIGHT_ROUTES = [
+    ("DXB", "LHR"), ("DXB", "CDG"), ("DXB", "LHE"), ("DXB", "IST"), ("DXB", "JFK"), ("LHE", "DXB"),
+]
+
+
+def _fallback_hotel_rows(limit: int) -> list[dict]:
+    return [{"city": city, "searches": 0, "trending": False} for city in _FALLBACK_HOTEL_CITIES[:limit]]
+
+
+def _fallback_flight_rows(limit: int) -> list[dict]:
+    return [
+        {"origin": origin, "destination": destination, "searches": 0, "trending": False}
+        for origin, destination in _FALLBACK_FLIGHT_ROUTES[:limit]
+    ]
+
+
+async def get_popular_flight_routes(agency_id: int | None, limit: int = 6) -> list[dict]:
+    """Most-searched origin->destination routes (flight_search activity
+    events) in the last 30 days, scoped to one agency's widget traffic or
+    the whole platform (agency_id=None, the public marketplace site) — a
+    Redis-cached rollup over activity_events' JSONB metadata rather than a
+    dedicated table, since this is read far more often than the underlying
+    events change and a stale-by-up-to-15-minutes "Top searches" list is a
+    fine tradeoff for not hitting Postgres on every page load. Each result
+    also carries `trending` (this week's search volume meaningfully up on
+    last week's — pure count-based, nothing to do with price). Falls back
+    to a curated list of well-known routes (see _fallback_flight_rows)
+    when this agency has no real flight_search activity yet, so the row
+    never just renders empty for a brand-new agency."""
+    cache_key = f"popular:flights:{agency_id if agency_id is not None else 'all'}:{limit}"
+    cached = await cache.get_json(cache_key)
+    if cached is not None:
+        return cached
+    rows = await get_pool().fetch(
+        f"""
+        SELECT metadata->>'origin' AS origin, metadata->>'destination' AS destination,
+               count(*) AS searches, {_TRENDING_SELECT}
+        FROM activity_events
+        WHERE event_type = 'flight_search'
+          AND ($1::bigint IS NULL OR agency_id = $1)
+          AND created_at > now() - make_interval(days => $3)
+          AND metadata ? 'origin' AND metadata ? 'destination'
+        GROUP BY 1, 2
+        ORDER BY searches DESC, max(created_at) DESC
+        LIMIT $2
+        """,
+        agency_id, limit, _POPULAR_SEARCH_WINDOW_DAYS,
+    )
+    result = _mark_trending(_rows(rows)) if rows else _fallback_flight_rows(limit)
+    await cache.set_json(cache_key, result, ttl_seconds=_POPULAR_SEARCH_CACHE_TTL_SECONDS)
+    return result
+
+
+async def get_popular_hotel_cities(agency_id: int | None, limit: int = 6) -> list[dict]:
+    """Most-searched hotel cities in the last 30 days — see
+    get_popular_flight_routes for the caching/windowing/trending/fallback
+    rationale."""
+    cache_key = f"popular:hotels:{agency_id if agency_id is not None else 'all'}:{limit}"
+    cached = await cache.get_json(cache_key)
+    if cached is not None:
+        return cached
+    rows = await get_pool().fetch(
+        f"""
+        SELECT metadata->>'city' AS city,
+               count(*) AS searches, {_TRENDING_SELECT}
+        FROM activity_events
+        WHERE event_type = 'hotel_search'
+          AND ($1::bigint IS NULL OR agency_id = $1)
+          AND created_at > now() - make_interval(days => $3)
+          AND metadata ? 'city'
+        GROUP BY 1
+        ORDER BY searches DESC, max(created_at) DESC
+        LIMIT $2
+        """,
+        agency_id, limit, _POPULAR_SEARCH_WINDOW_DAYS,
+    )
+    result = _mark_trending(_rows(rows)) if rows else _fallback_hotel_rows(limit)
+    await cache.set_json(cache_key, result, ttl_seconds=_POPULAR_SEARCH_CACHE_TTL_SECONDS)
+    return result
+
+
+async def get_popular_trip_destinations(agency_id: int | None, limit: int = 6) -> list[dict]:
+    """Most-searched full trips (flight+hotel combo) in the last 30 days,
+    sourced from `trip_combo_viewed` events — recorded by TripComboCard
+    ("Complete your trip") whenever a REAL flight search on the Flights
+    page turns up a matching hotel, i.e. a genuine traveler organically
+    seeing a bundle opportunity (see public.py's trip_combo_viewed).
+    Deliberately NOT sourced from the Popular Searches page's own preview
+    searches (see public.py's _build_popular_previews, which fetches
+    previews without recording any activity_events precisely to avoid
+    this): using those here would make "popular trips" self-seed from the
+    Popular Searches page rendering itself rather than from real traveler
+    behavior. A plain flight-only or hotel-only search doesn't count as a
+    "trip" here; the AI chat planner's own `trip_search` events are
+    excluded too since those only carry the traveler's free-text message,
+    not a structured origin/destination. Falls back to the same curated
+    routes as get_popular_flight_routes when there's no real trip-combo
+    activity yet — see _fallback_flight_rows."""
+    cache_key = f"popular:trips:{agency_id if agency_id is not None else 'all'}:{limit}"
+    cached = await cache.get_json(cache_key)
+    if cached is not None:
+        return cached
+    rows = await get_pool().fetch(
+        f"""
+        SELECT metadata->>'origin' AS origin, metadata->>'destination' AS destination,
+               count(*) AS searches, {_TRENDING_SELECT}
+        FROM activity_events
+        WHERE event_type = 'trip_combo_viewed'
+          AND ($1::bigint IS NULL OR agency_id = $1)
+          AND created_at > now() - make_interval(days => $3)
+          AND metadata ? 'origin' AND metadata ? 'destination'
+        GROUP BY 1, 2
+        ORDER BY searches DESC, max(created_at) DESC
+        LIMIT $2
+        """,
+        agency_id, limit, _POPULAR_SEARCH_WINDOW_DAYS,
+    )
+    result = _mark_trending(_rows(rows)) if rows else _fallback_flight_rows(limit)
+    await cache.set_json(cache_key, result, ttl_seconds=_POPULAR_SEARCH_CACHE_TTL_SECONDS)
+    return result
+
+
+# --- price history & alerts (Popular Searches page price-drop badges) ------
+
+_PRICE_HISTORY_TTL_SECONDS = 60 * 24 * 60 * 60  # 60 days
+_PRICE_HISTORY_MAX_SAMPLES = 60
+
+
+def _price_history_key(kind: str, key: str) -> str:
+    return f"price_history:{kind}:{key.strip().lower()}"
+
+
+async def record_price_sample(kind: str, key: str, price: float) -> None:
+    """One cheapest-price-of-the-day sample per route/city — the entire
+    basis for the "↓12% this week" badge (get_price_trend). Called from
+    public.py's flight_search/hotel_search whenever a *live* (non-cached)
+    search finds real results; a cache hit doesn't re-sample since the
+    price didn't actually change between the two requests. This is
+    intentionally simple — no currency conversion, no intraday
+    granularity — just enough signal for a once-a-week-ish badge, stored
+    in Redis (not Postgres) since it's a rolling display aid, not
+    financial record-keeping."""
+    history_key = _price_history_key(kind, key)
+    history: list[dict] = await cache.get_json(history_key) or []
+    today = datetime.now(timezone.utc).date().isoformat()
+    for entry in history:
+        if entry.get("date") == today:
+            entry["price"] = min(entry["price"], price)
+            break
+    else:
+        history.append({"date": today, "price": price})
+    history = history[-_PRICE_HISTORY_MAX_SAMPLES:]
+    await cache.set_json(history_key, history, ttl_seconds=_PRICE_HISTORY_TTL_SECONDS)
+
+
+async def get_price_trend(kind: str, key: str) -> float | None:
+    """% change in cheapest-of-day price: latest sample vs. whichever
+    earlier sample sits closest to 7 days before it. None until there
+    are at least two samples — a route/city with no history yet (or one
+    that's only been sampled once) just shows no badge, not a
+    misleading 0%. Positive = price went up, negative = price dropped."""
+    history: list[dict] = await cache.get_json(_price_history_key(kind, key)) or []
+    if len(history) < 2:
+        return None
+    ordered = sorted(history, key=lambda e: e["date"])
+    latest = ordered[-1]
+    target_date = datetime.fromisoformat(latest["date"]) - timedelta(days=7)
+    baseline = min(ordered[:-1], key=lambda e: abs((datetime.fromisoformat(e["date"]) - target_date).days))
+    if not baseline["price"]:
+        return None
+    return round((latest["price"] - baseline["price"]) / baseline["price"] * 100, 1)
+
+
+async def create_price_alert(
+    *,
+    kind: str,
+    email: str,
+    phone: str | None,
+    origin: str | None,
+    destination: str | None,
+    city: str | None,
+    agency_id: int | None,
+    observed_price: str | None,
+    currency: str | None,
+) -> dict:
+    """Stores a "notify me if this gets cheaper" subscription. This is
+    the capture half only — actually detecting a drop (reading
+    get_price_trend on a schedule) and dispatching the email is a
+    follow-up job, not implemented here; a pending row is just a
+    subscriber list for that job to read later."""
+    row = await get_pool().fetchrow(
+        """
+        INSERT INTO price_alerts (kind, origin, destination, city, email, phone, agency_id, observed_price, currency)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        RETURNING id, kind, origin, destination, city, email, phone, status, created_at
+        """,
+        kind, origin, destination, city, email, phone, agency_id, observed_price, currency,
+    )
+    return _row(row)
 
 
 # --- agency-scoped leads ----------------------------------------------------
@@ -1076,6 +1436,51 @@ async def list_stale_custom_proposal_requests(idle_minutes: int) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+async def list_abandoned_whatsapp_conversations(idle_minutes: int, max_age_days: int) -> list[dict]:
+    """Every conversation where the AI's own last reply has gone
+    completely unanswered for at least idle_minutes — unlike
+    list_stale_whatsapp_takeovers (a human-handoff conversation stuck
+    waiting on a person), this is a traveler who simply stopped
+    responding to a normal AI turn, with no pending gate of any kind
+    (menu, email ask, custom proposal, feedback, etc. — those have their
+    own specific follow-up logic and are deliberately excluded here so
+    this doesn't talk over a flow mid-step). Fed to the periodic sweep
+    (see routers/whatsapp.run_whatsapp_abandonment_sweep), which sends
+    one gentle "still there?" nudge — never more than once per idle
+    period (abandonment_nudge_sent_at tracks that against the stale
+    message's own timestamp), and never for a conversation quieter than
+    max_age_days, so turning this feature on doesn't suddenly resurrect
+    months-old abandoned threads in one go."""
+    wa_conv_cols = ", ".join(f"wc.{c}" for c in _WA_CONV_COLUMNS.split(", "))
+    rows = await get_pool().fetch(
+        f"""
+        SELECT {wa_conv_cols}, ch.phone_number_id, ch.access_token_encrypted
+        FROM whatsapp_conversations wc
+        JOIN agency_whatsapp_channels ch ON ch.agency_id = wc.agency_id AND ch.is_active
+        JOIN LATERAL (
+            SELECT role, created_at FROM messages WHERE thread_id = wc.thread_id ORDER BY created_at DESC LIMIT 1
+        ) last_msg ON TRUE
+        WHERE NOT wc.human_takeover AND NOT wc.menu_pending AND NOT wc.awaiting_email
+          AND NOT wc.booking_offer_pending AND NOT wc.itinerary_review_pending
+          AND NOT wc.awaiting_reference AND NOT wc.awaiting_packages_destination
+          AND NOT wc.awaiting_custom_proposal AND NOT wc.awaiting_proposal_selection
+          AND NOT wc.awaiting_feedback
+          AND last_msg.role = 'assistant'
+          AND last_msg.created_at < now() - make_interval(mins => $1)
+          AND last_msg.created_at > now() - make_interval(days => $2)
+          AND (wc.abandonment_nudge_sent_at IS NULL OR wc.abandonment_nudge_sent_at < last_msg.created_at)
+        """,
+        idle_minutes, max_age_days,
+    )
+    return [dict(r) for r in rows]
+
+
+async def mark_whatsapp_abandonment_nudge_sent(conversation_id: int) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET abandonment_nudge_sent_at = now() WHERE id = $1", conversation_id
+    )
+
+
 async def get_agency_lead(agency_id: int, lead_id: int) -> dict | None:
     pool = get_pool()
     lead = await pool.fetchrow(f"{_LEAD_SELECT} WHERE l.id = $1 AND l.agency_id = $2", lead_id, agency_id)
@@ -1165,17 +1570,48 @@ _WA_CHANNEL_SELECT = """
 """
 
 
+def _wa_channel_agency_key(agency_id: int) -> str:
+    return f"wa_channel:agency:{agency_id}"
+
+
+def _wa_channel_phone_key(phone_number_id: str) -> str:
+    return f"wa_channel:phone:{phone_number_id}"
+
+
 async def get_whatsapp_channel_by_agency(agency_id: int) -> dict | None:
-    return _row(await get_pool().fetchrow(f"{_WA_CHANNEL_SELECT} WHERE agency_id = $1", agency_id))
+    key = _wa_channel_agency_key(agency_id)
+    cached = await cache.get_json(key)
+    if cached is not None:
+        return cached
+    row = _row(await get_pool().fetchrow(f"{_WA_CHANNEL_SELECT} WHERE agency_id = $1", agency_id))
+    if row is not None:
+        await cache.set_json(key, row)
+    return row
 
 
 async def get_whatsapp_channel_by_phone_number_id(phone_number_id: str) -> dict | None:
     """Only an active channel — a disconnected/paused number silently
     stops receiving AI replies rather than erroring, mirroring how a
-    suspended agency's widget behaves elsewhere in this app."""
-    return _row(await get_pool().fetchrow(
+    suspended agency's widget behaves elsewhere in this app. The single
+    busiest cache lookup in the app — every inbound WhatsApp message hits
+    this before anything else (see routers/whatsapp.py)."""
+    key = _wa_channel_phone_key(phone_number_id)
+    cached = await cache.get_json(key)
+    if cached is not None:
+        return cached
+    row = _row(await get_pool().fetchrow(
         f"{_WA_CHANNEL_SELECT} WHERE phone_number_id = $1 AND is_active", phone_number_id
     ))
+    if row is not None:
+        await cache.set_json(key, row)
+    return row
+
+
+async def invalidate_whatsapp_channel_cache(agency_id: int, phone_number_id: str | None = None) -> None:
+    keys = [_wa_channel_agency_key(agency_id)]
+    if phone_number_id:
+        keys.append(_wa_channel_phone_key(phone_number_id))
+    await cache.delete(*keys)
 
 
 async def upsert_whatsapp_channel(
@@ -1203,7 +1639,17 @@ async def upsert_whatsapp_channel(
         """,
         agency_id, phone_number_id, waba_id, display_phone_number, access_token_encrypted, app_secret_encrypted,
     )
-    return await get_whatsapp_channel_by_agency(agency_id) if row else None
+    if row is None:
+        return None
+    # Invalidate both the new phone_number_id (the row we just wrote) and
+    # whatever number was cached before this upsert, in case this is a
+    # reconnect to a different number — otherwise the old number would
+    # keep resolving to this channel's cached row until its TTL expires.
+    previous = await cache.get_json(_wa_channel_agency_key(agency_id))
+    await invalidate_whatsapp_channel_cache(agency_id, phone_number_id)
+    if previous and previous.get("phone_number_id") and previous["phone_number_id"] != phone_number_id:
+        await cache.delete(_wa_channel_phone_key(previous["phone_number_id"]))
+    return await get_whatsapp_channel_by_agency(agency_id)
 
 
 async def set_whatsapp_channel_active(agency_id: int, is_active: bool) -> dict | None:
@@ -1211,11 +1657,17 @@ async def set_whatsapp_channel_active(agency_id: int, is_active: bool) -> dict |
         "UPDATE agency_whatsapp_channels SET is_active = $1, updated_at = now() WHERE agency_id = $2 RETURNING id",
         is_active, agency_id,
     )
-    return await get_whatsapp_channel_by_agency(agency_id) if row else None
+    if row is None:
+        return None
+    existing = await get_whatsapp_channel_by_agency(agency_id)
+    await invalidate_whatsapp_channel_cache(agency_id, existing.get("phone_number_id") if existing else None)
+    return await get_whatsapp_channel_by_agency(agency_id)
 
 
 async def delete_whatsapp_channel(agency_id: int) -> bool:
+    existing = await get_whatsapp_channel_by_agency(agency_id)
     result = await get_pool().execute("DELETE FROM agency_whatsapp_channels WHERE agency_id = $1", agency_id)
+    await invalidate_whatsapp_channel_cache(agency_id, existing.get("phone_number_id") if existing else None)
     return result != "DELETE 0"
 
 
@@ -1291,7 +1743,7 @@ _WA_CONV_COLUMNS = (
     "awaiting_email, email_asked, pending_ai_message, booking_offer_pending, itinerary_review_pending, "
     "awaiting_reference, awaiting_packages_destination, awaiting_custom_proposal, "
     "awaiting_proposal_selection, pending_proposals, awaiting_feedback, feedback_requested, "
-    "last_inbound_at, last_read_at, created_at"
+    "abandonment_nudge_sent_at, last_inbound_at, last_read_at, created_at"
 )
 
 
@@ -1487,6 +1939,67 @@ async def mark_lead_booked_via_stripe(
         booking_value_cents, booking_currency, commission_cents, payment_intent_id, row["id"],
     )
     return await get_lead_admin(row["id"])
+
+
+async def get_public_booking_status(session_id: str) -> dict | None:
+    """Narrow, public-safe read for the booking confirmation page — only
+    what a traveler needs to see their own booking went through, never the
+    full lead row (notes, other contact details, etc. stay internal).
+    Left-joins flight_order_requests so a real flight booking's status
+    reflects whether the actual Duffel order succeeded, not just whether
+    Stripe payment cleared — a hotel booking (no row there) or a flight
+    whose payment hasn't been confirmed yet both just show the lead's own
+    status, same as before this table existed."""
+    return _row(await get_pool().fetchrow(
+        """
+        SELECT l.status, l.booking_value_cents, l.booking_currency, l.name,
+               f.status AS flight_order_status, f.booking_reference, f.error_message
+        FROM leads l
+        LEFT JOIN flight_order_requests f ON f.stripe_checkout_session_id = l.stripe_checkout_session_id
+        WHERE l.stripe_checkout_session_id = $1
+        """,
+        session_id,
+    ))
+
+
+# --- flight orders (real Duffel bookings) ----------------------------------
+
+async def create_flight_order_request(
+    agency_id: int, lead_id: int, session_id: str, offer_id: str, passenger_ids: list[str],
+    total_amount: str, currency: str, passengers: list[dict],
+) -> None:
+    await get_pool().execute(
+        """
+        INSERT INTO flight_order_requests
+            (agency_id, lead_id, stripe_checkout_session_id, offer_id, passenger_ids, total_amount, currency, passengers)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        """,
+        agency_id, lead_id, session_id, offer_id, passenger_ids, total_amount, currency, passengers,
+    )
+
+
+async def get_pending_flight_order_request(session_id: str) -> dict | None:
+    return _row(await get_pool().fetchrow(
+        "SELECT * FROM flight_order_requests WHERE stripe_checkout_session_id = $1 AND status = 'pending'",
+        session_id,
+    ))
+
+
+async def mark_flight_order_booked(session_id: str, duffel_order_id: str, booking_reference: str | None) -> None:
+    await get_pool().execute(
+        """
+        UPDATE flight_order_requests SET status = 'booked', duffel_order_id = $2, booking_reference = $3, updated_at = now()
+        WHERE stripe_checkout_session_id = $1
+        """,
+        session_id, duffel_order_id, booking_reference,
+    )
+
+
+async def mark_flight_order_failed(session_id: str, error_message: str) -> None:
+    await get_pool().execute(
+        "UPDATE flight_order_requests SET status = 'failed', error_message = $2, updated_at = now() WHERE stripe_checkout_session_id = $1",
+        session_id, error_message[:2000],
+    )
 
 
 async def set_lead_email(agency_id: int, lead_id: int, email: str) -> None:

@@ -91,7 +91,7 @@ export default function AgencyOverviewPage() {
           <>
             <PeriodTabs value={days} onChange={setDays} />
             {agency && (
-              <ButtonLink href={plannerUrl(agency.public_key)} newTab icon={ExternalLink}>
+              <ButtonLink href={plannerUrl(agency.slug)} newTab icon={ExternalLink}>
                 {t("overview.openPlanner")}
               </ButtonLink>
             )}
@@ -324,7 +324,7 @@ function OverviewBody({ overview, isAgencyAdmin }: { overview: AgencyOverview; i
         <OtherChannelsCard overview={overview} />
       </div>
 
-      <RecentActivityCard events={overview.recent_activity} plannerHref={plannerUrl(agency.public_key)} />
+      <RecentActivityCard events={overview.recent_activity} plannerHref={plannerUrl(agency.slug)} />
     </>
   );
 }

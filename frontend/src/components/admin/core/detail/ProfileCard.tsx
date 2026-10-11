@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Building2, Globe, Mail, Save } from "lucide-react";
-import { Button, Card, CardHeader, Field, Input } from "@/components/ui";
+import { Building2, Globe, Languages, Mail, Save } from "lucide-react";
+import { Button, Card, CardHeader, Field, Input, Select } from "@/components/ui";
 import PhoneInput from "@/components/ui/PhoneInput";
 import { toast } from "@/components/ui/toast";
 import { adminApi, type Agency } from "@/lib/b2bApi";
@@ -13,6 +13,7 @@ interface Values {
   contact_email: string;
   contact_phone: string;
   website: string;
+  default_language: "en" | "ar";
 }
 
 type Errors = Partial<Record<keyof Values, string>>;
@@ -23,6 +24,7 @@ function valuesFrom(agency: Agency): Values {
     contact_email: agency.contact_email,
     contact_phone: agency.contact_phone ?? "",
     website: agency.website ?? "",
+    default_language: agency.default_language,
   };
 }
 
@@ -39,6 +41,7 @@ function diff(values: Values, agency: Agency): Patch {
   if (phone !== (agency.contact_phone || null)) patch.contact_phone = phone;
   const website = normalizeUrl(values.website);
   if (website !== (agency.website || null)) patch.website = website;
+  if (values.default_language !== agency.default_language) patch.default_language = values.default_language;
   return patch;
 }
 
@@ -127,6 +130,24 @@ export default function ProfileCard({ agency, onSaved }: { agency: Agency; onSav
             error={errors.website}
             placeholder="acme-travel.com"
           />
+        </Field>
+        <Field
+          label="Default language"
+          htmlFor="profile-language"
+          hint="What a first-time traveler sees on this agency's widget before picking one themselves."
+        >
+          <div className="relative">
+            <Languages className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+            <Select
+              id="profile-language"
+              value={values.default_language}
+              onChange={(e) => setValues((v) => ({ ...v, default_language: e.target.value as "en" | "ar" }))}
+              className="pl-9"
+            >
+              <option value="en">English</option>
+              <option value="ar">Arabic</option>
+            </Select>
+          </div>
         </Field>
         <div className="flex items-center justify-end gap-2 pt-1">
           {dirty && (

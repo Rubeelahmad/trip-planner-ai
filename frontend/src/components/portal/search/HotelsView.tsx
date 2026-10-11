@@ -1,6 +1,7 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import clsx from "clsx";
 import { BedDouble, CalendarCheck, CalendarDays, MapPin, SearchX, Users } from "lucide-react";
 import { publicApi, type HotelSearchResult } from "@/lib/b2bApi";
@@ -11,6 +12,7 @@ import { Button, Card, EmptyState, ErrorNotice, Tabs } from "@/components/ui";
 import HotelCard, { HotelCardSkeleton, hotelRating } from "@/components/portal/search/HotelCard";
 import {
   BOX_CONTROL,
+  FilterBar,
   PlanWithAiCard,
   ResultsHeader,
   SampleNote,
@@ -34,6 +36,7 @@ import {
   tripDate,
   writeSession,
 } from "@/components/portal/search/utils";
+import { stashSelectedHotel } from "@/components/portal/search/detailStorage";
 
 // --- model ---------------------------------------------------------------------------------
 
@@ -100,6 +103,21 @@ function restore(storageKey: string, today: string): { form: HotelForm; last: La
   return { form, last: lastOk ? last : null };
 }
 
+/** A "Top searches" card (Popular Searches page) deep-links here as
+ * `/hotels?city=...&check_in=...&check_out=...` — same idea as restore()
+ * but from the URL instead of this tab's own last search. */
+function formFromSearchParams(sp: URLSearchParams, today: string): HotelForm | null {
+  const city = sp.get("city")?.trim();
+  const checkIn = sp.get("check_in") ?? undefined;
+  if (!city || !checkIn || !isValidYmd(checkIn) || checkIn < today) return null;
+
+  const checkOutRaw = sp.get("check_out") ?? undefined;
+  const checkOut = checkOutRaw && isValidYmd(checkOutRaw) && checkOutRaw > checkIn ? checkOutRaw : addDaysYmd(checkIn, 4);
+  const guestsRaw = Number(sp.get("adults"));
+  const guests = sp.get("adults") !== null && Number.isInteger(guestsRaw) && guestsRaw >= 1 && guestsRaw <= 9 ? guestsRaw : 2;
+  return { city: city.slice(0, 80), checkIn, checkOut, guests };
+}
+
 /** Mirrors the query validation of GET /api/public/hotels/search. */
 function validate(form: HotelForm, today: string): HotelErrors {
   const errors: HotelErrors = {};
@@ -131,6 +149,25 @@ function sortHotels(options: HotelOfferOption[], sort: SortKey): HotelOfferOptio
   return list;
 }
 
+const RATING_CHIPS = [
+  { key: "3", label: "3+ stars" },
+  { key: "4", label: "4+ stars" },
+  { key: "5", label: "5 stars" },
+];
+
+function filterHotels(options: HotelOfferOption[], ratingFilters: Set<string>, maxPrice: string): HotelOfferOption[] {
+  const max = maxPrice.trim() ? Number(maxPrice) : null;
+  const minRating = ratingFilters.size > 0 ? Math.max(...Array.from(ratingFilters).map(Number)) : null;
+  return options.filter((h) => {
+    if (minRating !== null && (hotelRating(h.rating) ?? 0) < minRating) return false;
+    if (max !== null && Number.isFinite(max)) {
+      const price = toAmount(h.price);
+      if (price !== null && price > max) return false;
+    }
+    return true;
+  });
+}
+
 function hotelPrompt(p: HotelParams, hotelName: string): string {
   return `Plan a trip to ${p.city} from ${tripDate(p.check_in)} to ${tripDate(p.check_out)} for ${adultsPhrase(
     p.adults
@@ -141,10 +178,14 @@ function hotelPrompt(p: HotelParams, hotelName: string): string {
 
 export default function HotelsView() {
   const tenant = useTenant();
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const storageKey = `${STORAGE_PREFIX}:${tenant.agencyKey ?? "direct"}`;
   const [boot] = useState(() => {
     const today = todayYmd();
-    return { today, ...restore(storageKey, today) };
+    const urlForm = formFromSearchParams(searchParams, today);
+    if (urlForm) return { today, form: urlForm, last: null, autoSearch: true };
+    return { today, ...restore(storageKey, today), autoSearch: false };
   });
   const today = boot.today;
   const [form, setForm] = useState<HotelForm>(boot.form);
@@ -152,6 +193,8 @@ export default function HotelsView() {
   const [last, setLast] = useState<LastSearch | null>(boot.last);
   const [pending, setPending] = useState<HotelParams | null>(null);
   const [sort, setSort] = useState<SortKey>("price");
+  const [ratingFilters, setRatingFilters] = useState<Set<string>>(new Set());
+  const [maxPrice, setMaxPrice] = useState("");
   const search = useMutation(publicApi.searchHotels);
   const resultsRef = useRef<HTMLElement>(null);
 
@@ -198,6 +241,8 @@ export default function HotelsView() {
   async function runSearch(params: HotelParams, snapshot: HotelForm) {
     setPending(params);
     setSort("price");
+    setRatingFilters(new Set());
+    setMaxPrice("");
     revealResults();
     const data = await search.run(params);
     if (!data) return;
@@ -205,6 +250,24 @@ export default function HotelsView() {
     setLast(next);
     writeSession(storageKey, { form: snapshot, last: next });
   }
+
+  // A deep link from the Popular Searches page's "Top searches" cards
+  // (see formFromSearchParams) runs its search once, immediately.
+  useEffect(() => {
+    if (!boot.autoSearch) return;
+    // Deferred a tick so runSearch's own setState calls aren't made
+    // synchronously from inside the effect body (react-hooks/set-state-in-effect).
+    const timer = setTimeout(
+      () =>
+        void runSearch(
+          { city: boot.form.city, check_in: boot.form.checkIn, check_out: boot.form.checkOut, adults: boot.form.guests },
+          boot.form
+        ),
+      0
+    );
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -333,8 +396,30 @@ export default function HotelsView() {
             last={last}
             sort={sort}
             onSort={setSort}
+            ratingFilters={ratingFilters}
+            onToggleRating={(key) =>
+              setRatingFilters((prev) => {
+                const next = new Set(prev);
+                if (next.has(key)) next.delete(key);
+                else next.add(key);
+                return next;
+              })
+            }
+            maxPrice={maxPrice}
+            onMaxPrice={setMaxPrice}
+            onClearFilters={() => {
+              setRatingFilters(new Set());
+              setMaxPrice("");
+            }}
             planHref={(name) => tenant.href(plannerPath(hotelPrompt(last.params, name)))}
             onChangeSearch={() => document.getElementById(FIELD_IDS.city)?.focus()}
+            onViewDetails={(hotel) => {
+              stashSelectedHotel(tenant.agencyKey, {
+                params: last.params, hotel, allHotels: last.data.options,
+                nights: last.data.nights || daysBetween(last.params.check_in, last.params.check_out),
+              });
+              router.push(tenant.href("/hotels/details"));
+            }}
           />
         ) : (
           <PlanWithAiCard
@@ -355,18 +440,31 @@ function HotelResults({
   last,
   sort,
   onSort,
+  ratingFilters,
+  onToggleRating,
+  maxPrice,
+  onMaxPrice,
+  onClearFilters,
   planHref,
   onChangeSearch,
+  onViewDetails,
 }: {
   last: LastSearch;
   sort: SortKey;
   onSort: (sort: SortKey) => void;
+  ratingFilters: Set<string>;
+  onToggleRating: (key: string) => void;
+  maxPrice: string;
+  onMaxPrice: (value: string) => void;
+  onClearFilters: () => void;
   planHref: (hotelName: string) => string;
   onChangeSearch: () => void;
+  onViewDetails: (hotel: HotelOfferOption) => void;
 }) {
   const { params, data } = last;
   const nights = data.nights || daysBetween(params.check_in, params.check_out);
-  const options = sortHotels(data.options, sort);
+  const filtered = filterHotels(data.options, ratingFilters, maxPrice);
+  const options = sortHotels(filtered, sort);
   const stay = `${tripDate(params.check_in)} – ${tripDate(params.check_out)} · ${plural(nights, "night")} · ${plural(
     params.adults,
     "guest"
@@ -375,7 +473,7 @@ function HotelResults({
     <SampleNote>Showing sample hotels — live rates appear once the hotel data provider is connected.</SampleNote>
   ) : null;
 
-  if (options.length === 0) {
+  if (data.options.length === 0) {
     return (
       <div className="space-y-4">
         <ResultsHeader title={`Hotels in ${params.city}`} summary={stay} />
@@ -388,6 +486,39 @@ function HotelResults({
             action={
               <Button variant="secondary" onClick={onChangeSearch}>
                 Change search
+              </Button>
+            }
+          />
+        </Card>
+      </div>
+    );
+  }
+
+  const filterBar = (
+    <FilterBar
+      chips={RATING_CHIPS}
+      active={ratingFilters}
+      onToggle={onToggleRating}
+      maxPrice={maxPrice}
+      onMaxPrice={onMaxPrice}
+      onClear={onClearFilters}
+    />
+  );
+
+  if (options.length === 0) {
+    return (
+      <div className="space-y-4">
+        <ResultsHeader title={`Hotels in ${params.city}`} summary={stay} />
+        {note}
+        {filterBar}
+        <Card>
+          <EmptyState
+            icon={SearchX}
+            title="No hotels match your filters"
+            description="Try a higher max price or fewer star-rating filters."
+            action={
+              <Button variant="secondary" onClick={onClearFilters}>
+                Clear filters
               </Button>
             }
           />
@@ -417,10 +548,11 @@ function HotelResults({
         }
       />
       {note}
+      {filterBar}
       <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-label="Hotel options">
         {options.map((hotel) => (
           <li key={hotel.option_id}>
-            <HotelCard hotel={hotel} nights={nights} planHref={planHref(hotel.name)} />
+            <HotelCard hotel={hotel} nights={nights} planHref={planHref(hotel.name)} onViewDetails={() => onViewDetails(hotel)} />
           </li>
         ))}
       </ul>

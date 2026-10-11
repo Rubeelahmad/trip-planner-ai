@@ -2,7 +2,8 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { publicApi, type PublicBranding } from "@/lib/b2bApi";
-import { applyBrandColor, getAgencyKey } from "@/lib/tenant";
+import { applyBrandColor, getAgencyKey, getAgencySlug, setKnownAgencySlug, setResolvedAgencyKey } from "@/lib/tenant";
+import { hasStoredLocalePreference, useLanguage } from "@/lib/i18n/LanguageProvider";
 
 export interface TenantState {
   /** The agency whose widget this is; null on the platform's own site. */
@@ -11,16 +12,20 @@ export interface TenantState {
   available: boolean;
   reason: string | null;
   loading: boolean;
-  /** Appends ?agency=… so links opened in a new tab stay on this tenant. */
+  /** Appends ?agy=<slug> (the human-readable public URL form) so links
+   * opened in a new tab stay on this tenant — falls back to the raw key
+   * only in the brief window before a slug is known. */
   href: (path: string) => string;
 }
 
 const TenantContext = createContext<TenantState | null>(null);
 
 export function TenantProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<Omit<TenantState, "href">>({
+  const { setLocale } = useLanguage();
+  const [state, setState] = useState<Omit<TenantState, "href"> & { agencySlug: string | null }>({
     agency: null,
     agencyKey: null,
+    agencySlug: null,
     available: true,
     reason: null,
     loading: true,
@@ -28,29 +33,70 @@ export function TenantProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    const agencyKey = getAgencyKey();
+    const existingKey = getAgencyKey();
+    // A slug-only bootstrap (?agy=sunshine, no key resolved yet this
+    // session) sends the slug as a query param instead of the usual
+    // X-Agency-Key header — every request after this one goes back to
+    // the header, once the real key below is cached.
+    const slugForBootstrap = existingKey ? null : getAgencySlug();
+
     publicApi
-      .context()
+      .context(slugForBootstrap)
       .then((ctx) => {
         if (cancelled) return;
         applyBrandColor(ctx.agency?.brand_color);
-        setState({ agency: ctx.agency, agencyKey, available: ctx.available, reason: ctx.reason, loading: false });
+        // Whichever form this request arrived by (key or slug), cache
+        // BOTH resolved forms — this is what makes tenant.href() emit
+        // ?agy=<slug> links from here on even for a visit that started
+        // on an old ?agency=<key> link, and what makes every later
+        // request authenticate with X-Agency-Key even for a visit that
+        // started on ?agy=<slug>.
+        setResolvedAgencyKey(ctx.public_key);
+        setKnownAgencySlug(ctx.agency?.slug ?? null);
+        // Apply the agency's own configured default language — but ONLY
+        // when this visitor has never made an explicit choice themselves
+        // (the toggle). LANG_INIT_SCRIPT already started the page in
+        // English (the product's universal, region-independent default);
+        // this is what lets an agency that set its widget to default to
+        // Arabic actually show Arabic on a first-ever visit, one moment
+        // later once the agency itself is known.
+        const defaultLanguage = ctx.agency?.default_language;
+        if (defaultLanguage && !hasStoredLocalePreference()) {
+          setLocale(defaultLanguage, { persist: false });
+        }
+        setState({
+          agency: ctx.agency,
+          agencyKey: ctx.public_key,
+          agencySlug: ctx.agency?.slug ?? null,
+          available: ctx.available,
+          reason: ctx.reason,
+          loading: false,
+        });
       })
       .catch(() => {
         // API unreachable — don't block the page; each tab shows its own
         // connection error when it tries to load data.
-        if (!cancelled) setState({ agency: null, agencyKey, available: true, reason: null, loading: false });
+        if (!cancelled) {
+          setState({ agency: null, agencyKey: existingKey, agencySlug: getAgencySlug(), available: true, reason: null, loading: false });
+        }
       });
     return () => {
       cancelled = true;
       applyBrandColor(null);
     };
+    // Deliberately once-per-mount only (see app/(planner)/layout.tsx —
+    // this provider itself stays mounted across client-side navigation,
+    // so "once per visit" is the right granularity, not "once per
+    // render"); `setLocale` is read fresh via the closure each time this
+    // DOES run, so omitting it here doesn't risk it going stale.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const href = (path: string) => {
-    if (!state.agencyKey) return path;
+    const alias = state.agencySlug ? { param: "agy", value: state.agencySlug } : state.agencyKey ? { param: "agency", value: state.agencyKey } : null;
+    if (!alias) return path;
     const sep = path.includes("?") ? "&" : "?";
-    return `${path}${sep}agency=${encodeURIComponent(state.agencyKey)}`;
+    return `${path}${sep}${alias.param}=${encodeURIComponent(alias.value)}`;
   };
 
   return <TenantContext.Provider value={{ ...state, href }}>{children}</TenantContext.Provider>;

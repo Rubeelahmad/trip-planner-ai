@@ -60,6 +60,20 @@ smart quotes/dashes (use a plain `-` or `to`, and straight `'`/`"` quotes).
 {revision_note}{guardrail_note}"""
 
 
+def _flight_itineraries(flight: dict) -> list:
+    """`flight` is either a single selected offer (has `itineraries` "
+    directly — the normal case, see selection.select_flight) or, when no
+    selection ever ran, the raw multi-offer search result (`offers: [...]`,
+    each with its own `itineraries`) — selection.flight_offers_from_result's
+    shape. Either way, this pulls out "the itinerary list that describes
+    this trip's flight(s)" so the prompt can tell at a glance whether it's
+    round-trip (2 itineraries: outbound + return) or one-way (1)."""
+    if "itineraries" in flight:
+        return flight["itineraries"] or []
+    offers = flight.get("offers") or []
+    return offers[0].get("itineraries", []) if offers else []
+
+
 def _flight_hotel_data(flight: dict | None, hotel: dict | None) -> str:
     """The "here's what was actually picked" facts fed to the prompt —
     only mentions whichever of flight/hotel genuinely exists (a hotels-
@@ -67,9 +81,24 @@ def _flight_hotel_data(flight: dict | None, hotel: dict | None) -> str:
     flight data at all, not a placeholder "none found" dict)."""
     lines = []
     if flight:
+        itineraries = _flight_itineraries(flight)
+        if len(itineraries) >= 2:
+            trip_shape_note = (
+                " This flight is ROUND TRIP — itineraries[0] is the outbound leg and "
+                "itineraries[1] is the return leg. The \"Getting there\" section MUST "
+                "describe BOTH: how the traveler gets to the destination AND how they "
+                "get back, each with its own date/time/flight number from the data. "
+                "Never omit or merge the return leg into a single sentence."
+            )
+        else:
+            trip_shape_note = (
+                " This flight is ONE WAY (a single itinerary) — describe only that leg, "
+                "and don't invent or imply a return flight that isn't in the data."
+            )
         lines.append(
             f"The traveler already picked this flight — write \"Getting there\" "
-            f"around it, not a list of alternatives: {json.dumps(flight, default=str)}"
+            f"around it, not a list of alternatives.{trip_shape_note} "
+            f"Flight data: {json.dumps(flight, default=str)}"
         )
     if hotel:
         lines.append(
@@ -174,7 +203,13 @@ async def draft_itinerary_text(
         revision_note=revision_note,
         guardrail_note=guardrail_note,
     )
-    llm = get_llm()
+    # Higher than the app default (0.2, tuned for extraction/routing
+    # reliability elsewhere) — this is the one node whose whole job is
+    # writing prose a traveler reads, where that low a temperature reads
+    # as stiff/repetitive across itineraries. Structured nodes (extractor,
+    # supervisor) stay at the default since variety there just means
+    # flakier tool calls, not better output.
+    llm = get_llm(temperature=0.6)
     response = await llm.ainvoke([SystemMessage(content=prompt), HumanMessage(content="Write it now.")])
     return response.content if isinstance(response.content, str) else str(response.content)
 

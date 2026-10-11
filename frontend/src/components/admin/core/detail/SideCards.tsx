@@ -74,7 +74,12 @@ export function PackagesCard({ packages, agencyName }: { packages: TravelPackage
 }
 
 export function PublicKeyCard({ agency }: { agency: Agency }) {
-  const directLink = `${window.location.origin}/?agency=${encodeURIComponent(agency.public_key)}`;
+  // Public-facing links use the readable slug (?agy=sunshine) for good
+  // branding — the raw public_key is still shown below for backend/admin
+  // use (identifying this agency in support requests, embeds predating
+  // the slug-based URL change, etc.), per the product decision that only
+  // the admin side still deals in keys directly.
+  const directLink = `${window.location.origin}/?agy=${encodeURIComponent(agency.slug)}`;
   return (
     <Card>
       <CardHeader
@@ -84,16 +89,22 @@ export function PublicKeyCard({ agency }: { agency: Agency }) {
       />
       <div className="space-y-3">
         <div>
-          <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Publishable key</p>
-          <CopyField value={agency.public_key} />
-        </div>
-        <div>
           <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Direct link</p>
           <CopyField value={directLink} />
         </div>
+        <div>
+          <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Public slug</p>
+          <CopyField value={agency.slug} />
+        </div>
+        <div>
+          <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Publishable key (backend/admin use)</p>
+          <CopyField value={agency.public_key} />
+        </div>
         <p className="text-[11px] text-muted">
-          Safe to share publicly. The agency can rotate it from their Embed &amp; branding settings, which breaks
-          old embeds.
+          The slug is what travelers see in the URL; the key is still what every request authenticates with behind
+          the scenes, and what embeds predating this change use — both keep working side by side. The agency can
+          rotate the key from their Embed &amp; branding settings, which breaks old key-based embeds (not slug-based
+          links, which don&apos;t depend on it).
         </p>
       </div>
     </Card>

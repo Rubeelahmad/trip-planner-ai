@@ -578,7 +578,7 @@ export function InstallSection() {
               <span>
                 {t("forAgencies.install.linkPrefix")}{" "}
                 <code className="rounded-md bg-foreground/5 px-1.5 py-0.5 font-mono text-xs wrap-anywhere">
-                  {origin}/?agency=pk_your_key
+                  {origin}/?agy=your-agency
                 </code>{" "}
                 {t("forAgencies.install.linkSuffix")}
               </span>

@@ -55,13 +55,18 @@ export default function EmbedSection({ agency }: { agency: Agency }) {
 
   // DashboardShell only renders pages client-side, after auth resolves.
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  const key = agency.public_key;
-  const tenantUrl = (path: string) => `${origin}${path}?agency=${encodeURIComponent(key)}`;
+  // The human-readable public form (?agy=<slug>) — good branding for
+  // anything a traveler actually sees (a shared link, an iframe's own
+  // address bar if popped out). embed.js still accepts the old
+  // ?agency=<key> form too (it auto-detects by the "pk_" prefix), so
+  // embeds copied before this change keep working unchanged.
+  const slug = agency.slug;
+  const tenantUrl = (path: string) => `${origin}${path}?agy=${encodeURIComponent(slug)}`;
   const plannerUrl = tenantUrl("/");
 
   const buttonLabel = label.trim() || DEFAULT_LABEL;
   const scriptSnippet =
-    `<script src="${origin}/embed.js" data-agency="${htmlAttr(key)}" data-color="${htmlAttr(agency.brand_color)}" ` +
+    `<script src="${origin}/embed.js" data-agency="${htmlAttr(slug)}" data-color="${htmlAttr(agency.brand_color)}" ` +
     `data-label="${htmlAttr(buttonLabel)}"${position === "left" ? ' data-position="left"' : ""} async></script>`;
   const iframeSnippet =
     `<iframe src="${htmlAttr(plannerUrl)}" title="${htmlAttr(`${agency.name} AI trip planner`)}" ` +

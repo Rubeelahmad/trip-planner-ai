@@ -89,6 +89,12 @@ class FakeChatModel:
         system_text = messages[0].content if messages else ""
         if "topical-relevance classifier" in system_text:
             return AIMessage(content='{"on_topic": true, "reason": "travel related"}')
+        if "Still missing before planning can start" in system_text:
+            # clarify.py's LLM-generated question — simulated as failing so
+            # these tests exercise (and keep covering) the deterministic
+            # template fallback, which is what they actually assert on.
+            # See test_clarify_llm.py for the LLM-success path.
+            raise RuntimeError("fake LLM: clarify path simulated failure")
         return AIMessage(
             content=(
                 "# Japan Itinerary\n\nDay 1: Arrive in Tokyo.\nDay 2: Explore.\n\n"

@@ -1,10 +1,13 @@
 """Platform operator (super admin) API: analytics across all agencies,
 agency onboarding/approval/suspension, credits, account access, pricing
 plans, invoices/sales, and package-promotion review."""
+import csv
+import io
 from typing import Literal
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 
 from app.config import settings
 from app.db import repository
@@ -22,8 +25,10 @@ from app.platform.schemas import (
     PlanCreate,
     PlanUpdate,
     WhatsAppChannelConnect,
+    WhatsAppTestMessage,
 )
 from app.platform.security import hash_password
+from app.platform.whatsapp_gateway import WhatsAppSendError, send_text_message
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_super_admin)])
 
@@ -43,6 +48,45 @@ async def list_agencies(
     return {"agencies": await repo.list_agencies(status=status, q=q)}
 
 
+def _csv_safe(value) -> str:
+    # Same spreadsheet-formula-injection guard as agency.py's leads export —
+    # an agency-supplied name/website starting with "=", "+", "-" or "@"
+    # must not execute as a formula when this is opened in a spreadsheet.
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+@router.get("/agencies/export.csv")
+async def export_agencies(
+    status: Literal["pending", "active", "suspended"] | None = None,
+    q: str | None = Query(default=None, max_length=100),
+):
+    """Every row the Agencies table can show, as a CSV — same filters
+    (status/search) as the table itself, so "export what I'm looking at"
+    does what it says. Declared ABOVE /agencies/{agency_id} so "export.csv"
+    is never mistaken for an agency id."""
+    rows = await repo.list_agencies(status=status, q=q)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "Name", "Slug", "Contact email", "Contact phone", "Website", "Status", "Plan",
+        "Credits balance", "AI searches (30d)", "Leads", "WhatsApp connected", "WhatsApp number",
+        "Joined",
+    ])
+    for r in rows:
+        writer.writerow([_csv_safe(v) for v in (
+            r["name"], r["slug"], r["contact_email"], r["contact_phone"], r["website"], r["status"],
+            r["plan_name"], r["credits_balance"], r["searches_30d"], r["leads_total"],
+            "Yes" if r["whatsapp_connected"] else "No", r["whatsapp_number"],
+            r["created_at"].isoformat() if r["created_at"] else "",
+        )])
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="agencies.csv"'},
+    )
+
+
 @router.post("/agencies", status_code=201)
 async def create_agency(req: AdminAgencyCreate):
     try:
@@ -58,6 +102,8 @@ async def create_agency(req: AdminAgencyCreate):
         )
     except asyncpg.UniqueViolationError:
         raise HTTPException(status_code=409, detail="A user with the owner email already exists.")
+    except repo.AgencyNameTaken as e:
+        raise HTTPException(status_code=409, detail=str(e))
     if req.activate:
         agency = await repo.approve_agency(agency["id"], settings.trial_credits)
     return agency
@@ -145,20 +191,34 @@ async def dismiss_whatsapp_request(agency_id: int):
 @router.post("/agencies/{agency_id}/whatsapp", status_code=201)
 async def connect_agency_whatsapp(agency_id: int, req: WhatsAppChannelConnect):
     """The admin-side counterpart to the agency's own self-service connect
-    (agency.py) — same underlying channel, same encryption, just entered
-    by the platform team on the agency's behalf instead of requiring the
-    agency to navigate Meta's developer console themselves."""
+    (agency.py) — same underlying channel, same encryption, same "edit
+    without re-entering secrets" behavior (access_token/app_secret
+    optional, kept as-is when omitted — see agency.py's
+    connect_whatsapp_channel for the full rationale), just entered by the
+    platform team on the agency's behalf instead of requiring the agency
+    to navigate Meta's developer console themselves."""
     await _require_agency(agency_id)
     if not (settings.whatsapp_webhook_enabled and settings.whatsapp_encryption_configured):
         raise HTTPException(status_code=503, detail="WhatsApp isn't set up on this platform yet.")
+    existing = await repo.get_whatsapp_channel_by_agency(agency_id)
+    if not existing and not req.access_token:
+        raise HTTPException(status_code=422, detail="Access token is required to connect for the first time.")
+    if not existing and not req.app_secret:
+        raise HTTPException(status_code=422, detail="App secret is required to connect for the first time.")
+
+    access_token_encrypted = crypto.encrypt_secret(req.access_token) if req.access_token else existing["access_token_encrypted"]
+    app_secret_encrypted = (
+        crypto.encrypt_secret(req.app_secret) if req.app_secret
+        else (existing["app_secret_encrypted"] if existing else None)
+    )
     try:
         channel = await repo.upsert_whatsapp_channel(
             agency_id,
             phone_number_id=req.phone_number_id,
-            access_token_encrypted=crypto.encrypt_secret(req.access_token),
+            access_token_encrypted=access_token_encrypted,
             waba_id=req.waba_id,
             display_phone_number=req.display_phone_number,
-            app_secret_encrypted=crypto.encrypt_secret(req.app_secret) if req.app_secret else None,
+            app_secret_encrypted=app_secret_encrypted,
         )
     except asyncpg.UniqueViolationError:
         raise HTTPException(status_code=409, detail="This WhatsApp phone number is already connected to another agency.")
@@ -170,6 +230,28 @@ async def connect_agency_whatsapp(agency_id: int, req: WhatsAppChannelConnect):
 async def disconnect_agency_whatsapp(agency_id: int):
     await _require_agency(agency_id)
     await repo.delete_whatsapp_channel(agency_id)
+
+
+@router.post("/agencies/{agency_id}/whatsapp/test")
+async def test_agency_whatsapp(agency_id: int, req: WhatsAppTestMessage):
+    """Admin-side counterpart to agency.py's test_whatsapp_channel — sends
+    a real WhatsApp message using whatever's on file for this agency, so
+    the platform team can confirm a connection they set up on an
+    agency's behalf is actually working before telling the agency it's done."""
+    await _require_agency(agency_id)
+    channel = await repo.get_whatsapp_channel_by_agency(agency_id)
+    if not channel:
+        raise HTTPException(status_code=404, detail="Connect WhatsApp for this agency before sending a test message.")
+    access_token = crypto.decrypt_secret(channel["access_token_encrypted"])
+    to = req.to.lstrip("+")
+    try:
+        await send_text_message(
+            phone_number_id=channel["phone_number_id"], access_token=access_token, to=to,
+            text="This is a test message from Plan To Travel — this agency's WhatsApp integration is working correctly.",
+        )
+    except WhatsAppSendError as e:
+        raise HTTPException(status_code=502, detail=f"Test message failed: {e}")
+    return {"status": "sent"}
 
 
 # --- unified inquiry log: every lead, across every agency and channel ---------------
