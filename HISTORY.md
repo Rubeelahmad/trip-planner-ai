@@ -6,6 +6,153 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-10-13 — Refunds/Paddle billing, end-to-end email automation, Popular Searches scaling, map UX
+
+A long session covering several independent arcs, committed together as
+`462e18d` (the prior four arcs below had accumulated uncommitted on top of
+`613bd6b` across earlier sessions; this entry documents all of it at once,
+plus the work done live in this session).
+
+**Refunds, Paddle billing, Google Calendar, new admin pages** (built in an
+earlier uncommitted session, documented here for the first time):
+- `app/platform/refunds.py` — the refund engine: only agencies a super
+  admin has explicitly allowlisted (`agencies.refund_eligible`, default
+  FALSE) can request one at all; only a PAID agency-source invoice,
+  within a 7-day window; refundable amount is proportional to *unused*
+  credits (`min(invoice.credits, agency.credits_balance)`), never a flat
+  full refund. New admin refunds dashboard, agency-side request modal,
+  and a public `/refund-policy` page.
+- `app/platform/paddle_gateway.py` + `routers/paddle_webhook.py` — Paddle
+  Billing as a merchant-of-record alternative to Stripe for agency plan/
+  credit-pack purchases, for running real checkouts before the platform
+  has a registered business entity Stripe would require. Which gateway is
+  live is an admin-togglable setting (new `/admin/providers` page), not a
+  `.env` flag — both can be configured at once.
+- `app/platform/google_calendar.py` — fully automatic Google Meet link
+  generation for demo request confirmations (OAuth refresh token mints
+  short-lived access tokens, creates a Calendar event with
+  `conferenceData.createRequest`), falling back to a manual "Add to
+  Google Calendar" quick-add link when unconfigured.
+- `lib/currency.ts` / `lib/useFormatPrice.ts` — display-only currency
+  conversion so traveler-facing prices render in the agency's configured
+  `display_currency`, independent of whatever currency a search result
+  came back in (never touches what a booking actually charges).
+- New admin pages: account settings, audit log, payment provider status.
+
+**End-to-end email automation** (also built in an earlier uncommitted
+session): agency notifications for WhatsApp leads (de-duplicated per
+conversation so an active AI-planner chat doesn't spam one email per
+message), enquiries, price alerts, bookings and refunds/fulfillment
+failures (with a large-refund flag); super-admin notifications for agency
+signups, WhatsApp setup requests, package submissions; traveler-facing
+confirmations (enquiry, booking payment, itinerary-ready, proposal-sent)
+sent under the agency's own branding via a new Reply-To mechanism
+(`email_gateway.send_email`'s `from_name`/`reply_to` kwargs — never
+spoofs the actual From address, so SPF/DKIM stay intact) so a traveler's
+reply routes to the agency's real inbox, not the platform's.
+
+**Popular Searches performance overhaul** (built across this session):
+the page was taking 6-10s to load with hotel destinations frequently
+missing entirely. Root-caused to two issues:
+1. `_build_popular_previews` fans out up to ~24 concurrent Duffel-backed
+   preview searches per request — with Duffel Stays still returning 403
+   (access pending) and falling back to mock hotel data, every single
+   fallback re-geocoded the city from scratch via a live Duffel Places
+   call, roughly doubling Duffel call volume on the hotel side and
+   pushing several previews past the per-item fetch timeout under load.
+   Fixed by caching `resolve_place()`'s result in Redis for 7 days (a
+   city's coordinates don't change) — city coordinates are also used by
+   `flights.py`, so this cuts Duffel call volume platform-wide, not just
+   here. Verified live: concurrent hotel-search wall time roughly halved,
+   and a cold bundle build went from 0/6 hotels resolving to 6/6.
+2. Added two-tier proactive cache warming so a visitor's own request
+   almost never pays for a live fetch at all: a 45-minute "hot" pass for
+   agencies with search activity in the last 24h, and a 5-hour "cold
+   sweep" floor pass covering every active agency (closes a gap a user
+   caught: the hot-only loop would leave a quiet-but-active or
+   brand-new agency facing an empty/stale cache). Bundle TTL raised from
+   1h to 6h to match the cold-sweep cadence, and the per-preview fetch
+   timeout retuned from 15s -> 8s -> 12s (once the warm loops meant a
+   slower background build no longer costs any real visitor latency).
+- Fixed the AI Planner's `?q=<text>` deep-link handoff (from the
+  Flights/Hotels/Packages tabs and Popular Searches' "Plan with AI"
+  cards) sometimes landing with the message box empty until a hard
+  refresh — Next.js's client-side router cache can reuse an
+  already-mounted `/` instance for a soft navigation, so a mount-only
+  `useState(() => window.location.search...)` read never saw the new
+  `q`. Fixed by reading it via `useSearchParams()` (reactive to
+  client-side navigation) and syncing it through a `useEffect`.
+- Popular Destinations map: markers are now an animated "in motion"
+  price tag (continuous bob + pulse ring) sitting on a real teardrop
+  map-pin glyph anchored at its exact tip, instead of a static floating
+  label. The destination card now opens on hover (not just click), as a
+  custom React overlay positioned via the marker's live screen
+  coordinates (`map.latLngToContainerPoint`, recomputed every pan/zoom/
+  flyTo frame) rather than Leaflet's own `Popup` — which was getting
+  clipped by the map container's rounded-corner `overflow:hidden` — and
+  flips above/below/left/right to stay fully in view. A shared close
+  timer with the card's own `onMouseEnter`/`onMouseLeave` means the
+  cursor can travel from the pin to the card (e.g. to click "View
+  hotels") without it vanishing first. The sidebar list now bumps
+  whichever destination was last hovered/clicked on the map (or
+  explicitly clicked in the list) to the top — deliberately not
+  triggered by merely hovering a list row, which would make the row jump
+  out from under the cursor.
+
+---
+
+## 2026-10-11 — Duffel migration, Redis caching, Popular Searches overhaul, multi-tenant admin controls
+
+Squashed commit `613bd6b`. Major areas: replaced the decommissioned
+Amadeus sandbox with Duffel for flight/hotel search (`duffel_client.py`,
+`flights.py`, `hotels.py`) plus an LLM provider fallback (Groq -> OpenAI)
+for rate-limited requests; introduced a Redis read-through cache
+(`app/platform/cache.py`) for hot lookups and a shared search cache
+(`app/tools/search_cache.py`) with in-process AND cross-process
+(distributed-lock) single-flight coalescing so concurrent identical
+searches never stampede the upstream API; rebuilt Popular Searches around
+server-computed cached preview bundles instead of dozens of per-visitor
+client-side searches; WhatsApp abandoned-conversation recovery sweep and
+an admin-only connect/edit/disconnect/test-message flow (agency side
+stayed view/request/test only, by design); a non-blocking delayed
+lead-capture popup; human-readable `?agy=<slug>` branding URLs; a
+per-agency `enabled_features` gating system enforced both client- and
+server-side; and IP-based geolocation to pre-fill the Flights form's
+origin on first visit.
+
+---
+
+## 2026-10-05 — i18n, humanized WhatsApp AI chat, agency dashboard improvements
+
+Squashed commit `8a2fcca`. Added English/Arabic i18n with RTL support and
+locale auto-detection; made WhatsApp conversations feel less robotic
+(tap-to-choose menus, a new-booking follow-up, an auto-generated
+lowest-tier proposal when an agent goes silent, numbered
+send-all-proposals with reply-to-select, end-of-chat feedback
+collection); fixed human takeover getting stuck forever by auto-releasing
+it after inactivity, and a "hi"/greeting reply looping the itinerary
+flow; persisted WhatsApp-originated itinerary PDFs so dashboard links
+work; added a Links & Files tab to the Leads WhatsApp panel.
+
+---
+
+## 2026-10-01 — WhatsApp AI automation, proposals, demo requests, landing page redesign
+
+Squashed commit `4c62c21`. Backend: WhatsApp Cloud API integration so an
+agency's own WhatsApp Business number runs the same AI planner, with
+human takeover/handback; AI-drafted trip proposals generated from
+already-found flights/hotels, sent as a branded PDF over WhatsApp;
+real-time WebSocket updates for the agency dashboard; E.164 phone
+validation everywhere a phone number is collected; a new "Request a demo"
+flow (public submission, best-effort email + WhatsApp notification, admin
+list/detail/status). Frontend: a PhoneInput component, the full itinerary
+shown expanded by default in "Plan with AI," and an agency landing page
+redesign (scroll-reveal animations, product-tour slider, tabbed
+pain-points explorer, stats counter, testimonials carousel). Backend test
+suite: 160/160 passing.
+
+---
+
 ## 2026-09-24 (cont. 11) — Fixed origin auto-detection always resolving to JFK in local dev
 
 Live bug report: a traveler in the UAE always got "JFK" as their departure
