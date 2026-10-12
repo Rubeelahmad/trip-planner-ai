@@ -13,6 +13,7 @@ import logging
 import httpx
 
 from app.config import settings
+from app.platform import repo
 from app.tools.duffel_client import DuffelNotConfigured, duffel_post, resolve_place
 from app.tools.search_cache import DEFAULT_TTL_SECONDS, cached_search
 
@@ -45,7 +46,19 @@ async def search_hotels(
     )
 
 
+_DEFAULT_UNAVAILABLE_MESSAGE = "Hotel search is temporarily unavailable. Please check back shortly."
+
+
 async def _search_hotels_uncached(city: str, check_in: str, check_out: str, adults: int, max_results: int) -> dict:
+    # Platform-wide kill switch (see repo.set_provider_status, the admin
+    # /admin/providers page) — deliberately returns NO "mock" key when
+    # tripped, unlike the exception handlers below: this is an admin
+    # choosing to show every traveler a clear "unavailable" message instead
+    # of the usual best-effort mock fallback, not a transient API hiccup.
+    provider_status = await repo.get_provider_status("duffel_stays")
+    if not provider_status["enabled"]:
+        return {"error": provider_status.get("message") or _DEFAULT_UNAVAILABLE_MESSAGE, "hotels": []}
+
     try:
         if settings.duffel_test_mode:
             coordinates = _TEST_MODE_COORDINATES

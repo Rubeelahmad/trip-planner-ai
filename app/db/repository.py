@@ -265,7 +265,12 @@ async def upsert_lead(
     returning visitor's new downloads attach to the same person rather than
     spawning duplicates, since "match on either of two optional columns"
     isn't expressible as a single ON CONFLICT target. Serialized by
-    `_lead_upsert_lock` — see its comment for why."""
+    `_lead_upsert_lock` — see its comment for why.
+
+    The returned dict has an extra "is_new" key (True on the INSERT branch,
+    False on the UPDATE branch) — callers use it to only fire a new-lead
+    notification once per lead, not on every repeat visit/message from the
+    same contact."""
     pool = get_pool()
     note = (note or "").strip() or None
     async with _lead_upsert_lock:
@@ -297,6 +302,7 @@ async def upsert_lead(
                 phone or None,
                 note,
             )
+            is_new = False
         else:
             row = await pool.fetchrow(
                 """
@@ -311,7 +317,8 @@ async def upsert_lead(
                 source,
                 note,
             )
-    return _row_to_dict(row)
+            is_new = True
+    return {**_row_to_dict(row), "is_new": is_new}
 
 
 async def link_lead_to_search(search_id: int, lead_id: int) -> None:

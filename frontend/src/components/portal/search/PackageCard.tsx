@@ -5,7 +5,7 @@ import clsx from "clsx";
 import { Check, Clock, MapPin, Mountain, TrendingUp } from "lucide-react";
 import type { PublicPackage } from "@/lib/b2bApi";
 import { Button, Skeleton } from "@/components/ui";
-import { formatPrice } from "@/lib/format";
+import { useFormatPrice } from "@/lib/useFormatPrice";
 import { shadeHex } from "@/lib/tenant";
 import { plural } from "@/components/portal/search/utils";
 
@@ -99,6 +99,7 @@ export default function PackageCard({
   onView: () => void;
   onEnquire: () => void;
 }) {
+  const fmtPrice = useFormatPrice();
   const highlights = pkg.highlights.filter((h) => h.trim()).slice(0, 3);
   return (
     <article className="group flex h-full flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-sm transition hover:-translate-y-0.5 hover:border-brand/40 hover:shadow-lg">
@@ -140,7 +141,7 @@ export default function PackageCard({
           <div className="flex items-end justify-between gap-3 border-t border-border pt-4">
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">From</p>
-              <p className="text-xl font-bold tracking-tight tabular-nums">{formatPrice(pkg.price, pkg.currency)}</p>
+              <p className="text-xl font-bold tracking-tight tabular-nums">{fmtPrice(pkg.price, pkg.currency)}</p>
             </div>
             {showAgency && (
               <p className="min-w-0 text-right text-xs text-muted">

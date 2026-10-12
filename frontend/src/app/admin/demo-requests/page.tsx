@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import clsx from "clsx";
-import { Building2, Calendar, CalendarClock, Clock, Mail, Phone, StickyNote } from "lucide-react";
+import { Building2, Calendar, CalendarClock, Clock, ExternalLink, Mail, Phone, StickyNote, Video } from "lucide-react";
 import {
   Card,
   Drawer,
@@ -21,12 +21,52 @@ import {
 } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { Pagination, RelativeTime, fullDateTime, mailtoHref, telHref } from "@/components/agency/insights/shared";
+import { LinkButton } from "@/components/admin/core/shared";
 import { adminApi, type DemoRequest, type DemoRequestStatus } from "@/lib/b2bApi";
 import { useApi } from "@/lib/useApi";
 import { formatDate } from "@/lib/format";
 
 const PAGE_SIZE = 25;
 type StatusFilter = DemoRequestStatus | "all";
+
+/** "Tue, Oct 20 · 3:00 PM" in the ADMIN's own local time (the stored
+ * value is a plain UTC instant — see DemoRequestCreate.preferred_at). */
+function formatPreferredAt(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, {
+    weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  });
+}
+
+const DEMO_DURATION_MS = 30 * 60 * 1000;
+
+function googleCalendarDate(d: Date): string {
+  return d.toISOString().replace(/[-:]/g, "").split(".")[0] + "Z";
+}
+
+/** Mirrors notifications.py's _google_calendar_link exactly (same
+ * no-API-needed trick: a pre-filled "create event" URL, the requester
+ * already added as a guest) — a second way to reach the same link,
+ * straight from the admin drawer, in case the original notification
+ * email isn't handy. Saving the event in Google Calendar both invites
+ * the requester AND auto-attaches a Google Meet link by default. */
+function googleCalendarLink(req: DemoRequest): string | null {
+  if (!req.preferred_at) return null;
+  const start = new Date(req.preferred_at);
+  const end = new Date(start.getTime() + DEMO_DURATION_MS);
+  const title = `Plan To Travel demo — ${req.agency_name || req.name}`;
+  const detailsLines = [`Demo call with ${req.name} (${req.email}, ${req.phone}).`];
+  if (req.agency_name) detailsLines.push(`Agency: ${req.agency_name}`);
+  if (req.notes) detailsLines.push(`Notes: ${req.notes}`);
+  detailsLines.push("Google Meet video conferencing is added automatically when you save this event.");
+  const params = new URLSearchParams({
+    action: "TEMPLATE",
+    text: title,
+    dates: `${googleCalendarDate(start)}/${googleCalendarDate(end)}`,
+    details: detailsLines.join("\n"),
+    add: req.email,
+  });
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
 
 const STATUS_META: Record<DemoRequestStatus, { label: string; tone: string }> = {
   new: { label: "New", tone: "bg-brand/10 text-brand" },
@@ -124,7 +164,7 @@ export default function AdminDemoRequestsPage() {
               <THead>
                 <TH>Contact</TH>
                 <TH>Agency</TH>
-                <TH>Preferred slots</TH>
+                <TH>Requested time</TH>
                 <TH>Status</TH>
                 <TH>Submitted</TH>
               </THead>
@@ -139,7 +179,11 @@ export default function AdminDemoRequestsPage() {
                     </TD>
                     <TD className="text-sm text-muted">{req.agency_name || "—"}</TD>
                     <TD className="text-xs text-muted">
-                      {req.preferred_slots.length > 0 ? req.preferred_slots.join(", ") : "Not specified"}
+                      {req.preferred_at
+                        ? formatPreferredAt(req.preferred_at)
+                        : req.preferred_slots.length > 0
+                        ? req.preferred_slots.join(", ")
+                        : "Not specified"}
                     </TD>
                     <TD>
                       <StatusBadge status={req.status} />
@@ -292,21 +336,49 @@ function DemoRequestDrawerContent({
             </Select>
           </div>
 
-          {data.preferred_slots.length > 0 && (
-            <section aria-labelledby="demo-request-slots">
-              <h3 id="demo-request-slots" className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
+          {data.preferred_at ? (
+            <section aria-labelledby="demo-request-time">
+              <h3 id="demo-request-time" className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
                 <Clock className="h-4 w-4 text-brand" aria-hidden />
-                Preferred time slots
+                Requested time
               </h3>
-              <div className="flex flex-wrap gap-1.5">
-                {data.preferred_slots.map((slot) => (
-                  <span key={slot} className="rounded-full border border-border bg-surface px-2.5 py-1 text-xs">
-                    {slot}
-                  </span>
-                ))}
+              <div className="rounded-xl border border-border bg-background p-3 text-xs">
+                <p className="font-semibold text-foreground">{formatPreferredAt(data.preferred_at)}</p>
+                {data.timezone && <p className="mt-0.5 text-muted">Requester&apos;s timezone: {data.timezone}</p>}
+                <LinkButton
+                  href={googleCalendarLink(data) ?? "#"}
+                  external
+                  variant="secondary"
+                  size="sm"
+                  icon={Video}
+                  className="mt-2.5"
+                >
+                  Add to Google Calendar & invite
+                  <ExternalLink className="ml-1 h-3 w-3" aria-hidden />
+                </LinkButton>
+                <p className="mt-1.5 text-[11px] text-muted">
+                  Opens Google Calendar with {data.name} already added as a guest — saving it attaches a Google Meet
+                  link automatically and emails them the invite.
+                </p>
               </div>
-              {data.timezone && <p className="mt-2 text-xs text-muted">Timezone: {data.timezone}</p>}
             </section>
+          ) : (
+            data.preferred_slots.length > 0 && (
+              <section aria-labelledby="demo-request-slots">
+                <h3 id="demo-request-slots" className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
+                  <Clock className="h-4 w-4 text-brand" aria-hidden />
+                  Preferred time slots
+                </h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {data.preferred_slots.map((slot) => (
+                    <span key={slot} className="rounded-full border border-border bg-surface px-2.5 py-1 text-xs">
+                      {slot}
+                    </span>
+                  ))}
+                </div>
+                {data.timezone && <p className="mt-2 text-xs text-muted">Timezone: {data.timezone}</p>}
+              </section>
+            )
           )}
 
           {data.notes && (

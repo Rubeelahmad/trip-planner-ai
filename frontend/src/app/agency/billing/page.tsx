@@ -9,9 +9,11 @@ import { useApi, useMutation } from "@/lib/useApi";
 import { agencyApi, publicApi, type BillingType, type Invoice, type Plan } from "@/lib/b2bApi";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { formatMoney } from "@/lib/format";
+import { initPaddle, onPaddleCheckoutCompleted, openPaddleCheckout } from "@/lib/paddle";
 import { ConfirmModal, SectionHeading, ViewOnlyNotice } from "@/components/agency/manage/shared";
 import { CreditsHero, CreditsHeroSkeleton, PlanCard } from "@/components/agency/manage/billing/BillingParts";
 import { CheckoutModal, CreditHistoryTable, InvoicesTable } from "@/components/agency/manage/billing/BillingTables";
+import RefundRequestModal from "@/components/agency/manage/billing/RefundRequestModal";
 
 function scrollToPlans() {
   document.getElementById("plans")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -65,14 +67,17 @@ export default function AgencyBillingPage() {
   const billing = useApi(() => agencyApi.billing(), []);
   const pricing = useApi(() => publicApi.plans(), []);
   const usage = useApi(() => agencyApi.overview(30), []);
+  const refundRequests = useApi(() => agencyApi.refundRequests(), []);
 
   const [tab, setTab] = useState<BillingType | null>(null);
   const [choosing, setChoosing] = useState<Plan | null>(null);
   const [cancelling, setCancelling] = useState<Invoice | null>(null);
+  const [refunding, setRefunding] = useState<Invoice | null>(null);
   const checkout = useMutation(agencyApi.checkout);
   const payInvoice = useMutation(agencyApi.payInvoice);
   const cancel = useMutation(agencyApi.cancelInvoice);
-  const stripeEnabled = pricing.data?.stripe_enabled ?? false;
+  const paymentGateway = pricing.data?.payment_gateway;
+  const canPayOnline = (paymentGateway?.stripe_enabled || paymentGateway?.paddle_enabled) ?? false;
   // Tracks which specific pending invoice's "Pay now" button is mid-request
   // — checkout.busy alone can't tell rows apart since it's one shared flag
   // for the mutation, and both the summary banner and the invoices table
@@ -129,11 +134,38 @@ export default function AgencyBillingPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stripeReturn]);
 
+  // Loads Paddle.js and registers the checkout-completed handler once the
+  // client-side token is known — unlike Stripe's redirect-and-poll flow
+  // above, Paddle's overlay reports completion via this in-page event, so
+  // there's no URL to parse and no page reload to react to.
+  useEffect(() => {
+    if (!paymentGateway?.paddle_enabled || !paymentGateway.paddle_client_side_token) return;
+    void initPaddle(paymentGateway.paddle_client_side_token, paymentGateway.paddle_environment);
+  }, [paymentGateway?.paddle_enabled, paymentGateway?.paddle_client_side_token, paymentGateway?.paddle_environment]);
+
+  useEffect(() => {
+    return onPaddleCheckoutCompleted((invoiceId) => {
+      setConfirmingPayment(true);
+      agencyApi
+        .syncPaddleInvoice(invoiceId)
+        .then((updated) => {
+          if (updated.status === "paid") toast.success(t("billing.paymentConfirmed"));
+          billing.reload();
+          void refresh();
+        })
+        .catch(() => undefined)
+        .finally(() => setConfirmingPayment(false));
+    });
+    // billing/refresh/t are stable identities; this only needs to register once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const agency = billing.data?.agency ?? sessionAgency;
   const plans = billing.data?.plans ?? [];
   const invoices = billing.data?.invoices ?? [];
   const transactions = billing.data?.transactions ?? [];
   const pending = invoices.filter((i) => i.status === "pending");
+  const refundRequestsByInvoice = new Map((refundRequests.data?.requests ?? []).map((r) => [r.invoice_id, r]));
 
   const plansByType = (type: BillingType) => plans.filter((p) => p.billing_type === type);
   const defaultTab: BillingType =
@@ -163,7 +195,24 @@ export default function AgencyBillingPage() {
       window.location.assign(invoice.checkout_url);
       return;
     }
+    if (invoice.paddle_transaction_id) {
+      // Opens Paddle's inline overlay on top of this same page — no
+      // redirect. The onPaddleCheckoutCompleted handler above (registered
+      // once on mount) takes it from here once the buyer finishes paying.
+      setChoosing(null);
+      openPaddleCheckout(invoice.paddle_transaction_id);
+      return;
+    }
     setChoosing(null);
+    if (invoice.status === "paid") {
+      // Reopening a plan whose prior Paddle transaction was already paid
+      // (see the backend's AlreadyPaidError handling) — settled server-side
+      // just now, nothing left for this buyer to do.
+      toast.success(t("billing.paymentConfirmed"));
+      billing.reload();
+      void refresh();
+      return;
+    }
     if (alreadyPending.has(invoice.id)) {
       toast.info(`${t("billing.invoiceAlreadyPending1")} #${invoice.id} ${t("billing.invoiceAlreadyPending2")} ${plan.name} ${t("billing.invoiceAlreadyPending3")}`);
     } else {
@@ -179,7 +228,12 @@ export default function AgencyBillingPage() {
     try {
       const updated = await payInvoice.run(invoice.id);
       if (updated?.checkout_url) window.location.assign(updated.checkout_url);
-      else toast.error(t("billing.checkoutStartFailed"));
+      else if (updated?.paddle_transaction_id) openPaddleCheckout(updated.paddle_transaction_id);
+      else if (updated?.status === "paid") {
+        toast.success(t("billing.paymentConfirmed"));
+        billing.reload();
+        void refresh();
+      } else toast.error(t("billing.checkoutStartFailed"));
     } finally {
       setPayingInvoiceId(null);
     }
@@ -281,7 +335,7 @@ export default function AgencyBillingPage() {
               action={
                 isAgencyAdmin ? (
                   <div className="flex gap-2">
-                    {stripeEnabled && (
+                    {canPayOnline && (
                       <Button
                         size="sm"
                         loading={payingInvoiceId === inv.id}
@@ -306,7 +360,7 @@ export default function AgencyBillingPage() {
                 ) : undefined
               }
             >
-              {stripeEnabled ? t("billing.pickUpWhereLeftOff") : t("billing.teamWillConfirm")}
+              {canPayOnline ? t("billing.pickUpWhereLeftOff") : t("billing.teamWillConfirm")}
             </Notice>
           ))}
         </div>
@@ -367,7 +421,7 @@ export default function AgencyBillingPage() {
 
         <p className="mt-4 flex items-start gap-2 text-xs leading-relaxed text-muted">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
-          <span>{stripeEnabled ? t("billing.stripeNote") : t("billing.manualNote")}</span>
+          <span>{canPayOnline ? t("billing.stripeNote") : t("billing.manualNote")}</span>
         </p>
       </section>
 
@@ -375,20 +429,34 @@ export default function AgencyBillingPage() {
         <InvoicesTable
           invoices={invoices}
           canManage={isAgencyAdmin}
-          stripeEnabled={stripeEnabled}
+          canPayOnline={canPayOnline}
           payBusyId={payingInvoiceId}
+          refundRequestsByInvoice={refundRequestsByInvoice}
+          refundEligible={agency.refund_eligible}
           onPayNow={(inv) => void resumeCheckout(inv)}
           onCancel={openCancel}
+          onRequestRefund={setRefunding}
           onBrowsePlans={scrollToPlans}
         />
         <CreditHistoryTable transactions={transactions} />
       </section>
 
+      <RefundRequestModal
+        key={refunding?.id}
+        invoice={refunding}
+        onClose={() => setRefunding(null)}
+        onSubmitted={() => {
+          setRefunding(null);
+          toast.success("Refund request submitted — our team will review it shortly.");
+          refundRequests.reload();
+        }}
+      />
+
       <CheckoutModal
         plan={choosing}
         agency={agency}
         existingInvoice={choosing ? pending.find((i) => i.plan_id === choosing.id) : undefined}
-        stripeEnabled={stripeEnabled}
+        canPayOnline={canPayOnline}
         busy={checkout.busy}
         error={checkout.error}
         onClose={() => setChoosing(null)}

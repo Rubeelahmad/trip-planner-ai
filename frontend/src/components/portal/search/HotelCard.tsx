@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { Award, BadgePercent, BedDouble, Star } from "lucide-react";
 import type { HotelOfferOption } from "@/lib/api";
 import { Button, Skeleton } from "@/components/ui";
-import { formatPrice } from "@/lib/format";
+import { useFormatPrice } from "@/lib/useFormatPrice";
 import { CtaLink } from "@/components/portal/search/shared";
 import { humanize, plural, toAmount } from "@/components/portal/search/utils";
 
@@ -113,6 +113,7 @@ export default function HotelCard({
   planHref: string;
   onViewDetails: () => void;
 }) {
+  const fmtPrice = useFormatPrice();
   const amount = toAmount(hotel.price);
   const currency = hotel.currency || "USD";
   const perNight = amount !== null && nights > 0 ? amount / nights : null;
@@ -133,7 +134,7 @@ export default function HotelCard({
           <div className="flex items-end justify-between gap-3 border-t border-border pt-4">
             <div className="min-w-0">
               <p className="text-xl font-bold tracking-tight tabular-nums">
-                {amount === null ? "Price on request" : formatPrice(amount, currency)}
+                {amount === null ? "Price on request" : fmtPrice(amount, currency)}
               </p>
               {amount !== null && (
                 <p className="text-xs text-muted">
@@ -144,7 +145,7 @@ export default function HotelCard({
             {perNight !== null && nights > 1 && (
               <p className="shrink-0 text-right text-xs text-muted">
                 <span className="font-semibold text-foreground tabular-nums">
-                  ≈ {formatPrice(Math.round(perNight), currency)}
+                  ≈ {fmtPrice(Math.round(perNight), currency)}
                 </span>
                 <br />
                 per night

@@ -4,21 +4,35 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
-import { Building2, ChevronRight, Download, MessageCircle, Plus, Search, SearchX, ShieldCheck } from "lucide-react";
+import {
+  Building2,
+  ChevronRight,
+  Download,
+  Filter,
+  MessageCircle,
+  Plus,
+  Search,
+  SearchX,
+  ShieldCheck,
+} from "lucide-react";
 import {
   Badge,
   Button,
   Card,
+  Drawer,
   EmptyState,
   ErrorNotice,
+  Field,
   Input,
   PageHeader,
+  Select,
   Skeleton,
   Table,
   Tabs,
   TD,
   TH,
   THead,
+  Toggle,
   TR,
 } from "@/components/ui";
 import { AgencyStatusBadge } from "@/components/dashboard/status";
@@ -42,10 +56,26 @@ const TAB_LABELS: Record<StatusTab, string> = {
 
 type WhatsAppFilter = "all" | "connected" | "not_connected";
 const WHATSAPP_FILTERS: { value: WhatsAppFilter; label: string }[] = [
-  { value: "all", label: "Any WhatsApp" },
+  { value: "all", label: "Any" },
   { value: "connected", label: "Connected" },
   { value: "not_connected", label: "Not connected" },
 ];
+
+interface AgencyFilters {
+  whatsapp: WhatsAppFilter;
+  planId: number | "all";
+  lowCreditsOnly: boolean;
+}
+
+const DEFAULT_FILTERS: AgencyFilters = { whatsapp: "all", planId: "all", lowCreditsOnly: false };
+
+function countActiveFilters(f: AgencyFilters): number {
+  let n = 0;
+  if (f.whatsapp !== "all") n++;
+  if (f.planId !== "all") n++;
+  if (f.lowCreditsOnly) n++;
+  return n;
+}
 
 /** Only runs client-side: dashboard pages render after the auth check. */
 function readParam(name: string): string | null {
@@ -78,7 +108,8 @@ export default function AdminAgenciesPage() {
   const { data, error, loading, reload } = useApi(() => adminApi.agencies(), []);
   const [tab, setTab] = useState<StatusTab>(initialTab);
   const [query, setQuery] = useState("");
-  const [whatsappFilter, setWhatsappFilter] = useState<WhatsAppFilter>("all");
+  const [filters, setFilters] = useState<AgencyFilters>(DEFAULT_FILTERS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(() => readParam("new") === "1");
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -95,8 +126,16 @@ export default function AdminAgenciesPage() {
     (a) =>
       (tab === "all" || a.status === tab) &&
       matches(a, q) &&
-      (whatsappFilter === "all" || a.whatsapp_connected === (whatsappFilter === "connected"))
+      (filters.whatsapp === "all" || a.whatsapp_connected === (filters.whatsapp === "connected")) &&
+      (filters.planId === "all" || a.plan_id === filters.planId) &&
+      (!filters.lowCreditsOnly || a.credits_balance < 20)
   );
+  const activeFilterCount = countActiveFilters(filters);
+  const planSeen = new Map<number, string>();
+  for (const a of all) {
+    if (a.plan_id != null && a.plan_name) planSeen.set(a.plan_id, a.plan_name);
+  }
+  const planOptions = Array.from(planSeen, ([id, name]) => ({ id, name }));
 
   async function exportCsv() {
     setExporting(true);
@@ -147,25 +186,7 @@ export default function AdminAgenciesPage() {
           }))}
         />
         <div className="flex w-full flex-col gap-2 sm:flex-row md:w-auto">
-          <div className="flex gap-1.5">
-            {WHATSAPP_FILTERS.map((f) => (
-              <button
-                key={f.value}
-                type="button"
-                onClick={() => setWhatsappFilter(f.value)}
-                aria-pressed={whatsappFilter === f.value}
-                className={clsx(
-                  "whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition",
-                  whatsappFilter === f.value
-                    ? "border-brand bg-brand text-brand-foreground"
-                    : "border-border text-muted hover:border-brand/40"
-                )}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-          <div className="w-full md:w-72">
+          <div className="w-full sm:w-72">
             <label htmlFor="agency-search" className="sr-only">
               Search agencies
             </label>
@@ -179,8 +200,82 @@ export default function AdminAgenciesPage() {
               autoComplete="off"
             />
           </div>
+          <Button
+            variant="secondary"
+            icon={Filter}
+            onClick={() => setFiltersOpen(true)}
+            className="relative shrink-0"
+          >
+            Filters
+            {activeFilterCount > 0 && (
+              <span className="absolute -right-1.5 -top-1.5 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-brand text-[10px] font-bold text-brand-foreground">
+                {activeFilterCount}
+              </span>
+            )}
+          </Button>
         </div>
       </div>
+
+      <Drawer
+        open={filtersOpen}
+        onClose={() => setFiltersOpen(false)}
+        title="Filter agencies"
+        subtitle="Narrow down the table below — combine as many as you like."
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setFilters(DEFAULT_FILTERS)} disabled={activeFilterCount === 0}>
+              Clear all
+            </Button>
+            <Button onClick={() => setFiltersOpen(false)}>Done</Button>
+          </>
+        }
+      >
+        <div className="space-y-5">
+          <Field label="WhatsApp">
+            <div className="flex gap-1.5">
+              {WHATSAPP_FILTERS.map((f) => (
+                <button
+                  key={f.value}
+                  type="button"
+                  onClick={() => setFilters((v) => ({ ...v, whatsapp: f.value }))}
+                  aria-pressed={filters.whatsapp === f.value}
+                  className={clsx(
+                    "whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition",
+                    filters.whatsapp === f.value
+                      ? "border-brand bg-brand text-brand-foreground"
+                      : "border-border text-muted hover:border-brand/40"
+                  )}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </Field>
+
+          <Field label="Plan" htmlFor="agency-filter-plan">
+            <Select
+              id="agency-filter-plan"
+              value={filters.planId === "all" ? "all" : String(filters.planId)}
+              onChange={(e) => setFilters((v) => ({ ...v, planId: e.target.value === "all" ? "all" : Number(e.target.value) }))}
+            >
+              <option value="all">Any plan</option>
+              {planOptions.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+
+          <Field label="Credits" hint="Agencies with fewer than 20 credits left.">
+            <Toggle
+              checked={filters.lowCreditsOnly}
+              onChange={(next) => setFilters((v) => ({ ...v, lowCreditsOnly: next }))}
+              label="Low credits only"
+            />
+          </Field>
+        </div>
+      </Drawer>
 
       {error && (
         <div className="mb-4">

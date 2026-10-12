@@ -134,6 +134,13 @@ class LeadRequest(BaseModel):
     email: str
     phone: str = Field(min_length=5, max_length=40)
     trip_search_id: int
+    # Set once the client-generated itinerary PDF has actually finished
+    # uploading (see POST /api/public/plans/{trip_search_id}/pdf) — lets
+    # submit_lead email the traveler a durable link to it. Optional/best-
+    # effort: if the upload hasn't completed by the time this fires, the
+    # traveler still gets their lead saved and PDF downloaded locally, just
+    # without the backup email this time.
+    pdf_url: str | None = Field(default=None, max_length=2000)
 
     @field_validator("name")
     @classmethod

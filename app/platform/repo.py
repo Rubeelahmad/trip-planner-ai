@@ -68,6 +68,7 @@ _AGENCY_SELECT = """
            a.status, a.public_key, a.brand_color, a.logo_url, a.default_language,
            a.enabled_features, a.plan_id, a.credits_balance, a.trial_credits_granted,
            a.current_period_end, a.created_at, a.updated_at,
+           a.notify_new_leads, a.lead_notification_email, a.display_currency, a.refund_eligible,
            p.name AS plan_name, p.billing_type AS plan_billing_type
     FROM agencies a
     LEFT JOIN plans p ON p.id = a.plan_id
@@ -232,7 +233,8 @@ async def list_agencies(status: str | None = None, q: str | None = None) -> list
 _AGENCY_UPDATABLE = {
     "name", "contact_email", "contact_phone", "website", "status",
     "brand_color", "logo_url", "default_language", "enabled_features",
-    "plan_id", "current_period_end",
+    "plan_id", "current_period_end", "notify_new_leads", "lead_notification_email",
+    "display_currency", "refund_eligible",
 }
 
 
@@ -283,7 +285,7 @@ async def approve_agency(agency_id: int, trial_credits: int) -> dict | None:
 
 # --- users ----------------------------------------------------------------
 
-_USER_COLUMNS = "id, email, full_name, role, agency_id, is_active, created_at, last_login_at"
+_USER_COLUMNS = "id, email, full_name, role, agency_id, avatar_url, is_active, created_at, last_login_at"
 
 
 async def get_user_by_email(email: str) -> dict | None:
@@ -325,6 +327,22 @@ async def create_user(*, email: str, password_hash: str, full_name: str, role: s
 
 async def touch_login(user_id: int) -> None:
     await get_pool().execute("UPDATE users SET last_login_at = now() WHERE id = $1", user_id)
+
+
+_OWN_PROFILE_UPDATABLE = {"full_name", "avatar_url"}
+
+
+async def update_own_profile(user_id: int, **fields: Any) -> dict | None:
+    """Self-service profile edit (any role) — deliberately a narrow
+    allowlist (not email/role/agency_id, which have their own dedicated,
+    more guarded paths elsewhere) so this can be exposed directly off
+    `get_current_user` with no extra permission check needed."""
+    if not fields:
+        return await get_user(user_id)
+    set_sql, values = _build_update("users", _OWN_PROFILE_UPDATABLE, fields)
+    values.append(user_id)
+    await get_pool().execute(f"UPDATE users SET {set_sql} WHERE id = ${len(values)}", *values)
+    return await get_user(user_id)
 
 
 async def list_agency_users(agency_id: int) -> list[dict]:
@@ -467,6 +485,7 @@ _INVOICE_SELECT = """
     SELECT i.id, i.agency_id, a.name AS agency_name, i.plan_id, p.name AS plan_name,
            p.billing_type AS plan_billing_type, i.description, i.amount_cents, i.currency,
            i.credits, i.status, i.source, i.stripe_checkout_session_id, i.stripe_payment_intent_id,
+           i.payment_gateway, i.paddle_transaction_id,
            i.created_at, i.paid_at
     FROM invoices i
     JOIN agencies a ON a.id = i.agency_id
@@ -605,12 +624,102 @@ async def mark_invoice_paid_via_stripe(
 
 async def set_invoice_stripe_session(invoice_id: int, session_id: str) -> None:
     await get_pool().execute(
-        "UPDATE invoices SET stripe_checkout_session_id = $2 WHERE id = $1", invoice_id, session_id
+        "UPDATE invoices SET stripe_checkout_session_id = $2, payment_gateway = 'stripe' WHERE id = $1",
+        invoice_id, session_id,
     )
 
 
 async def get_invoice_by_stripe_session(session_id: str) -> dict | None:
     return _row(await get_pool().fetchrow(_INVOICE_SELECT + " WHERE i.stripe_checkout_session_id = $1", session_id))
+
+
+async def set_invoice_paddle_transaction(invoice_id: int, transaction_id: str) -> None:
+    await get_pool().execute(
+        "UPDATE invoices SET paddle_transaction_id = $2, payment_gateway = 'paddle' WHERE id = $1",
+        invoice_id, transaction_id,
+    )
+
+
+async def _record_paddle_wallet_movement_conn(conn, delta_cents: int, *, reason: str, reference: str | None) -> int:
+    row = await conn.fetchrow(
+        "UPDATE paddle_wallet_state SET balance_cents = balance_cents + $1, updated_at = now() WHERE id = 1 RETURNING balance_cents",
+        delta_cents,
+    )
+    balance = row["balance_cents"]
+    await conn.execute(
+        "INSERT INTO paddle_wallet_ledger (delta_cents, balance_after_cents, reason, reference) VALUES ($1, $2, $3, $4)",
+        delta_cents, balance, reason, reference,
+    )
+    return balance
+
+
+async def record_paddle_wallet_movement(delta_cents: int, *, reason: str, reference: str | None = None) -> int:
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            return await _record_paddle_wallet_movement_conn(conn, delta_cents, reason=reason, reference=reference)
+
+
+async def get_paddle_wallet_balance() -> dict:
+    row = await get_pool().fetchrow("SELECT balance_cents, currency, updated_at FROM paddle_wallet_state WHERE id = 1")
+    return dict(row) if row else {"balance_cents": 0, "currency": "USD", "updated_at": None}
+
+
+async def list_paddle_wallet_ledger(limit: int = 50, offset: int = 0) -> tuple[list[dict], int]:
+    pool = get_pool()
+    total = await pool.fetchval("SELECT count(*) FROM paddle_wallet_ledger")
+    rows = await pool.fetch(
+        "SELECT id, delta_cents, balance_after_cents, reason, reference, created_at FROM paddle_wallet_ledger "
+        "ORDER BY created_at DESC LIMIT $1 OFFSET $2",
+        limit, offset,
+    )
+    return [dict(r) for r in rows], total
+
+
+async def mark_invoice_paid_via_paddle(
+    invoice_id: int, *, event_id: str, transaction_id: str, earnings_cents: int | None = None,
+) -> dict | None:
+    """The Paddle-confirmed path — called from the webhook handler and from
+    the billing page's post-checkout-overlay status sync. Exact mirror of
+    mark_invoice_paid_via_stripe's idempotency shape (see its docstring):
+    `event_id` (Paddle's own event id, or a synthetic `sync:<transaction_id>`
+    id for the sync-on-return path) is recorded in `paddle_events` in the
+    same transaction as the payment effect, so a redelivered/duplicate
+    webhook — or this racing the webhook — is a safe no-op either way.
+
+    `earnings_cents` (the transaction's real `payout_totals.earnings` from
+    Paddle — what actually lands in our wallet after Paddle's own fee) is
+    optional and purely for the self-tracked wallet balance
+    (paddle_wallet_state) — best-effort, since not every caller has it to
+    hand; omitted means this payment just isn't reflected in that estimate."""
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            inserted = await conn.fetchval(
+                """
+                INSERT INTO paddle_events (event_id, event_type) VALUES ($1, 'transaction.completed')
+                ON CONFLICT (event_id) DO NOTHING RETURNING event_id
+                """,
+                event_id,
+            )
+            if inserted is None:
+                return None
+            await conn.execute(
+                "UPDATE invoices SET paddle_transaction_id = $2 WHERE id = $1", invoice_id, transaction_id,
+            )
+            result = await _mark_invoice_paid_conn(
+                conn, invoice_id, reason="invoice_paid", reference=f"invoice:{invoice_id} paddle:{event_id}"
+            )
+            if result and earnings_cents is not None:
+                await _record_paddle_wallet_movement_conn(
+                    conn, earnings_cents, reason="transaction_earnings",
+                    reference=f"invoice:{invoice_id} txn:{transaction_id}",
+                )
+    return await get_invoice(invoice_id) if result else None
+
+
+async def get_invoice_by_paddle_transaction(transaction_id: str) -> dict | None:
+    return _row(await get_pool().fetchrow(_INVOICE_SELECT + " WHERE i.paddle_transaction_id = $1", transaction_id))
 
 
 async def cancel_invoice(invoice_id: int) -> dict | None:
@@ -1058,6 +1167,48 @@ async def get_popular_trip_destinations(agency_id: int | None, limit: int = 6) -
     result = _mark_trending(_rows(rows)) if rows else _fallback_flight_rows(limit)
     await cache.set_json(cache_key, result, ttl_seconds=_POPULAR_SEARCH_CACHE_TTL_SECONDS)
     return result
+
+
+_POPULAR_WARM_ACTIVITY_WINDOW_HOURS = 24
+
+
+async def list_agencies_with_recent_search_activity(hours: int = _POPULAR_WARM_ACTIVITY_WINDOW_HOURS) -> list[int]:
+    """Agency ids worth proactively warming the Popular Searches preview
+    bundle for (see public.py's popular_previews_warm_loop) — only ones
+    with real search traffic in the last `hours`, not every agency on the
+    platform. Warming a long-dormant agency's bundle would spend Duffel
+    calls that no one is actually waiting on; this keeps the proactive-
+    warm job's cost proportional to actual usage instead of agency count.
+    A much shorter window than the 30-day one the popularity rollups
+    themselves use (get_popular_flight_routes etc.) — deliberately: this
+    only decides who gets a HEAD START on a fresh cache before their next
+    visitor arrives, not who counts as "has an active audience" at all."""
+    rows = await get_pool().fetch(
+        """
+        SELECT DISTINCT agency_id FROM activity_events
+        WHERE event_type IN ('flight_search', 'hotel_search', 'trip_combo_viewed')
+          AND agency_id IS NOT NULL
+          AND created_at > now() - make_interval(hours => $1)
+        """,
+        hours,
+    )
+    return [r["agency_id"] for r in rows]
+
+
+async def list_active_agency_ids() -> list[int]:
+    """Every agency currently serving traffic (status='active') — the
+    "floor" population for public.py's infrequent cold-sweep warm pass,
+    which exists specifically so an agency with NO recent search activity
+    (quiet for longer than the hot-warm-loop's lookback window, or brand
+    new with no history at all yet) still gets its Popular Searches
+    preview bundle refreshed occasionally instead of going fully stale/
+    empty and leaving its next real visitor to pay the full cold-fetch
+    cost themselves. Unlike list_agencies_with_recent_search_activity,
+    deliberately NOT filtered by any traffic window — that's the whole
+    point of this one being the low-frequency floor, not the frequent
+    hot path."""
+    rows = await get_pool().fetch("SELECT id FROM agencies WHERE status = 'active'")
+    return [r["id"] for r in rows]
 
 
 # --- price history & alerts (Popular Searches page price-drop badges) ------
@@ -1701,7 +1852,10 @@ async def create_whatsapp_setup_request(agency_id: int, note: str | None) -> dic
     """Idempotent like billing/checkout's "reuse the existing pending one"
     behavior — an agency clicking the request button twice shouldn't queue
     two requests; the unique index (one pending per agency) is the actual
-    backstop against a race, this just makes the common case not error."""
+    backstop against a race, this just makes the common case not error.
+    The returned dict carries `is_new` (mirroring upsert_lead's contract)
+    so a caller can notify the platform team once per actual new request,
+    not again every time an agency re-clicks an already-pending one."""
     pool = get_pool()
     try:
         row_id = await pool.fetchval(
@@ -1711,9 +1865,10 @@ async def create_whatsapp_setup_request(agency_id: int, note: str | None) -> dic
     except asyncpg.UniqueViolationError:
         existing = await get_pending_whatsapp_request(agency_id)
         if existing is not None:
-            return existing
+            return {**existing, "is_new": False}
         raise  # extremely unlikely: resolved between the insert failing and this read
-    return _row(await pool.fetchrow(f"{_WA_REQUEST_SELECT} WHERE r.id = $1", row_id))
+    row = _row(await pool.fetchrow(f"{_WA_REQUEST_SELECT} WHERE r.id = $1", row_id))
+    return {**row, "is_new": True}
 
 
 async def get_pending_whatsapp_request(agency_id: int) -> dict | None:
@@ -2012,7 +2167,7 @@ async def set_lead_email(agency_id: int, lead_id: int, email: str) -> None:
 # --- demo requests --------------------------------------------------------------
 
 _DEMO_REQUEST_SELECT = """
-    SELECT id, name, email, phone, agency_name, preferred_slots, timezone, notes,
+    SELECT id, name, email, phone, agency_name, preferred_slots, preferred_at, timezone, notes,
            status, created_at, updated_at
     FROM demo_requests
 """
@@ -2022,16 +2177,16 @@ _DEMO_REQUEST_STATUSES = {"new", "contacted", "scheduled", "completed", "dismiss
 
 async def create_demo_request(
     *, name: str, email: str, phone: str, agency_name: str | None,
-    preferred_slots: list[str], timezone: str | None, notes: str | None,
+    preferred_slots: list[str], preferred_at: datetime | None, timezone: str | None, notes: str | None,
 ) -> dict:
     pool = get_pool()
     row_id = await pool.fetchval(
         """
-        INSERT INTO demo_requests (name, email, phone, agency_name, preferred_slots, timezone, notes)
-        VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
+        INSERT INTO demo_requests (name, email, phone, agency_name, preferred_slots, preferred_at, timezone, notes)
+        VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)
         RETURNING id
         """,
-        name, email, phone, agency_name, preferred_slots, timezone, notes,
+        name, email, phone, agency_name, preferred_slots, preferred_at, timezone, notes,
     )
     return _row(await pool.fetchrow(f"{_DEMO_REQUEST_SELECT} WHERE id = $1", row_id))
 
@@ -2069,6 +2224,468 @@ async def update_demo_request_status(request_id: int, status: str) -> dict | Non
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+# --- admin audit log ------------------------------------------------------------
+
+_AUDIT_LOG_SELECT = """
+    SELECT l.id, l.admin_user_id, l.admin_email, l.agency_id, l.action, l.details, l.created_at,
+           a.name AS agency_name
+    FROM admin_audit_log l
+    LEFT JOIN agencies a ON a.id = l.agency_id
+"""
+
+
+async def record_admin_action(
+    *, admin_user_id: int, admin_email: str, action: str, agency_id: int | None = None, details: dict | None = None,
+) -> None:
+    """Best-effort is NOT the contract here (unlike notifications.py) — a
+    failure to write an audit row should surface, not be swallowed, since
+    the whole point is a trustworthy trail. Callers still call this AFTER
+    the real mutation succeeds, same ordering as everywhere else in this
+    file, so a logging failure never blocks the actual admin action."""
+    await get_pool().execute(
+        """
+        INSERT INTO admin_audit_log (admin_user_id, admin_email, agency_id, action, details)
+        VALUES ($1, $2, $3, $4, $5::jsonb)
+        """,
+        admin_user_id, admin_email, agency_id, action, details or {},
+    )
+
+
+async def list_admin_audit_log(
+    *, agency_id: int | None = None, action: str | None = None, limit: int = 50, offset: int = 0,
+) -> tuple[list[dict], int]:
+    conditions, values = [], []
+    if agency_id is not None:
+        values.append(agency_id)
+        conditions.append(f"l.agency_id = ${len(values)}")
+    if action:
+        values.append(action)
+        conditions.append(f"l.action = ${len(values)}")
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    pool = get_pool()
+    total = await pool.fetchval(f"SELECT count(*) FROM admin_audit_log l {where}", *values)
+    values.extend([limit, offset])
+    rows = await pool.fetch(
+        f"{_AUDIT_LOG_SELECT} {where} ORDER BY l.created_at DESC LIMIT ${len(values) - 1} OFFSET ${len(values)}",
+        *values,
+    )
+    return _rows(rows), total
+
+
+async def list_admin_audit_actions() -> list[str]:
+    """Distinct action names seen so far, for the admin UI's filter
+    dropdown — grows organically as new actions get logged, no hardcoded
+    list to keep in sync."""
+    pool = get_pool()
+    rows = await pool.fetch("SELECT DISTINCT action FROM admin_audit_log ORDER BY action")
+    return [r["action"] for r in rows]
+
+
+# --- provider kill switches ------------------------------------------------------
+
+# The only provider wired to an actual enforcement check today (see
+# app/tools/hotels.py) — add an entry here (and its own enforcement check)
+# before exposing a new one in the admin UI, so a toggle never silently
+# does nothing.
+KNOWN_PROVIDERS = {"duffel_stays": "Duffel Stays (hotel search)"}
+
+
+def _provider_cache_key(provider: str) -> str:
+    return f"provider_status:{provider}"
+
+
+async def get_provider_status(provider: str) -> dict:
+    key = _provider_cache_key(provider)
+    cached = await cache.get_json(key)
+    if cached is not None:
+        return cached
+    row = _row(
+        await get_pool().fetchrow(
+            "SELECT provider, enabled, message, updated_at FROM provider_status WHERE provider = $1", provider
+        )
+    )
+    result = row or {"provider": provider, "enabled": True, "message": None, "updated_at": None}
+    # Short TTL, not "forever" — this is read on every hotel search, so it
+    # must stay cheap, but an admin flipping the switch should take effect
+    # within a few seconds, not require a backend restart.
+    await cache.set_json(key, result, ttl_seconds=30)
+    return result
+
+
+async def list_provider_status() -> list[dict]:
+    statuses = []
+    for provider, label in KNOWN_PROVIDERS.items():
+        status = await get_provider_status(provider)
+        statuses.append({**status, "label": label})
+    return statuses
+
+
+async def set_provider_status(provider: str, *, enabled: bool, message: str | None, updated_by: int) -> dict:
+    if provider not in KNOWN_PROVIDERS:
+        raise ValueError(f"Unknown provider: {provider}")
+    row = _row(
+        await get_pool().fetchrow(
+            """
+            INSERT INTO provider_status (provider, enabled, message, updated_by, updated_at)
+            VALUES ($1, $2, $3, $4, now())
+            ON CONFLICT (provider) DO UPDATE SET enabled = $2, message = $3, updated_by = $4, updated_at = now()
+            RETURNING provider, enabled, message, updated_at
+            """,
+            provider, enabled, message, updated_by,
+        )
+    )
+    await cache.delete(_provider_cache_key(provider))
+    return {**row, "label": KNOWN_PROVIDERS[provider]}
+
+
+# --- generic platform settings ----------------------------------------------------
+
+def _platform_setting_cache_key(key: str) -> str:
+    return f"platform_setting:{key}"
+
+
+async def get_platform_setting(key: str, *, default: str) -> str:
+    cache_key = _platform_setting_cache_key(key)
+    cached = await cache.get_json(cache_key)
+    if cached is not None:
+        return cached["value"]
+    row = await get_pool().fetchrow("SELECT value FROM platform_settings WHERE key = $1", key)
+    value = row["value"] if row else default
+    # Same short TTL as provider_status — read on every checkout, so it
+    # must stay cheap, but an admin's change should take effect within
+    # seconds, not require a backend restart.
+    await cache.set_json(cache_key, {"value": value}, ttl_seconds=30)
+    return value
+
+
+async def set_platform_setting(key: str, value: str, *, updated_by: int) -> str:
+    await get_pool().execute(
+        """
+        INSERT INTO platform_settings (key, value, updated_by, updated_at)
+        VALUES ($1, $2, $3, now())
+        ON CONFLICT (key) DO UPDATE SET value = $2, updated_by = $3, updated_at = now()
+        """,
+        key, value, updated_by,
+    )
+    await cache.delete(_platform_setting_cache_key(key))
+    return value
+
+
+_PRIMARY_PAYMENT_GATEWAY_KEY = "primary_payment_gateway"
+PAYMENT_GATEWAYS = ("paddle", "stripe")
+
+
+async def get_primary_payment_gateway() -> str:
+    """Which gateway new checkouts use — defaults to Paddle (no business
+    registration required to accept real payments; Stripe needs one) until
+    an admin explicitly sets it otherwise. See routers/agency.py's
+    _with_checkout_url, the single place this actually branches."""
+    return await get_platform_setting(_PRIMARY_PAYMENT_GATEWAY_KEY, default="paddle")
+
+
+async def set_primary_payment_gateway(gateway: str, *, updated_by: int) -> str:
+    if gateway not in PAYMENT_GATEWAYS:
+        raise ValueError(f"Unknown payment gateway: {gateway}")
+    return await set_platform_setting(_PRIMARY_PAYMENT_GATEWAY_KEY, gateway, updated_by=updated_by)
+
+
+# --- refund policy settings -------------------------------------------------------
+
+_REFUND_FEE_BPS_KEY = "refund_fee_bps"
+_REFUND_PLATFORM_FEE_BPS_KEY = "refund_platform_fee_bps"
+_REFUND_WINDOW_DAYS_KEY = "refund_window_days"
+# 5% — matches the gateway's own typical cut (Paddle: 5% + 50c, never
+# returned to us on a refund); passed through rather than absorbed. See
+# app/platform/refunds.py's module docstring for the full policy.
+DEFAULT_REFUND_FEE_BPS = 500
+# 3% — Plan To Travel's own service fee on a refund, charged ON TOP OF the
+# gateway pass-through above (a distinct line item, not a replacement for
+# it) — this is the platform's own margin on processing a refund, separate
+# from "we're just not eating Paddle's cut for you."
+DEFAULT_REFUND_PLATFORM_FEE_BPS = 300
+DEFAULT_REFUND_WINDOW_DAYS = 7
+
+
+async def get_refund_fee_bps() -> int:
+    return int(await get_platform_setting(_REFUND_FEE_BPS_KEY, default=str(DEFAULT_REFUND_FEE_BPS)))
+
+
+async def set_refund_fee_bps(bps: int, *, updated_by: int) -> int:
+    if not (0 <= bps <= 10_000):
+        raise ValueError("Refund fee must be between 0% and 100%.")
+    await set_platform_setting(_REFUND_FEE_BPS_KEY, str(bps), updated_by=updated_by)
+    return bps
+
+
+async def get_refund_platform_fee_bps() -> int:
+    return int(await get_platform_setting(_REFUND_PLATFORM_FEE_BPS_KEY, default=str(DEFAULT_REFUND_PLATFORM_FEE_BPS)))
+
+
+async def set_refund_platform_fee_bps(bps: int, *, updated_by: int) -> int:
+    if not (0 <= bps <= 10_000):
+        raise ValueError("Platform fee must be between 0% and 100%.")
+    await set_platform_setting(_REFUND_PLATFORM_FEE_BPS_KEY, str(bps), updated_by=updated_by)
+    return bps
+
+
+async def get_refund_window_days() -> int:
+    return int(await get_platform_setting(_REFUND_WINDOW_DAYS_KEY, default=str(DEFAULT_REFUND_WINDOW_DAYS)))
+
+
+async def set_refund_window_days(days: int, *, updated_by: int) -> int:
+    if not (1 <= days <= 365):
+        raise ValueError("Refund window must be between 1 and 365 days.")
+    await set_platform_setting(_REFUND_WINDOW_DAYS_KEY, str(days), updated_by=updated_by)
+    return days
+
+
+# --- refund requests ---------------------------------------------------------------
+
+_REFUND_REQUEST_SELECT = """
+    SELECT r.id, r.invoice_id, r.agency_id, a.name AS agency_name, r.requested_by,
+           u.email AS requested_by_email, r.reason, r.status,
+           r.credits_clawback, r.gross_refund_cents, r.fee_cents, r.platform_fee_cents, r.net_refund_cents,
+           r.tax_in_net_cents, r.actual_gateway_fee_cents,
+           r.gateway_refund_id, r.review_note, r.reviewed_by, ru.email AS reviewed_by_email,
+           r.reviewed_at, r.created_at,
+           i.description AS invoice_description, i.amount_cents AS invoice_amount_cents,
+           i.currency AS invoice_currency, i.payment_gateway AS invoice_payment_gateway,
+           i.paid_at AS invoice_paid_at
+    FROM refund_requests r
+    JOIN agencies a ON a.id = r.agency_id
+    JOIN invoices i ON i.id = r.invoice_id
+    LEFT JOIN users u ON u.id = r.requested_by
+    LEFT JOIN users ru ON ru.id = r.reviewed_by
+"""
+
+
+async def create_refund_request(
+    *, invoice_id: int, agency_id: int, requested_by: int, reason: str, quote: dict,
+) -> dict:
+    """Raises asyncpg.UniqueViolationError if this invoice already has a
+    pending refund request (see the partial unique index in schema.sql)."""
+    row = await get_pool().fetchrow(
+        """
+        INSERT INTO refund_requests
+            (invoice_id, agency_id, requested_by, reason, credits_clawback, gross_refund_cents,
+             fee_cents, platform_fee_cents, net_refund_cents, tax_in_net_cents)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        RETURNING id
+        """,
+        invoice_id, agency_id, requested_by, reason,
+        quote["credits_clawback"], quote["gross_refund_cents"],
+        quote["fee_cents"], quote["platform_fee_cents"], quote["net_refund_cents"], quote.get("tax_in_net_cents"),
+    )
+    return await get_refund_request(row["id"])
+
+
+async def get_refund_request(request_id: int) -> dict | None:
+    return _row(await get_pool().fetchrow(f"{_REFUND_REQUEST_SELECT} WHERE r.id = $1", request_id))
+
+
+async def get_refund_request_by_gateway_id(gateway_refund_id: str) -> dict | None:
+    """Used by the Paddle webhook's adjustment.updated handler to find
+    which request a gateway-side status change belongs to — adjustments
+    don't carry our own custom_data the way transactions do, so this is
+    the only way back to our row."""
+    return _row(await get_pool().fetchrow(f"{_REFUND_REQUEST_SELECT} WHERE r.gateway_refund_id = $1", gateway_refund_id))
+
+
+async def list_refund_requests(
+    *, agency_id: int | None = None, status: str | None = None, limit: int = 50, offset: int = 0,
+) -> tuple[list[dict], int]:
+    conditions, values = [], []
+    if agency_id is not None:
+        values.append(agency_id)
+        conditions.append(f"r.agency_id = ${len(values)}")
+    if status:
+        values.append(status)
+        conditions.append(f"r.status = ${len(values)}")
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    pool = get_pool()
+    total = await pool.fetchval(f"SELECT count(*) FROM refund_requests r {where}", *values)
+    values.extend([limit, offset])
+    rows = await pool.fetch(
+        f"{_REFUND_REQUEST_SELECT} {where} ORDER BY r.created_at DESC LIMIT ${len(values) - 1} OFFSET ${len(values)}",
+        *values,
+    )
+    return _rows(rows), total
+
+
+async def reject_refund_request(request_id: int, *, admin_id: int, note: str | None) -> dict | None:
+    row = await get_pool().fetchrow(
+        """
+        UPDATE refund_requests SET status = 'rejected', reviewed_by = $2, reviewed_at = now(), review_note = $3
+        WHERE id = $1 AND status = 'pending'
+        RETURNING id
+        """,
+        request_id, admin_id, note,
+    )
+    if row is None:
+        return None
+    return await get_refund_request(request_id)
+
+
+async def mark_refund_processing(
+    request_id: int, *, admin_id: int, note: str | None, gateway_refund_id: str | None,
+    credits_clawback: int, gross_refund_cents: int, fee_cents: int, platform_fee_cents: int, net_refund_cents: int,
+) -> dict:
+    """The admin's actual approval decision: pending -> processing. This
+    does NOT touch credits, the invoice, or the agency's plan yet — a real
+    gateway refund (when there is one) isn't guaranteed to actually
+    complete the instant it's created (Paddle reviews most refunds before
+    finalizing them; see refunds.py's module docstring), so none of our
+    own state changes until sync_refund_request (or
+    mark_refund_refunded_manually, for an invoice with no gateway
+    reference) confirms it. gateway_refund_id is None for a manually-paid
+    invoice (nothing to create) — the row still moves to 'processing' so
+    it shows up for the admin to manually confirm later."""
+    row = await get_pool().fetchrow(
+        """
+        UPDATE refund_requests
+        SET status = 'processing', reviewed_by = $2, reviewed_at = now(), review_note = $3,
+            gateway_refund_id = $4, credits_clawback = $5, gross_refund_cents = $6,
+            fee_cents = $7, platform_fee_cents = $8, net_refund_cents = $9
+        WHERE id = $1 AND status = 'pending'
+        RETURNING id
+        """,
+        request_id, admin_id, note, gateway_refund_id, credits_clawback, gross_refund_cents,
+        fee_cents, platform_fee_cents, net_refund_cents,
+    )
+    if row is None:
+        raise ValueError("Refund request is no longer pending.")
+    return await get_refund_request(request_id)
+
+
+async def finalize_refund(
+    request_id: int, *, actual_gateway_fee_cents: int | None = None, paddle_wallet_delta_cents: int | None = None,
+) -> dict:
+    """The confirmed-complete effect, all in one transaction: mark the
+    invoice refunded, claw back the unused credits (read straight off the
+    row that mark_refund_processing already stored — no re-quoting here,
+    so this can never drift from what the admin actually approved), revert
+    the agency's plan if nothing else is still backing it, and mark the
+    request 'refunded'. Called once a refund is CONFIRMED complete — by
+    sync_refund_request (gateway reports success) or
+    mark_refund_refunded_manually (admin confirms a manually-paid one
+    themselves). See app/platform/refunds.py's module docstring for why
+    each step works the way it does. Raises ValueError if the request
+    wasn't awaiting confirmation or its invoice moved out from under us
+    between the caller's read and this write — callers should treat that
+    as "nothing to do," not crash.
+
+    `actual_gateway_fee_cents` is purely for accounting transparency — the
+    REAL fee the gateway kept for itself on this refund (Paddle: a
+    prorated share of its original fee; Stripe: its entire original fee,
+    un-prorated — see paddle_gateway.get_adjustment_details and
+    stripe_gateway.get_original_charge_fee_cents). It is recorded as-is,
+    never used to change credits_clawback/net_refund_cents — those were
+    already fixed, and the money already moved, at the 'processing' step.
+
+    `paddle_wallet_delta_cents` is the real (negative) wallet impact of a
+    Paddle refund, from the adjustment's own `totals.earnings` — purely for
+    the self-tracked paddle_wallet_state estimate (see
+    record_paddle_wallet_movement's docstring); None for a Stripe or
+    manually-paid refund, which don't touch that estimate at all."""
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            req = await conn.fetchrow(
+                "SELECT invoice_id, agency_id, credits_clawback FROM refund_requests WHERE id = $1 AND status = 'processing' FOR UPDATE",
+                request_id,
+            )
+            if req is None:
+                raise ValueError("Refund request isn't awaiting confirmation.")
+            invoice_id, agency_id, credits_clawback = req["invoice_id"], req["agency_id"], req["credits_clawback"]
+
+            inv = await conn.fetchrow(
+                "UPDATE invoices SET status = 'refunded' WHERE id = $1 AND status = 'paid' RETURNING plan_id",
+                invoice_id,
+            )
+            if inv is None:
+                raise ValueError("Invoice is no longer paid — nothing to refund.")
+
+            if credits_clawback > 0:
+                await _adjust_credits_conn(
+                    conn, agency_id, -credits_clawback, "refund", f"invoice:{invoice_id} refund_request:{request_id}",
+                )
+
+            if inv["plan_id"] is not None:
+                # Only revert the plan if NO other paid invoice is also
+                # backing it — current_period_end accumulates across
+                # multiple plan purchases, so unwinding just this one
+                # invoice's share of that total isn't safely reversible in
+                # general (see refunds.py's docstring).
+                other_plan_invoice = await conn.fetchval(
+                    """
+                    SELECT 1 FROM invoices
+                    WHERE agency_id = $1 AND status = 'paid' AND plan_id IS NOT NULL AND id != $2
+                    LIMIT 1
+                    """,
+                    agency_id, invoice_id,
+                )
+                if other_plan_invoice is None:
+                    await conn.execute(
+                        "UPDATE agencies SET plan_id = NULL, current_period_end = NULL, updated_at = now() WHERE id = $1",
+                        agency_id,
+                    )
+
+            await conn.execute(
+                "UPDATE refund_requests SET status = 'refunded', actual_gateway_fee_cents = $2 WHERE id = $1",
+                request_id, actual_gateway_fee_cents,
+            )
+
+            if paddle_wallet_delta_cents is not None:
+                await _record_paddle_wallet_movement_conn(
+                    conn, paddle_wallet_delta_cents, reason="refund_earnings",
+                    reference=f"invoice:{invoice_id} refund_request:{request_id}",
+                )
+    return await get_refund_request(request_id)
+
+
+async def mark_refund_failed(request_id: int, *, note: str | None = None) -> dict | None:
+    """The gateway reported the refund didn't actually go through (Paddle
+    rejected/reversed the adjustment, Stripe's refund failed/was
+    cancelled) — no credits/invoice/plan change happens, since none ever
+    happened at the processing step. Returns None if the request wasn't
+    in 'processing' (nothing to fail)."""
+    row = await get_pool().fetchrow(
+        """
+        UPDATE refund_requests SET status = 'failed', review_note = COALESCE($2, review_note)
+        WHERE id = $1 AND status = 'processing'
+        RETURNING id
+        """,
+        request_id, note,
+    )
+    if row is None:
+        return None
+    return await get_refund_request(request_id)
+
+
+async def cancel_refund_request(request_id: int, *, admin_id: int, note: str | None) -> dict | None:
+    """Admin abandons tracking a 'processing' request — safe precisely
+    because nothing in our own system has been mutated yet at that point
+    (see mark_refund_processing's docstring). IMPORTANT real-world caveat
+    that the admin UI must surface: if a real gateway refund was already
+    created (gateway_refund_id is set), Paddle/Stripe generally don't
+    support un-creating it via API — this only stops OUR tracking of it,
+    it does not reach back into the gateway and reverse real money
+    already in motion there. Returns None if the request wasn't in
+    'processing'."""
+    row = await get_pool().fetchrow(
+        """
+        UPDATE refund_requests SET status = 'cancelled', reviewed_by = $2, reviewed_at = now(),
+            review_note = COALESCE($3, review_note)
+        WHERE id = $1 AND status = 'processing'
+        RETURNING id
+        """,
+        request_id, admin_id, note,
+    )
+    if row is None:
+        return None
+    return await get_refund_request(request_id)
 
 
 __all__ = ["asyncpg"]

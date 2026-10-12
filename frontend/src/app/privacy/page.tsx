@@ -1,7 +1,27 @@
 "use client";
 
+import { Fragment } from "react";
 import PortalShell from "@/components/portal/PortalShell";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
+
+/** Renders **bold** markers in policy copy as <strong> — lets translation
+ * strings mark emphasis inline without needing a separate key per phrase. */
+function B({ text }: { text: string }) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return (
+    <>
+      {parts.map((part, i) =>
+        part.startsWith("**") && part.endsWith("**") ? (
+          <strong key={i} className="font-semibold text-foreground">
+            {part.slice(2, -2)}
+          </strong>
+        ) : (
+          <Fragment key={i}>{part}</Fragment>
+        )
+      )}
+    </>
+  );
+}
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -28,16 +48,20 @@ export default function PrivacyPolicyPage() {
 
         <Section title={t("authPages.privacy.section1Title")}>
           <p>
-            <strong className="text-foreground">{t("authPages.privacy.section1Label1")}</strong> {t("authPages.privacy.section1Body1")}
+            <strong className="text-foreground">{t("authPages.privacy.section1Label1")}</strong>{" "}
+            <B text={t("authPages.privacy.section1Body1")} />
           </p>
           <p>
-            <strong className="text-foreground">{t("authPages.privacy.section1Label2")}</strong> {t("authPages.privacy.section1Body2")}
+            <strong className="text-foreground">{t("authPages.privacy.section1Label2")}</strong>{" "}
+            <B text={t("authPages.privacy.section1Body2")} />
           </p>
           <p>
-            <strong className="text-foreground">{t("authPages.privacy.section1Label3")}</strong> {t("authPages.privacy.section1Body3")}
+            <strong className="text-foreground">{t("authPages.privacy.section1Label3")}</strong>{" "}
+            <B text={t("authPages.privacy.section1Body3")} />
           </p>
           <p>
-            <strong className="text-foreground">{t("authPages.privacy.section1Label4")}</strong> {t("authPages.privacy.section1Body4")}
+            <strong className="text-foreground">{t("authPages.privacy.section1Label4")}</strong>{" "}
+            <B text={t("authPages.privacy.section1Body4")} />
           </p>
         </Section>
 
@@ -54,13 +78,13 @@ export default function PrivacyPolicyPage() {
         </Section>
 
         <Section title={t("authPages.privacy.section3Title")}>
-          <p>{t("authPages.privacy.section3Para1")}</p>
-          <p>{t("authPages.privacy.section3Para2")}</p>
-          <p>{t("authPages.privacy.section3Para3")}</p>
+          <p><B text={t("authPages.privacy.section3Para1")} /></p>
+          <p><B text={t("authPages.privacy.section3Para2")} /></p>
+          <p><B text={t("authPages.privacy.section3Para3")} /></p>
         </Section>
 
         <Section title={t("authPages.privacy.section4Title")}>
-          <p>{t("authPages.privacy.section4Para1")}</p>
+          <p><B text={t("authPages.privacy.section4Para1")} /></p>
         </Section>
 
         <Section title={t("authPages.privacy.section5Title")}>

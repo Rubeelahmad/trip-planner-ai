@@ -18,7 +18,7 @@ from app.agents.selection import (
 )
 from app.config import settings
 from app.db import repository
-from app.platform import notifications, repo, storage
+from app.platform import cache, notifications, repo, storage
 from app.platform.deps import (
     SlidingWindowLimiter,
     WidgetContext,
@@ -29,6 +29,7 @@ from app.platform.deps import (
 )
 from app.platform import stripe_gateway
 from app.platform.schemas import DemoRequestCreate, EnquiryRequest, FlightBookingRequest, HotelBookingRequest, PriceAlertCreate
+from app.tools import currency
 from app.tools.duffel_client import DuffelNotConfigured, resolve_place, suggest_places
 from app.tools.flights import get_fare_options, search_flights
 from app.tools.hotels import search_hotels
@@ -63,7 +64,7 @@ async def _branding(agency: dict) -> dict:
         k: agency[k]
         for k in (
             "name", "slug", "brand_color", "logo_url", "website", "contact_email", "contact_phone",
-            "default_language", "enabled_features",
+            "default_language", "enabled_features", "display_currency",
         )
     }
     # A digits-only number (no "+", spaces or punctuation) is exactly what
@@ -120,6 +121,18 @@ async def context(x_agency_key: str | None = Header(default=None), agy: str | No
     }
 
 
+@router.get("/fx-rates")
+async def fx_rates():
+    """USD-based exchange rates for the frontend's display-currency
+    conversion (frontend/src/lib/currency.ts) — a flight/hotel/package
+    price can be quoted in any source currency, so the frontend converts
+    USD <-> source <-> agency's display_currency using one shared rates
+    table rather than fetching per-currency pairs. Cached server-side (see
+    app/tools/currency.get_rates); {} on any upstream failure, which the
+    frontend treats as "leave prices unconverted", never as an error."""
+    return {"base": "USD", "rates": await currency.get_rates("USD")}
+
+
 @router.get("/plans")
 async def public_plans():
     plans = await repo.list_plans()
@@ -134,8 +147,21 @@ async def public_plans():
         "trial_credits": settings.trial_credits,
         # Lets the billing page show accurate copy ("pay by card now" vs.
         # "we confirm payment manually") before the agency ever clicks
-        # checkout, rather than only finding out from that response.
+        # checkout, rather than only finding out from that response. Kept
+        # for backward compatibility — "online payment is possible at all"
+        # is now (stripe_enabled OR payment_gateway.paddle_enabled); use
+        # payment_gateway.primary to know WHICH one a checkout click will
+        # actually use.
         "stripe_enabled": settings.stripe_enabled,
+        "payment_gateway": {
+            "primary": await repo.get_primary_payment_gateway(),
+            "stripe_enabled": settings.stripe_enabled,
+            "paddle_enabled": settings.paddle_enabled,
+            # Safe to expose to the browser — Paddle.js needs this to open
+            # the checkout overlay, analogous to Stripe's publishable key.
+            "paddle_client_side_token": settings.paddle_client_side_token or None,
+            "paddle_environment": settings.paddle_environment,
+        },
     }
 
 
@@ -213,6 +239,21 @@ async def package_enquiry(
         metadata={"package_id": pkg["id"], "package_title": pkg["title"], "lead_id": lead["id"],
                   "via": "widget" if ctx.agency_id else "marketplace"},
     )
+    try:
+        agency = await repo.get_agency(pkg["agency_id"])
+    except Exception:  # noqa: BLE001 — the enquiry is already saved; a lookup failure must not fail this call
+        agency = None
+        logger.exception("agency lookup failed for lead_id=%s", lead["id"])
+    if agency:
+        if lead["is_new"]:
+            try:
+                await notifications.notify_new_lead(lead, agency)
+            except Exception:  # noqa: BLE001
+                logger.warning("new lead email notification failed for lead_id=%s", lead["id"], exc_info=True)
+        try:
+            await notifications.notify_enquiry_confirmation(lead, agency, package_title=pkg["title"])
+        except Exception:  # noqa: BLE001
+            logger.warning("enquiry confirmation email failed for lead_id=%s", lead["id"], exc_info=True)
     return {"ok": True, "agency_name": pkg["agency_name"]}
 
 
@@ -236,6 +277,7 @@ async def request_demo(req: DemoRequestCreate, request: Request):
         phone=req.phone,
         agency_name=(req.agency_name or "").strip() or None,
         preferred_slots=req.preferred_slots,
+        preferred_at=req.preferred_at,
         timezone=(req.timezone or "").strip() or None,
         notes=(req.notes or "").strip() or None,
     )
@@ -243,6 +285,10 @@ async def request_demo(req: DemoRequestCreate, request: Request):
         await notifications.notify_demo_request(created)
     except Exception:  # noqa: BLE001 — the request is already saved; a notification failure must not fail this call
         logger.exception("demo request notification failed for request_id=%s", created["id"])
+    try:
+        await notifications.notify_demo_request_confirmation(created)
+    except Exception:  # noqa: BLE001 — same contract as above, for the requester-facing copy
+        logger.exception("demo request confirmation email failed for request_id=%s", created["id"])
     return {"ok": True}
 
 
@@ -489,6 +535,11 @@ async def _start_offer_checkout(
         raise HTTPException(status_code=404, detail="Agency not found.")
 
     lead = await repository.upsert_lead(name.strip(), email, phone.strip(), agency_id=ctx.agency_id, source=source, note=note)
+    if lead["is_new"]:
+        try:
+            await notifications.notify_new_lead(lead, agency)
+        except Exception:  # noqa: BLE001 — the lead is already saved; a notification failure must not block checkout
+            logger.exception("new lead email notification failed for lead_id=%s", lead["id"])
     amount_cents = _amount_cents(total_amount)
 
     base = settings.frontend_base_url.rstrip("/")
@@ -626,18 +677,33 @@ _PREVIEW_MAX_RESULTS = 10
 # per-card timeout. A route/city given as a free-text name rather than an
 # IATA code (e.g. "London" instead of "LHR") costs 1-2 extra sequential
 # Duffel Places lookups before the actual search even starts (see
-# resolve_iata_code/resolve_place) — each of those plus the search itself
-# can be slow under the concurrency this bundle generates (a dozen+
-# routes/cities fetched at once), so this needs real headroom rather than
-# matching a single plain search's typical latency.
-_PREVIEW_FETCH_TIMEOUT_SECONDS = 15.0
+# resolve_iata_code/resolve_place, now cached — see _PLACE_CACHE_TTL_SECONDS
+# — but still a real cost on the first bundle build after a deploy, or for
+# a brand-new city) — each of those plus the search itself can be slow
+# under the concurrency this bundle generates (a dozen+ routes/cities
+# fetched at once), so this needs real headroom rather than matching a
+# single plain search's typical latency. With popular_previews_warm_loop
+# proactively refreshing every active agency's bundle ahead of its TTL
+# expiry, a visitor's own REQUEST rarely hits this cold path at all
+# anymore — this timeout mostly bounds the *background* warm/cold-sweep
+# passes, not a page load, so it's set generously (was dropped to 8s
+# briefly, which measurably cost real hotel previews under the full
+# bundle's concurrency — see Popular Searches investigation) rather than
+# optimizing for a wait no visitor actually experiences.
+_PREVIEW_FETCH_TIMEOUT_SECONDS = 12.0
 # How long the fully-assembled preview bundle (routes/cities + their live
 # cheapest fare/rate) is shared by every visitor before the next page
 # load pays to rebuild it — see _build_popular_previews. These are
 # representative preview prices, not a live quote a traveler is about to
-# book (the real search/checkout flow always re-searches fresh), so an
-# hour of staleness is a fine tradeoff for a further cut in live fan-out.
-_POPULAR_PREVIEW_TTL_SECONDS = 60 * 60
+# book (the real search/checkout flow always re-searches fresh), so several
+# hours of staleness is a fine tradeoff for a further cut in live fan-out.
+# Deliberately longer than the hot warm-loop's own interval (45 min) —
+# this is the FLOOR for an agency the hot loop isn't actively refreshing
+# (quiet longer than its lookback window, or brand new with no search
+# history yet): matched to popular_previews_cold_sweep_loop's own interval
+# so that loop's floor refresh always lands comfortably before this would
+# otherwise go empty, rather than racing it.
+_POPULAR_PREVIEW_TTL_SECONDS = 6 * 60 * 60
 # If a build comes back with EVERY preview unresolved (e.g. Duffel was
 # rate-limited or briefly down for the whole fetch), caching that for the
 # full hour above would mean every card on the page shows "—" for an
@@ -771,6 +837,129 @@ def _popular_preview_ttl(bundle: dict) -> int:
 _EDGE_CACHE_MAX_AGE_SECONDS = 60
 
 
+# How many agencies' bundles get rebuilt concurrently during a proactive
+# warm pass — bounds how many simultaneous ≤24-call Duffel fan-outs are in
+# flight at once across the whole warm cycle, independent of how many
+# agencies actually need warming that cycle (could be hundreds at scale).
+_POPULAR_WARM_CONCURRENCY = 3
+# Re-warm comfortably before the hour-long cache TTL actually expires, so
+# in steady state a real visitor's request should never observe a cold
+# cache at all for any agency with recent traffic — only a quiet-longer-
+# than-this-window or brand-new agency falls through to the cold sweep
+# below instead.
+_POPULAR_WARM_INTERVAL_SECONDS = 45 * 60
+# The floor pass's own cadence — matched to _POPULAR_PREVIEW_TTL_SECONDS
+# so a quiet agency's bundle is refreshed again comfortably before that
+# TTL would otherwise let it expire to nothing. Deliberately far less
+# frequent than the hot loop: this pass covers EVERY active agency
+# regardless of traffic, so its cost scales with agency count, not
+# visitor count — keeping the interval long is what keeps that bounded.
+_POPULAR_COLD_SWEEP_INTERVAL_SECONDS = 5 * 60 * 60
+# A dedicated warm-cycle lock per cache key (distinct from
+# search_cache.py's build lock) so that if more than one backend instance
+# runs this loop, only one of them actually rebuilds a given agency's
+# bundle per cycle — the others just skip it this pass rather than
+# duplicating the Duffel fan-out, since whichever one wins will have
+# refreshed the shared cache for everyone within a few seconds anyway.
+_POPULAR_WARM_LOCK_TTL_SECONDS = 120
+
+
+async def _warm_popular_previews(agency_id: int | None) -> None:
+    """Unconditionally rebuilds and writes one agency's (or the platform-
+    wide 'all' bundle's, for agency_id=None) popular-previews cache entry
+    — unlike the request path's cached_search, this never checks "is it
+    already cached" first; the whole point is to refresh it on a timer
+    ahead of expiry (see popular_previews_warm_loop), not to serve a
+    request. Guarded by its own short-lived lock so concurrent backend
+    instances don't duplicate the same agency's Duffel fan-out in the same
+    warm cycle."""
+    cache_key = f"popular_previews:{agency_id if agency_id is not None else 'all'}"
+    lock_key = f"warm-lock:{cache_key}"
+    if not await cache.acquire_lock(lock_key, _POPULAR_WARM_LOCK_TTL_SECONDS):
+        return  # another instance is already warming this one this cycle
+    try:
+        bundle = await _build_popular_previews(agency_id)
+        await cache.set_json(cache_key, bundle, ttl_seconds=_popular_preview_ttl(bundle))
+    finally:
+        await cache.release_lock(lock_key)
+
+
+async def _warm_many(targets: list[int | None]) -> None:
+    """Shared fan-out for both warm passes below — bounded concurrency
+    (_POPULAR_WARM_CONCURRENCY) so a large batch of agencies doesn't all
+    hit Duffel at the exact same moment, and one agency's failure never
+    stops the rest of the pass."""
+    semaphore = asyncio.Semaphore(_POPULAR_WARM_CONCURRENCY)
+
+    async def _warm_one(aid: int | None) -> None:
+        async with semaphore:
+            try:
+                await _warm_popular_previews(aid)
+            except Exception:  # noqa: BLE001 — one agency's warm failing must never stop the rest of the pass
+                logger.exception("popular-previews warm failed for agency_id=%s", aid)
+
+    await asyncio.gather(*(_warm_one(aid) for aid in targets))
+
+
+async def run_popular_previews_warm_pass() -> None:
+    """The HOT pass, run frequently (popular_previews_warm_loop, every 45
+    min): the platform-wide 'all' bundle (cheap — always worth keeping
+    warm, since it's what every marketplace/no-agency-key visitor shares)
+    plus every agency with real search activity in the last day (see
+    repo.list_agencies_with_recent_search_activity). Deliberately NOT
+    every agency — see run_popular_previews_cold_sweep for how a quieter
+    agency still avoids ever going fully cold despite being skipped here.
+    Also callable directly (e.g. from an ops script) to force an
+    immediate refresh."""
+    agency_ids = await repo.list_agencies_with_recent_search_activity()
+    await _warm_many([None, *agency_ids])
+
+
+async def run_popular_previews_cold_sweep() -> None:
+    """The FLOOR pass, run infrequently (popular_previews_cold_sweep_loop,
+    every few hours): every status='active' agency, with no traffic
+    filter at all — unlike the hot pass above. Exists because the hot
+    pass's 24-hour activity window leaves a real gap: an agency that goes
+    quiet for longer than that (or is brand new, with no search history
+    yet at all) stops being refreshed by it entirely, and would otherwise
+    just sit on whatever was last cached until it expires and its next
+    (unlucky) visitor pays the full cold-fetch cost to rebuild it
+    themselves — precisely the problem proactive warming exists to avoid.
+    This pass is what guarantees a FLOOR: no agency goes longer than this
+    loop's own interval without a refresh, however quiet it's been, at a
+    fraction of the hot pass's cost since it runs far less often."""
+    agency_ids = await repo.list_active_agency_ids()
+    await _warm_many([None, *agency_ids])
+
+
+async def popular_previews_warm_loop(interval_seconds: int = _POPULAR_WARM_INTERVAL_SECONDS) -> None:
+    """Runs run_popular_previews_warm_pass() forever, once per interval.
+    Started as a background task in app.main's lifespan and cancelled on
+    shutdown, same pattern as routers/whatsapp.py's
+    whatsapp_takeover_sweep_loop — a failed pass is logged and never kills
+    the loop."""
+    while True:
+        try:
+            await run_popular_previews_warm_pass()
+        except Exception:  # noqa: BLE001
+            logger.exception("Popular-previews warm pass failed")
+        await asyncio.sleep(interval_seconds)
+
+
+async def popular_previews_cold_sweep_loop(interval_seconds: int = _POPULAR_COLD_SWEEP_INTERVAL_SECONDS) -> None:
+    """Runs run_popular_previews_cold_sweep() forever, once per interval —
+    the floor pass that guarantees no active agency, however quiet, ever
+    goes without a refresh for longer than this loop's own interval. Same
+    pattern as popular_previews_warm_loop and
+    routers/whatsapp.py's whatsapp_takeover_sweep_loop."""
+    while True:
+        try:
+            await run_popular_previews_cold_sweep()
+        except Exception:  # noqa: BLE001
+            logger.exception("Popular-previews cold sweep failed")
+        await asyncio.sleep(interval_seconds)
+
+
 @router.get("/popular-searches")
 async def popular_searches(response: Response, ctx: WidgetContext = Depends(get_widget_context)):
     """Top searched flight routes, hotel cities and full trips (last 30
@@ -848,6 +1037,13 @@ async def create_price_alert(body: PriceAlertCreate, ctx: WidgetContext = Depend
         agency_id=ctx.agency_id, observed_price=body.observed_price, currency=body.currency,
     )
     await notifications.notify_price_alert_confirmation(alert)
+    if ctx.agency_id:
+        try:
+            agency = await repo.get_agency(ctx.agency_id)
+            if agency:
+                await notifications.notify_price_alert_lead(alert, agency)
+        except Exception:  # noqa: BLE001 — the alert is already saved; a notification failure must not fail this call
+            logger.exception("price-alert lead email failed for alert_id=%s", alert.get("id"))
     return {"id": alert["id"], "status": alert["status"]}
 
 

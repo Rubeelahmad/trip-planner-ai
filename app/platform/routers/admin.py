@@ -3,6 +3,7 @@ agency onboarding/approval/suspension, credits, account access, pricing
 plans, invoices/sales, and package-promotion review."""
 import csv
 import io
+import logging
 from typing import Literal
 
 import asyncpg
@@ -11,7 +12,7 @@ from fastapi.responses import StreamingResponse
 
 from app.config import settings
 from app.db import repository
-from app.platform import analytics, crypto, repo
+from app.platform import analytics, crypto, notifications, refunds, repo
 from app.platform.deps import CurrentUser, require_super_admin
 from app.platform.schemas import (
     ActiveToggle,
@@ -22,8 +23,12 @@ from app.platform.schemas import (
     InvoiceCreate,
     PackageReview,
     PasswordReset,
+    PaymentGatewayUpdate,
     PlanCreate,
     PlanUpdate,
+    ProviderStatusUpdate,
+    RefundPolicyUpdate,
+    RefundReview,
     WhatsAppChannelConnect,
     WhatsAppTestMessage,
 )
@@ -31,6 +36,7 @@ from app.platform.security import hash_password
 from app.platform.whatsapp_gateway import WhatsAppSendError, send_text_message
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_super_admin)])
+logger = logging.getLogger("trip_planner.platform.admin")
 
 
 @router.get("/overview")
@@ -88,7 +94,7 @@ async def export_agencies(
 
 
 @router.post("/agencies", status_code=201)
-async def create_agency(req: AdminAgencyCreate):
+async def create_agency(req: AdminAgencyCreate, admin: CurrentUser = Depends(require_super_admin)):
     try:
         agency, _ = await repo.create_agency_with_owner(
             name=req.name.strip(),
@@ -106,6 +112,10 @@ async def create_agency(req: AdminAgencyCreate):
         raise HTTPException(status_code=409, detail=str(e))
     if req.activate:
         agency = await repo.approve_agency(agency["id"], settings.trial_credits)
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=agency["id"],
+        action="agency.create", details={"name": req.name.strip(), "owner_email": req.owner_email, "activated": req.activate},
+    )
     return agency
 
 
@@ -136,9 +146,10 @@ async def agency_detail(agency_id: int):
 
 
 @router.patch("/agencies/{agency_id}")
-async def update_agency(agency_id: int, req: AdminAgencyUpdate):
+async def update_agency(agency_id: int, req: AdminAgencyUpdate, admin: CurrentUser = Depends(require_super_admin)):
     await _require_agency(agency_id)
     fields = req.model_dump(exclude_unset=True)
+    audit_details = dict(fields)
     clear_plan = fields.pop("clear_plan", False)
     new_status = fields.pop("status", None)
     if "plan_id" in fields and fields["plan_id"] is not None and await repo.get_plan(fields["plan_id"]) is None:
@@ -156,6 +167,11 @@ async def update_agency(agency_id: int, req: AdminAgencyUpdate):
         agency = await repo.approve_agency(agency_id, settings.trial_credits)
     elif new_status is not None:
         agency = await repo.update_agency(agency_id, status=new_status)
+    if audit_details:
+        await repo.record_admin_action(
+            admin_user_id=admin.id, admin_email=admin.email, agency_id=agency_id,
+            action="agency.update", details=audit_details,
+        )
     return agency
 
 
@@ -167,6 +183,10 @@ async def adjust_credits(agency_id: int, req: CreditAdjust, admin: CurrentUser =
     )
     if balance is None:
         raise HTTPException(status_code=409, detail="That would take the balance below zero.")
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=agency_id,
+        action="agency.credits_adjust", details={"delta": req.delta, "reason": req.reason, "new_balance": balance},
+    )
     return {"agency": await repo.get_agency(agency_id)}
 
 
@@ -182,14 +202,17 @@ async def whatsapp_requests():
 
 
 @router.post("/whatsapp-requests/{agency_id}/dismiss")
-async def dismiss_whatsapp_request(agency_id: int):
+async def dismiss_whatsapp_request(agency_id: int, admin: CurrentUser = Depends(require_super_admin)):
     await _require_agency(agency_id)
     await repo.resolve_whatsapp_setup_request(agency_id, "dismissed")
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=agency_id, action="whatsapp_request.dismiss",
+    )
     return {"ok": True}
 
 
 @router.post("/agencies/{agency_id}/whatsapp", status_code=201)
-async def connect_agency_whatsapp(agency_id: int, req: WhatsAppChannelConnect):
+async def connect_agency_whatsapp(agency_id: int, req: WhatsAppChannelConnect, admin: CurrentUser = Depends(require_super_admin)):
     """The admin-side counterpart to the agency's own self-service connect
     (agency.py) — same underlying channel, same encryption, same "edit
     without re-entering secrets" behavior (access_token/app_secret
@@ -223,13 +246,20 @@ async def connect_agency_whatsapp(agency_id: int, req: WhatsAppChannelConnect):
     except asyncpg.UniqueViolationError:
         raise HTTPException(status_code=409, detail="This WhatsApp phone number is already connected to another agency.")
     await repo.resolve_whatsapp_setup_request(agency_id, "fulfilled")
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=agency_id,
+        action="agency.whatsapp_connect", details={"phone_number_id": req.phone_number_id},
+    )
     return {"channel": repo.public_whatsapp_channel(channel)}
 
 
 @router.delete("/agencies/{agency_id}/whatsapp", status_code=204)
-async def disconnect_agency_whatsapp(agency_id: int):
+async def disconnect_agency_whatsapp(agency_id: int, admin: CurrentUser = Depends(require_super_admin)):
     await _require_agency(agency_id)
     await repo.delete_whatsapp_channel(agency_id)
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=agency_id, action="agency.whatsapp_disconnect",
+    )
 
 
 @router.post("/agencies/{agency_id}/whatsapp/test")
@@ -315,29 +345,41 @@ async def demo_request_detail(request_id: int):
 
 
 @router.patch("/demo-requests/{request_id}")
-async def update_demo_request(request_id: int, req: DemoRequestUpdate):
+async def update_demo_request(request_id: int, req: DemoRequestUpdate, admin: CurrentUser = Depends(require_super_admin)):
     updated = await repo.update_demo_request_status(request_id, req.status)
     if updated is None:
         raise HTTPException(status_code=404, detail="Demo request not found")
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email,
+        action="demo_request.status_update", details={"request_id": request_id, "status": req.status},
+    )
     return updated
 
 
 # --- dashboard users (client authentication) ------------------------------------------
 
 @router.patch("/users/{user_id}")
-async def set_user_active(user_id: int, req: ActiveToggle):
+async def set_user_active(user_id: int, req: ActiveToggle, admin: CurrentUser = Depends(require_super_admin)):
     user = await repo.set_user_active(user_id, req.is_active)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=user.get("agency_id"),
+        action="user.active_toggle", details={"user_id": user_id, "email": user.get("email"), "is_active": req.is_active},
+    )
     return user
 
 
 @router.post("/users/{user_id}/reset-password")
-async def reset_password(user_id: int, req: PasswordReset):
+async def reset_password(user_id: int, req: PasswordReset, admin: CurrentUser = Depends(require_super_admin)):
     user = await repo.get_user(user_id)
     if user is None or user["role"] == "super_admin":
         raise HTTPException(status_code=404, detail="User not found")
     await repo.set_user_password(user_id, await hash_password(req.new_password))
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=user.get("agency_id"),
+        action="user.password_reset", details={"user_id": user_id, "email": user.get("email")},
+    )
     return {"ok": True}
 
 
@@ -351,7 +393,7 @@ async def list_packages(
 
 
 @router.post("/packages/{package_id}/review")
-async def review_package(package_id: int, req: PackageReview):
+async def review_package(package_id: int, req: PackageReview, admin: CurrentUser = Depends(require_super_admin)):
     status = {"approve": "approved", "reject": "rejected", "remove": "removed"}[req.action]
     pkg = await repo.review_package(
         package_id,
@@ -362,6 +404,10 @@ async def review_package(package_id: int, req: PackageReview):
     )
     if pkg is None:
         raise HTTPException(status_code=404, detail="Package not found")
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=pkg.get("agency_id"),
+        action="package.review", details={"package_id": package_id, "action": req.action, "note": req.note},
+    )
     return pkg
 
 
@@ -373,18 +419,26 @@ async def list_plans():
 
 
 @router.post("/plans", status_code=201)
-async def create_plan(req: PlanCreate):
+async def create_plan(req: PlanCreate, admin: CurrentUser = Depends(require_super_admin)):
     try:
-        return await repo.create_plan(**req.model_dump())
+        plan = await repo.create_plan(**req.model_dump())
     except asyncpg.UniqueViolationError:
         raise HTTPException(status_code=409, detail="A plan with this code already exists.")
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, action="plan.create", details=req.model_dump(),
+    )
+    return plan
 
 
 @router.patch("/plans/{plan_id}")
-async def update_plan(plan_id: int, req: PlanUpdate):
+async def update_plan(plan_id: int, req: PlanUpdate, admin: CurrentUser = Depends(require_super_admin)):
     plan = await repo.update_plan(plan_id, **req.model_dump(exclude_none=True))
     if plan is None:
         raise HTTPException(status_code=404, detail="Plan not found")
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email,
+        action="plan.update", details={"plan_id": plan_id, **req.model_dump(exclude_none=True)},
+    )
     return plan
 
 
@@ -396,14 +450,14 @@ async def list_invoices(status: Literal["pending", "paid", "cancelled"] | None =
 
 
 @router.post("/invoices", status_code=201)
-async def create_invoice(req: InvoiceCreate):
+async def create_invoice(req: InvoiceCreate, admin: CurrentUser = Depends(require_super_admin)):
     await _require_agency(req.agency_id)
     try:
         if req.plan_id is not None:
             plan = await repo.get_plan(req.plan_id)
             if plan is None:
                 raise HTTPException(status_code=404, detail="Plan not found")
-            return await repo.create_invoice(
+            invoice = await repo.create_invoice(
                 agency_id=req.agency_id,
                 plan_id=plan["id"],
                 description=req.description or f"{plan['name']} ({plan['included_credits']:,} credits)",
@@ -412,33 +466,280 @@ async def create_invoice(req: InvoiceCreate):
                 credits=req.credits if req.credits is not None else plan["included_credits"],
                 source="admin",
             )
-        return await repo.create_invoice(
-            agency_id=req.agency_id,
-            plan_id=None,
-            description=req.description,
-            amount_cents=req.amount_cents,
-            currency=req.currency.upper(),
-            credits=req.credits or 0,
-            source="admin",
-        )
+        else:
+            invoice = await repo.create_invoice(
+                agency_id=req.agency_id,
+                plan_id=None,
+                description=req.description,
+                amount_cents=req.amount_cents,
+                currency=req.currency.upper(),
+                credits=req.credits or 0,
+                source="admin",
+            )
     except asyncpg.UniqueViolationError:
         raise HTTPException(
             status_code=409,
             detail="This agency already has a pending invoice for that plan — cancel or resolve it first.",
         )
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=req.agency_id,
+        action="invoice.create", details={"invoice_id": invoice["id"], "amount_cents": invoice.get("amount_cents")},
+    )
+    return invoice
 
 
 @router.post("/invoices/{invoice_id}/mark-paid")
-async def mark_paid(invoice_id: int):
+async def mark_paid(invoice_id: int, admin: CurrentUser = Depends(require_super_admin)):
     invoice = await repo.mark_invoice_paid(invoice_id)
     if invoice is None:
         raise HTTPException(status_code=409, detail="Only pending invoices can be marked paid.")
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=invoice.get("agency_id"),
+        action="invoice.mark_paid", details={"invoice_id": invoice_id},
+    )
     return invoice
 
 
 @router.post("/invoices/{invoice_id}/cancel")
-async def cancel(invoice_id: int):
+async def cancel(invoice_id: int, admin: CurrentUser = Depends(require_super_admin)):
     invoice = await repo.cancel_invoice(invoice_id)
     if invoice is None:
         raise HTTPException(status_code=409, detail="Only pending invoices can be cancelled.")
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=invoice.get("agency_id"),
+        action="invoice.cancel", details={"invoice_id": invoice_id},
+    )
     return invoice
+
+
+# --- audit log --------------------------------------------------------------------
+
+@router.get("/audit-log")
+async def audit_log(
+    agency_id: int | None = None,
+    action: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    rows, total = await repo.list_admin_audit_log(agency_id=agency_id, action=action, limit=limit, offset=offset)
+    return {"entries": rows, "total": total}
+
+
+@router.get("/audit-log/actions")
+async def audit_log_actions():
+    """Distinct action names seen so far, for the admin UI's filter dropdown."""
+    return {"actions": await repo.list_admin_audit_actions()}
+
+
+# --- provider kill switches --------------------------------------------------------
+
+@router.get("/providers")
+async def provider_status():
+    return {"providers": await repo.list_provider_status()}
+
+
+@router.patch("/providers/{provider}")
+async def update_provider_status(provider: str, req: ProviderStatusUpdate, admin: CurrentUser = Depends(require_super_admin)):
+    if provider not in repo.KNOWN_PROVIDERS:
+        raise HTTPException(status_code=404, detail="Unknown provider")
+    status = await repo.set_provider_status(
+        provider, enabled=req.enabled, message=(req.message or "").strip() or None, updated_by=admin.id,
+    )
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email,
+        action="provider.status_update", details={"provider": provider, "enabled": req.enabled, "message": req.message},
+    )
+    return status
+
+
+# --- payment gateway ----------------------------------------------------------------
+
+@router.get("/payment-gateway")
+async def payment_gateway_status():
+    return {
+        "primary": await repo.get_primary_payment_gateway(),
+        "stripe_enabled": settings.stripe_enabled,
+        "paddle_enabled": settings.paddle_enabled,
+    }
+
+
+@router.patch("/payment-gateway")
+async def update_payment_gateway(req: PaymentGatewayUpdate, admin: CurrentUser = Depends(require_super_admin)):
+    primary = await repo.set_primary_payment_gateway(req.primary, updated_by=admin.id)
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email,
+        action="payment_gateway.set_primary", details={"primary": primary},
+    )
+    return {"primary": primary, "stripe_enabled": settings.stripe_enabled, "paddle_enabled": settings.paddle_enabled}
+
+
+# --- paddle wallet (self-tracked estimate) -------------------------------------------
+
+@router.get("/paddle-wallet")
+async def paddle_wallet(limit: int = Query(default=20, ge=1, le=200), offset: int = Query(default=0, ge=0)):
+    """A self-tracked running estimate of what's in Plan To Travel's Paddle
+    wallet — Paddle's API has no "current balance" endpoint (only an async
+    Payout Reconciliation Report and historical payout records), so this is
+    OUR OWN running total: credited with a transaction's real
+    `payout_totals.earnings` the moment we confirm it paid, debited with a
+    refund's real `totals.earnings` the moment it's confirmed complete (see
+    repo.mark_invoice_paid_via_paddle / repo.finalize_refund). Only reflects
+    movements from when this feature shipped forward, and can drift from
+    Paddle's own books if something happens on their side outside our
+    system (e.g. a chargeback) — not a replacement for Paddle's own
+    dashboard, just a faster at-a-glance estimate."""
+    balance = await repo.get_paddle_wallet_balance()
+    ledger, total = await repo.list_paddle_wallet_ledger(limit=limit, offset=offset)
+    return {"balance": balance, "ledger": ledger, "total": total}
+
+
+# --- refund policy ------------------------------------------------------------------
+
+@router.get("/refund-policy")
+async def refund_policy():
+    return {
+        "fee_bps": await repo.get_refund_fee_bps(),
+        "platform_fee_bps": await repo.get_refund_platform_fee_bps(),
+        "window_days": await repo.get_refund_window_days(),
+    }
+
+
+@router.patch("/refund-policy")
+async def update_refund_policy(req: RefundPolicyUpdate, admin: CurrentUser = Depends(require_super_admin)):
+    fee_bps = await repo.set_refund_fee_bps(req.fee_bps, updated_by=admin.id)
+    platform_fee_bps = await repo.set_refund_platform_fee_bps(req.platform_fee_bps, updated_by=admin.id)
+    window_days = await repo.set_refund_window_days(req.window_days, updated_by=admin.id)
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email,
+        action="refund_policy.update",
+        details={"fee_bps": fee_bps, "platform_fee_bps": platform_fee_bps, "window_days": window_days},
+    )
+    return {"fee_bps": fee_bps, "platform_fee_bps": platform_fee_bps, "window_days": window_days}
+
+
+# --- refund requests ----------------------------------------------------------------
+
+@router.get("/refund-requests")
+async def list_refund_requests(
+    status: Literal["pending", "processing", "refunded", "rejected", "failed", "cancelled"] | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    rows, total = await repo.list_refund_requests(status=status, limit=limit, offset=offset)
+    return {"requests": rows, "total": total}
+
+
+@router.get("/refund-requests/{request_id}")
+async def refund_request_detail(request_id: int):
+    req = await repo.get_refund_request(request_id)
+    if req is None:
+        raise HTTPException(status_code=404, detail="Refund request not found")
+    return req
+
+
+async def _notify_refund_status(result: dict, *, status: str) -> None:
+    """Best-effort — the state transition itself already succeeded and
+    committed by the time any of these call this; a broken SMTP config
+    must never turn into a 500 for an action that already happened."""
+    try:
+        agency = await repo.get_agency(result["agency_id"])
+        if agency:
+            await notifications.notify_refund_status(result, agency, status=status)
+    except Exception:  # noqa: BLE001
+        logger.exception("refund status (%s) notification failed for request_id=%s", status, result.get("id"))
+
+
+@router.post("/refund-requests/{request_id}/approve")
+async def approve_refund_request(request_id: int, req: RefundReview, admin: CurrentUser = Depends(require_super_admin)):
+    """Moves the request to 'processing' and creates the real gateway
+    refund (if there's a gateway reference) — does NOT yet claw back
+    credits or touch the invoice/plan; see refunds.py's module docstring
+    for why that waits for confirmed completion (sync_refund_request /
+    mark_refund_refunded_manually)."""
+    try:
+        result = await refunds.start_refund_processing(request_id, admin_id=admin.id, note=req.note)
+    except refunds.RefundError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=result["agency_id"],
+        action="refund_request.approve",
+        details={
+            "request_id": request_id, "invoice_id": result["invoice_id"], "status": result["status"],
+            "credits_clawback": result["credits_clawback"], "net_refund_cents": result["net_refund_cents"],
+            "gateway_refund_id": result["gateway_refund_id"],
+        },
+    )
+    # "processing" when a real gateway refund is now in flight, or
+    # "refunded" already if net_refund_cents was 0 (see
+    # refunds.start_refund_processing — nothing external to wait on then).
+    await _notify_refund_status(result, status=result["status"])
+    return result
+
+
+@router.post("/refund-requests/{request_id}/reject")
+async def reject_refund_request(request_id: int, req: RefundReview, admin: CurrentUser = Depends(require_super_admin)):
+    result = await repo.reject_refund_request(request_id, admin_id=admin.id, note=req.note)
+    if result is None:
+        raise HTTPException(status_code=409, detail="This refund request is no longer pending.")
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=result["agency_id"],
+        action="refund_request.reject", details={"request_id": request_id, "note": req.note},
+    )
+    await _notify_refund_status(result, status="rejected")
+    return result
+
+
+@router.post("/refund-requests/{request_id}/sync")
+async def sync_refund_request(request_id: int, admin: CurrentUser = Depends(require_super_admin)):
+    """Checks the real status with whichever gateway processed this
+    refund — moves it to 'refunded' (clawing back credits etc.) or
+    'failed' the moment the gateway actually confirms either, otherwise
+    returns it unchanged (still 'processing')."""
+    try:
+        result = await refunds.sync_refund_request(request_id)
+    except refunds.RefundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    if result["status"] in ("refunded", "failed"):
+        await repo.record_admin_action(
+            admin_user_id=admin.id, admin_email=admin.email, agency_id=result["agency_id"],
+            action=f"refund_request.{result['status']}",
+            details={"request_id": request_id, "gateway_refund_id": result["gateway_refund_id"]},
+        )
+        await _notify_refund_status(result, status=result["status"])
+    return result
+
+
+@router.post("/refund-requests/{request_id}/cancel")
+async def cancel_refund_request(request_id: int, req: RefundReview, admin: CurrentUser = Depends(require_super_admin)):
+    """Abandons tracking a 'processing' request — see
+    repo.cancel_refund_request's docstring for the real-world caveat about
+    what this can and can't undo once a real gateway refund already
+    exists."""
+    try:
+        result = await refunds.cancel_refund_request(request_id, admin_id=admin.id, note=req.note)
+    except refunds.RefundError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=result["agency_id"],
+        action="refund_request.cancel", details={"request_id": request_id, "note": req.note},
+    )
+    await _notify_refund_status(result, status="cancelled")
+    return result
+
+
+@router.post("/refund-requests/{request_id}/mark-refunded")
+async def mark_refund_request_refunded(request_id: int, admin: CurrentUser = Depends(require_super_admin)):
+    """For an invoice with no payment gateway reference (paid manually) —
+    the admin confirming they've personally sent the money back, which is
+    what actually triggers the credits clawback/plan revert/invoice
+    status change (see refunds.mark_refund_refunded_manually)."""
+    try:
+        result = await refunds.mark_refund_refunded_manually(request_id)
+    except refunds.RefundError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=result["agency_id"],
+        action="refund_request.refunded_manually", details={"request_id": request_id},
+    )
+    await _notify_refund_status(result, status="refunded")
+    return result

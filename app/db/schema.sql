@@ -224,6 +224,21 @@ CREATE TABLE IF NOT EXISTS stripe_events (
     processed_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Paddle equivalents of the two Stripe-specific columns/table above (see
+-- app/platform/paddle_gateway.py) — kept as its own column pair rather than
+-- generalizing stripe_checkout_session_id, so an invoice can show exactly
+-- which gateway it was actually paid through without a separate column.
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS payment_gateway TEXT CHECK (payment_gateway IN ('stripe', 'paddle'));
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS paddle_transaction_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_paddle_transaction
+    ON invoices (paddle_transaction_id) WHERE paddle_transaction_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS paddle_events (
+    event_id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    processed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- One pending invoice per (agency, plan) at a time — the DB-level backstop
 -- against two concurrent checkout clicks both passing the "any pending
 -- invoice for this plan already?" read-then-write check in the app and
@@ -596,9 +611,12 @@ CREATE INDEX IF NOT EXISTS idx_whatsapp_feedback_agency ON whatsapp_feedback (ag
 -- An agency owner asking the platform team for a live walkthrough (the
 -- "Request a demo" button on the /for-agencies landing page) — not tied
 -- to any agencies row, since the person submitting it doesn't have an
--- account yet. preferred_slots is a small set of checkbox labels chosen
--- client-side (e.g. "Mon–Fri mornings"), stored as JSONB same convention
--- as packages.features/highlights, not a real calendar booking.
+-- account yet. preferred_slots (legacy, kept for old rows) was a small
+-- set of checkbox labels chosen client-side (e.g. "Mon-Fri mornings");
+-- preferred_at is the real calendar+time slot the visitor now picks
+-- instead (see notifications.py's Google Calendar quick-add link, which
+-- turns this into an actual Google Meet invite once a super admin clicks
+-- it — no Calendar API/OAuth setup needed).
 CREATE TABLE IF NOT EXISTS demo_requests (
     id BIGSERIAL PRIMARY KEY,
     name TEXT NOT NULL,
@@ -606,6 +624,7 @@ CREATE TABLE IF NOT EXISTS demo_requests (
     phone TEXT NOT NULL,
     agency_name TEXT,
     preferred_slots JSONB NOT NULL DEFAULT '[]'::jsonb,
+    preferred_at TIMESTAMPTZ,
     timezone TEXT,
     notes TEXT,
     status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'contacted', 'scheduled', 'completed', 'dismissed')),
@@ -653,3 +672,216 @@ CREATE TABLE IF NOT EXISTS flight_order_requests (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- The real calendar+time slot a demo request picks (replaces the old
+-- vague "Mon-Fri mornings" checkboxes — see notifications.py).
+ALTER TABLE demo_requests ADD COLUMN IF NOT EXISTS preferred_at TIMESTAMPTZ;
+
+-- Agency-editable: email the agency the moment a brand-new lead comes in
+-- (web widget download, package enquiry, or first WhatsApp message) —
+-- see notifications.notify_new_lead. Defaults to on since missing a hot
+-- lead is worse than an unwanted email; lead_notification_email overrides
+-- where it's sent (falls back to contact_email when blank).
+ALTER TABLE agencies ADD COLUMN IF NOT EXISTS notify_new_leads BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE agencies ADD COLUMN IF NOT EXISTS lead_notification_email TEXT;
+
+-- Agency-editable: what currency travelers see flight/hotel/package prices
+-- in on this agency's planner — purely a display-time conversion (see
+-- app/tools/currency.py, frontend/src/lib/currency.ts); never changes what
+-- currency a booking/payment actually happens in.
+ALTER TABLE agencies ADD COLUMN IF NOT EXISTS display_currency TEXT NOT NULL DEFAULT 'USD';
+
+-- Trail of who (which super admin) changed what on the platform — agency
+-- status/features/plan/credits, user access, package review decisions,
+-- invoices, provider kill switches. admin_email is denormalized (kept even
+-- if the admin user is later deleted) since an audit trail that loses the
+-- actor's identity on account deletion defeats its own purpose — see
+-- repo.record_admin_action. Deliberately no agencies(...) ON DELETE CASCADE
+-- for the same reason: a deleted agency's audit history should survive.
+CREATE TABLE IF NOT EXISTS admin_audit_log (
+    id BIGSERIAL PRIMARY KEY,
+    admin_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    admin_email TEXT NOT NULL,
+    agency_id BIGINT REFERENCES agencies(id) ON DELETE SET NULL,
+    action TEXT NOT NULL,
+    details JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_log_created ON admin_audit_log (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_log_agency ON admin_audit_log (agency_id, created_at DESC);
+
+-- Platform-wide provider kill switches (e.g. Duffel Stays, which is 403ing
+-- for this account as of this writing) — flips every agency's hotel search
+-- to a clear "temporarily unavailable" message instead of each one quietly
+-- degrading to mock data. No row for a provider = enabled (default) — see
+-- repo.get_provider_status.
+CREATE TABLE IF NOT EXISTS provider_status (
+    provider TEXT PRIMARY KEY,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    message TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_by BIGINT REFERENCES users(id) ON DELETE SET NULL
+);
+
+-- Generic single-value platform settings, admin-togglable without a
+-- restart — the first (and so far only) use is "primary_payment_gateway"
+-- ('stripe' or 'paddle', see repo.get_primary_payment_gateway /
+-- /admin/payment-gateway) since Stripe needs a registered business entity
+-- the platform doesn't have yet, so Paddle (a merchant of record) runs
+-- live checkouts while the Stripe integration stays in place, dormant,
+-- for whenever that registration happens. Unlike provider_status (a map of
+-- independent booleans keyed by name), this is a plain key/value store for
+-- settings that don't fit that shape — e.g. "which ONE of several options
+-- is currently active," not "is each one on or off."
+CREATE TABLE IF NOT EXISTS platform_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_by BIGINT REFERENCES users(id) ON DELETE SET NULL
+);
+
+-- Self-service "my account" page (any signed-in user — super admin or
+-- agency staff — see /api/auth/me/* and /admin/account). Theme and
+-- language are deliberately NOT columns here — they already live in the
+-- browser (localStorage / ThemeToggle.tsx, LanguageProvider) and apply
+-- before a user even has an account in some flows (the public planner),
+-- so duplicating them server-side would just create a second source of
+-- truth to keep in sync for no real benefit.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+
+-- Refunds — see app/platform/refunds.py for the full policy/engine this
+-- schema supports. An agency requests a refund on a paid invoice; a super
+-- admin must approve or reject it (never auto-approved on our side, even
+-- though Paddle/Stripe separately run their own fraud review on the
+-- gateway side). Approving claws back the unused credits and, if this
+-- invoice is still the one backing the agency's current plan, reverts the
+-- plan — all inside one transaction with marking the invoice 'refunded'.
+DO $$ BEGIN
+    ALTER TABLE invoices DROP CONSTRAINT invoices_status_check;
+EXCEPTION WHEN undefined_object THEN NULL;
+END $$;
+ALTER TABLE invoices ADD CONSTRAINT invoices_status_check CHECK (status IN ('pending', 'paid', 'cancelled', 'refunded'));
+
+CREATE TABLE IF NOT EXISTS refund_requests (
+    id BIGSERIAL PRIMARY KEY,
+    invoice_id BIGINT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    requested_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    reason TEXT NOT NULL,
+    -- pending: awaiting admin decision. processing: admin approved and (if
+    -- there's a gateway reference) a real refund/adjustment was created,
+    -- but not yet confirmed complete — no credits/invoice/plan change has
+    -- happened yet at this point (see repo.mark_refund_processing).
+    -- refunded: gateway (or admin, for a manually-paid invoice) confirmed
+    -- it actually completed — only now are credits clawed back and the
+    -- invoice marked refunded (repo.finalize_refund). failed: the gateway
+    -- reported it did NOT go through. rejected: admin declined outright,
+    -- no gateway call ever made. cancelled: admin abandoned a 'processing'
+    -- request (see repo.cancel_refund_request's real-world caveat about
+    -- what this can and can't undo).
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'processing', 'refunded', 'rejected', 'failed', 'cancelled')),
+    -- Computed at request time, shown to both the agency (before they
+    -- submit) and the admin (before they approve) — see refunds.quote().
+    -- Credits are never partially "fee'd" — both fees below only ever come
+    -- out of the cash refund, so credits_clawback is exact, never reduced.
+    credits_clawback INTEGER NOT NULL,
+    gross_refund_cents INTEGER NOT NULL,
+    -- Pass-through of the payment gateway's own non-refundable transaction
+    -- fee (Paddle/Stripe never return it to us on a refund) — see
+    -- repo.get_refund_fee_bps.
+    fee_cents INTEGER NOT NULL,
+    -- Plan To Travel's own service fee on a refund, separate from the
+    -- gateway pass-through above — see repo.get_refund_platform_fee_bps.
+    platform_fee_cents INTEGER NOT NULL DEFAULT 0,
+    net_refund_cents INTEGER NOT NULL,
+    -- A breakdown of net_refund_cents for display, not a separate
+    -- deduction — how much of that already-final amount is attributable
+    -- to tax (Paddle's own tax_rate on the original sale, applied to the
+    -- refunded total). NULL when unknown (Stripe exposes no equivalent
+    -- via its API, a manually-paid invoice, or a failed gateway lookup at
+    -- quote time) — see refunds.quote_refund.
+    tax_in_net_cents INTEGER,
+    -- Set once a gateway refund/adjustment is actually created (moving to
+    -- 'processing') — NULL when the invoice had no gateway reference at
+    -- all (paid manually), which still moves to 'processing' so the admin
+    -- has a record to manually confirm via repo.finalize_refund later.
+    gateway_refund_id TEXT,
+    -- The REAL fee the gateway kept for itself on this refund, set once
+    -- confirmed 'refunded' (repo.finalize_refund) — purely for accounting
+    -- transparency against the ESTIMATE in fee_cents above; never used to
+    -- change what was actually refunded. Paddle: a prorated share of its
+    -- original fee; Stripe: its entire original fee, un-prorated. NULL for
+    -- a manually-paid invoice (no gateway at all) or a request still
+    -- awaiting confirmation. See app/platform/paddle_gateway.py's
+    -- get_adjustment_details and stripe_gateway.get_original_charge_fee_cents.
+    actual_gateway_fee_cents INTEGER,
+    review_note TEXT,
+    reviewed_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    reviewed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_refund_requests_agency ON refund_requests (agency_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_refund_requests_status ON refund_requests (status, created_at DESC);
+-- One open request per invoice at a time — the agency can re-request after
+-- a rejection/failure/cancellation (circumstances may have changed), just
+-- not stack a second one on top of a 'pending' OR 'processing' one (a
+-- 'processing' request means a real refund attempt may already be in
+-- flight with the gateway).
+DROP INDEX IF EXISTS idx_refund_requests_one_pending_per_invoice;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_refund_requests_one_open_per_invoice
+    ON refund_requests (invoice_id) WHERE status IN ('pending', 'processing');
+-- Added after the table above already existed in some deployments —
+-- separate migration line, same pattern as elsewhere in this file.
+ALTER TABLE refund_requests ADD COLUMN IF NOT EXISTS platform_fee_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE refund_requests ADD COLUMN IF NOT EXISTS actual_gateway_fee_cents INTEGER;
+ALTER TABLE refund_requests ADD COLUMN IF NOT EXISTS tax_in_net_cents INTEGER;
+
+-- Widen the status CHECK for existing databases that still have the
+-- original 3-value constraint (see the inline CHECK above for the
+-- current, full set and what each status means). The old 'approved'
+-- meant "fully completed" in that 3-value model, which maps directly
+-- onto the new terminal 'refunded' state — rewrite any such rows before
+-- the new, narrower constraint would otherwise reject them.
+DO $$ BEGIN
+    ALTER TABLE refund_requests DROP CONSTRAINT refund_requests_status_check;
+EXCEPTION WHEN undefined_object THEN NULL;
+END $$;
+UPDATE refund_requests SET status = 'refunded' WHERE status = 'approved';
+ALTER TABLE refund_requests ADD CONSTRAINT refund_requests_status_check
+    CHECK (status IN ('pending', 'processing', 'refunded', 'rejected', 'failed', 'cancelled'));
+
+-- Agency-editable only by a super admin: whether this agency is allowed to
+-- request refunds at all. Defaults to FALSE (an explicit allowlist, not an
+-- opt-out) — see app/platform/routers/agency.py's refund endpoints, which
+-- check this before even quoting a refund.
+ALTER TABLE agencies ADD COLUMN IF NOT EXISTS refund_eligible BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- A SELF-TRACKED running total of what's actually in Plan To Travel's
+-- Paddle wallet — Paddle's API has no "get current balance" endpoint (only
+-- an async Payout Reconciliation Report and historical payout records), so
+-- this is our own best estimate: every Paddle transaction we confirm paid
+-- credits its real `payout_totals.earnings`, every Paddle refund we confirm
+-- debits its real `totals.earnings` (see repo.mark_invoice_paid_via_paddle
+-- and repo.finalize_refund). It only tracks movements from the point this
+-- feature shipped forward — not a full historical reconstruction — and can
+-- drift from Paddle's own books if something happens on their side outside
+-- our system (e.g. a chargeback we don't separately record). Singleton row
+-- (id is always 1), mirroring agencies.credits_balance's pattern.
+CREATE TABLE IF NOT EXISTS paddle_wallet_state (
+    id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    balance_cents BIGINT NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO paddle_wallet_state (id, balance_cents) VALUES (1, 0) ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS paddle_wallet_ledger (
+    id BIGSERIAL PRIMARY KEY,
+    delta_cents BIGINT NOT NULL,
+    balance_after_cents BIGINT NOT NULL,
+    reason TEXT NOT NULL,
+    reference TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_paddle_wallet_ledger_created ON paddle_wallet_ledger (created_at DESC);

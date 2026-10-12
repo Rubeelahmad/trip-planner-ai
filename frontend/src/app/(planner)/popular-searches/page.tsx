@@ -1,6 +1,6 @@
 "use client";
 
-import { BedDouble, Map, Plane, Sparkles } from "lucide-react";
+import { BedDouble, Plane, Sparkles } from "lucide-react";
 import PortalShell from "@/components/portal/PortalShell";
 import RequireFeature from "@/components/portal/RequireFeature";
 import {
@@ -82,13 +82,12 @@ export default function PopularSearchesPage() {
               <PopularTripsCarousel trips={trips} />
             </div>
 
-            <div>
-              <h2 className="mb-4 flex items-center gap-1.5 text-sm font-bold">
-                <Map className="h-4 w-4 text-brand" />
-                Popular destinations
-              </h2>
-              <PopularDestinationsMapSection cities={hotels} />
-            </div>
+            {/* This section renders its own "Popular destinations" header
+               (unlike the three above) so it can hide both together when
+               there's nothing to show — see PopularDestinationsMapSection's
+               own docstring for why it empties out more easily than the
+               others. */}
+            <PopularDestinationsMapSection cities={hotels} />
           </section>
         </div>
       </RequireFeature>

@@ -16,6 +16,7 @@ type InvoiceTab = InvoiceStatus | "all";
 const TABS: { value: InvoiceTab; label: string }[] = [
   { value: "pending", label: "Awaiting payment" },
   { value: "paid", label: "Paid" },
+  { value: "refunded", label: "Refunded" },
   { value: "cancelled", label: "Cancelled" },
   { value: "all", label: "All" },
 ];
@@ -47,7 +48,7 @@ export default function AdminInvoicesPage() {
   const invoices = data?.invoices;
 
   const counts = useMemo(() => {
-    const c: Record<InvoiceTab, number> = { pending: 0, paid: 0, cancelled: 0, all: 0 };
+    const c: Record<InvoiceTab, number> = { pending: 0, paid: 0, cancelled: 0, refunded: 0, all: 0 };
     for (const inv of invoices ?? []) {
       c[inv.status] += 1;
       c.all += 1;
@@ -86,7 +87,7 @@ export default function AdminInvoicesPage() {
   const tabLabel = TABS.find((t) => t.value === activeTab)?.label ?? "";
 
   return (
-    <div>
+    <>
       <PageHeader
         title="Sales & invoices"
         description="Every invoice across your agencies — from plan checkouts in their billing page and ones you raise yourself."
@@ -98,9 +99,11 @@ export default function AdminInvoicesPage() {
       />
 
       <div className="mb-6">
-        <Notice tone="info" icon={HandCoins} title="Payments are confirmed manually">
-          There&apos;s no payment gateway yet — mark an invoice paid once the money is received. That grants its
-          credits and starts or extends the agency&apos;s plan period.
+        <Notice tone="info" icon={HandCoins} title="Most invoices settle automatically">
+          An invoice paid through Stripe or Paddle checkout (see Provider status for which is primary) is marked
+          paid the moment payment clears — no action needed here. Only mark one paid manually if it was settled
+          outside the platform (bank transfer, etc.); that grants its credits and starts or extends the agency&apos;s
+          plan period.
         </Notice>
       </div>
 
@@ -203,10 +206,9 @@ export default function AdminInvoicesPage() {
             onMarkPaid={(invoice) => setAction({ kind: "pay", invoice })}
             onCancel={(invoice) => setAction({ kind: "cancel", invoice })}
           />
-          <div className="border-t border-border px-4 py-3 text-xs text-muted">
-            Showing <span className="font-semibold text-foreground tabular-nums">{formatNumber(visible.length)}</span>{" "}
-            of <span className="tabular-nums">{formatNumber(counts.all)}</span> invoices
-          </div>
+          <p className="border-t border-border px-4 py-3 text-xs text-muted tabular-nums">
+            Showing {formatNumber(visible.length)} of {formatNumber(counts.all)} invoices
+          </p>
         </Card>
       )}
 
@@ -227,6 +229,6 @@ export default function AdminInvoicesPage() {
           onDone={actionDone}
         />
       )}
-    </div>
+    </>
   );
 }

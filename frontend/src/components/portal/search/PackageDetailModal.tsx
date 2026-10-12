@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { Building2, Check, Clock, MapPin, MessageCircle, Tag } from "lucide-react";
 import type { PublicPackage } from "@/lib/b2bApi";
 import { Button, Modal } from "@/components/ui";
-import { formatPrice } from "@/lib/format";
+import { useFormatPrice } from "@/lib/useFormatPrice";
 import { DurationChip, PackageImage } from "@/components/portal/search/PackageCard";
 import { plural, whatsappHref } from "@/components/portal/search/utils";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
@@ -31,6 +31,7 @@ export default function PackageDetailModal({
   onEnquire: () => void;
 }) {
   const { t } = useLanguage();
+  const fmtPrice = useFormatPrice();
   const highlights = pkg.highlights.filter((h) => h.trim());
   const whatsapp = whatsappHref(pkg.agency_whatsapp_number, `Hi! I'm interested in "${pkg.title}" (${pkg.destination}).`);
   return (
@@ -72,7 +73,7 @@ export default function PackageDetailModal({
             {plural(pkg.duration_days, "day")}
           </Fact>
           <Fact icon={Tag} label={t("packageDetail.priceFrom")}>
-            {formatPrice(pkg.price, pkg.currency)}
+            {fmtPrice(pkg.price, pkg.currency)}
           </Fact>
           <Fact icon={Building2} label={t("packageDetail.offeredBy")}>
             {pkg.agency_name}

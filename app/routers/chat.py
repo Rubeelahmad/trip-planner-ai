@@ -16,7 +16,7 @@ from app.agents.runner import astream_turn, run_turn
 from app.config import settings
 from app.db import repository
 from app.llm import LLMNotConfigured
-from app.platform import repo as platform_repo
+from app.platform import notifications, repo as platform_repo
 from app.platform.deps import SlidingWindowLimiter, WidgetContext, client_ip, get_widget_context, require_feature
 from app.tools.hotels import search_hotels
 from app.schemas import (
@@ -209,6 +209,16 @@ async def submit_lead(
 
     lead = await repository.upsert_lead(req.name, req.email, req.phone, agency_id=ctx.agency_id)
     await repository.link_lead_to_search(owner["search_id"], lead["id"])
+    if lead["is_new"] and ctx.agency:
+        try:
+            await notifications.notify_new_lead(lead, ctx.agency)
+        except Exception:  # noqa: BLE001 — the lead/download is already saved; a notification failure must not fail this call
+            logger.warning("new lead email notification failed for lead_id=%s", lead["id"], exc_info=True)
+    if req.pdf_url and ctx.agency:
+        try:
+            await notifications.notify_itinerary_ready(lead, ctx.agency, pdf_url=req.pdf_url)
+        except Exception:  # noqa: BLE001 — the lead/download is already saved; a notification failure must not fail this call
+            logger.warning("itinerary-ready email failed for lead_id=%s", lead["id"], exc_info=True)
     await platform_repo.record_billable_event(
         "plan_downloaded",
         agency_id=ctx.agency_id,

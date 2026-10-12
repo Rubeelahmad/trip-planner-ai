@@ -12,6 +12,7 @@ import LeadCaptureModal from "@/components/chat/LeadCaptureModal";
 import RecommendationsPanel from "@/components/chat/RecommendationsPanel";
 import { SelectedFlightCard, SelectedHotelCard } from "@/components/ResultCards";
 import { getStoredLeadInfo, hasCompleteLeadInfo, setStoredLeadInfo, type LeadInfo } from "@/lib/leadInfo";
+import { useFormatPrice } from "@/lib/useFormatPrice";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 // The backend only ever includes `data` on the assistant message that
@@ -40,6 +41,7 @@ export default function MessageBubble({
   onPlanRecommendation?: (place: string) => void;
 }) {
   const { t } = useLanguage();
+  const fmtPrice = useFormatPrice();
   const isUser = message.role === "user";
   const [showLeadCapture, setShowLeadCapture] = useState(false);
 
@@ -91,15 +93,23 @@ export default function MessageBubble({
         data: message.metadata?.data,
         itinerary: message.content,
         travelerName: lead.name,
+        formatPrice: fmtPrice,
       });
       const tripSearchId = message.metadata?.trip_search_id;
+      let pdfUrl: string | undefined;
       if (tripSearchId != null) {
-        // Best-effort: link the same PDF in file storage to this trip so
-        // it can be reopened later without regenerating it.
-        void publicApi.uploadItineraryPdf(tripSearchId, pdfBlob).catch(() => undefined);
+        // Awaited (not fire-and-forget): links the same PDF in file
+        // storage to this trip so it can be reopened later, and the
+        // resulting URL lets submitLead email the traveler a backup copy.
+        try {
+          const result = await publicApi.uploadItineraryPdf(tripSearchId, pdfBlob);
+          pdfUrl = result.url;
+        } catch {
+          // Non-critical: the PDF already downloaded locally either way.
+        }
       }
       try {
-        await submitLead({ ...lead, trip_search_id: tripSearchId });
+        await submitLead({ ...lead, trip_search_id: tripSearchId, pdf_url: pdfUrl });
       } catch {
         // Non-critical: the PDF already downloaded either way.
       }

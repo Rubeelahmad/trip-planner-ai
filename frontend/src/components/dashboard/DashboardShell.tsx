@@ -11,13 +11,19 @@ import {
   Coins,
   CreditCard,
   ExternalLink,
+  History,
   LayoutDashboard,
   LogOut,
   Megaphone,
   Menu,
   MessageCircle,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plug,
   Receipt,
+  RotateCcw,
+  Settings,
   ShieldCheck,
   Tags,
   UserRoundCheck,
@@ -26,7 +32,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import Logo from "@/components/Logo";
+import Logo, { LogoIcon } from "@/components/Logo";
 import LanguageToggle from "@/components/LanguageToggle";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
@@ -90,7 +96,11 @@ const NAV: Record<Area, NavItem[]> = {
     { href: "/admin/demo-requests", label: "Demo requests", icon: CalendarClock },
     { href: "/admin/packages", label: "Package requests", icon: Megaphone },
     { href: "/admin/invoices", label: "Sales & invoices", icon: Receipt },
+    { href: "/admin/refunds", label: "Refunds", icon: RotateCcw },
     { href: "/admin/plans", label: "Plans & pricing", icon: Tags },
+    { href: "/admin/providers", label: "Provider status", icon: Plug },
+    { href: "/admin/audit-log", label: "Audit log", icon: History },
+    { href: "/admin/account", label: "Settings", icon: Settings },
   ],
 };
 
@@ -111,12 +121,20 @@ function Sidebar({
   agency,
   onNavigate,
   onSignOut,
+  collapsed = false,
+  onToggleCollapsed,
 }: {
   area: Area;
   user: SessionUser;
   agency: Agency | null;
   onNavigate?: () => void;
   onSignOut: () => void;
+  /** Icon-only desktop mode — never set for the mobile drawer (that's
+   * always full-width, so it defaults to false there). */
+  collapsed?: boolean;
+  /** Omitted entirely on the mobile drawer's copy of this sidebar — that
+   * one closes via its own X button, not a collapse toggle. */
+  onToggleCollapsed?: () => void;
 }) {
   const pathname = usePathname();
   const { t } = useLanguage();
@@ -124,46 +142,63 @@ function Sidebar({
 
   return (
     <div className="flex h-full flex-col">
-      <div className="px-5 pb-4 pt-5">
-        <Link href={`/${area}`} onClick={onNavigate}>
-          <Logo />
-        </Link>
-        {area === "admin" ? (
-          // Deliberately NOT the shared `--brand` color (the same bright
-          // orange an agency's own dashboard — and their public widget —
-          // uses) and deliberately bolder than a plain bordered box: this
-          // is the one spot in the sidebar that's always visible, so it's
-          // what has to make "this is the platform console, not an
-          // agency's own dashboard" obvious at a glance, not just on
-          // close reading of the small print underneath it.
-          <div className="mt-4 flex items-center gap-2.5 rounded-xl bg-slate-900 px-3 py-2.5 text-white shadow-sm dark:bg-indigo-600">
-            <ShieldCheck className="h-4 w-4 shrink-0" />
-            <div className="min-w-0">
-              <p className="truncate text-xs font-bold uppercase tracking-wide">Super Admin</p>
-              <p className="truncate text-[10px] text-white/70">Managing every agency</p>
+      <div className={clsx("pb-4 pt-5", collapsed ? "px-3" : "px-5")}>
+        <div className={clsx("flex items-center", collapsed ? "flex-col gap-2" : "justify-between gap-2")}>
+          <Link href={`/${area}`} onClick={onNavigate} className="min-w-0">
+            {collapsed ? <LogoIcon className="h-8 w-8" /> : <Logo />}
+          </Link>
+          {onToggleCollapsed && (
+            <button
+              onClick={onToggleCollapsed}
+              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              className="shrink-0 rounded-lg p-1.5 text-muted transition hover:bg-foreground/5 hover:text-foreground"
+            >
+              {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+            </button>
+          )}
+        </div>
+        {!collapsed &&
+          (area === "admin" ? (
+            // Deliberately NOT the shared `--brand` color (the same bright
+            // orange an agency's own dashboard — and their public widget —
+            // uses) and deliberately bolder than a plain bordered box: this
+            // is the one spot in the sidebar that's always visible, so it's
+            // what has to make "this is the platform console, not an
+            // agency's own dashboard" obvious at a glance, not just on
+            // close reading of the small print underneath it.
+            <div className="mt-4 flex items-center gap-2.5 rounded-xl bg-slate-900 px-3 py-2.5 text-white shadow-sm dark:bg-indigo-600">
+              <ShieldCheck className="h-4 w-4 shrink-0" />
+              <div className="min-w-0">
+                <p className="truncate text-xs font-bold uppercase tracking-wide">Super Admin</p>
+                <p className="truncate text-[10px] text-white/70">Managing every agency</p>
+              </div>
             </div>
-          </div>
-        ) : (
-          <div className="mt-4 flex items-center gap-2 rounded-xl border border-border bg-background px-3 py-2">
-            <Building2 className="h-4 w-4 shrink-0 text-brand" />
-            <div className="min-w-0">
-              <p className="truncate text-xs font-semibold">{agency?.name}</p>
-              <p className="truncate text-[10px] text-muted">{agency?.plan_name ?? "No plan yet"}</p>
+          ) : (
+            <div className="mt-4 flex items-center gap-2 rounded-xl border border-border bg-background px-3 py-2">
+              <Building2 className="h-4 w-4 shrink-0 text-brand" />
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold">{agency?.name}</p>
+                <p className="truncate text-[10px] text-muted">{agency?.plan_name ?? "No plan yet"}</p>
+              </div>
             </div>
-          </div>
-        )}
+          ))}
       </div>
 
-      <nav className="flex-1 space-y-0.5 overflow-y-auto px-3" aria-label="Dashboard">
+      <nav className={clsx("flex-1 space-y-0.5 overflow-y-auto", collapsed ? "px-2" : "px-3")} aria-label="Dashboard">
         {NAV[area].map((item) => {
           const active = isActive(pathname, item.href, area);
+          const label = item.labelKey ? t(item.labelKey) : item.label;
           return (
             <Link
               key={item.href}
               href={item.href}
               onClick={onNavigate}
+              title={collapsed ? label : undefined}
+              aria-label={collapsed ? label : undefined}
               className={clsx(
-                "flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition",
+                "flex items-center rounded-xl text-sm font-medium transition",
+                collapsed ? "justify-center px-2.5 py-2.5" : "gap-3 px-3 py-2",
                 active
                   ? area === "admin"
                     ? "bg-slate-900 text-white shadow-sm dark:bg-indigo-600"
@@ -172,13 +207,13 @@ function Sidebar({
               )}
             >
               <item.icon className="h-4 w-4 shrink-0" />
-              {item.labelKey ? t(item.labelKey) : item.label}
+              {!collapsed && label}
             </Link>
           );
         })}
       </nav>
 
-      {area === "agency" && agency && (
+      {area === "agency" && agency && !collapsed && (
         <div className="px-3 pb-3">
           <Link
             href="/agency/billing"
@@ -209,23 +244,41 @@ function Sidebar({
         </div>
       )}
 
-      <div className="border-t border-border px-3 py-3">
-        <div className="flex items-center gap-2.5 rounded-xl px-2 py-1.5">
-          <Avatar name={user.full_name || user.email} />
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-xs font-semibold">{user.full_name || user.email}</p>
-            <p className="truncate text-[10px] text-muted">{ROLE_LABELS[user.role]}</p>
+      <div className={clsx("border-t border-border py-3", collapsed ? "px-2" : "px-3")}>
+        {collapsed ? (
+          <div className="flex flex-col items-center gap-2">
+            <Avatar name={user.full_name || user.email} src={user.avatar_url} />
+            <LanguageToggle />
+            <ThemeToggle />
+            <button
+              onClick={onSignOut}
+              aria-label="Sign out"
+              title="Sign out"
+              className="rounded-xl p-2 text-muted transition hover:bg-danger/10 hover:text-danger"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
           </div>
-          <LanguageToggle />
-          <ThemeToggle />
-        </div>
-        <button
-          onClick={onSignOut}
-          className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-muted transition hover:bg-danger/10 hover:text-danger"
-        >
-          <LogOut className="h-3.5 w-3.5" />
-          Sign out
-        </button>
+        ) : (
+          <>
+            <div className="flex items-center gap-2.5 rounded-xl px-2 py-1.5">
+              <Avatar name={user.full_name || user.email} src={user.avatar_url} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-semibold">{user.full_name || user.email}</p>
+                <p className="truncate text-[10px] text-muted">{ROLE_LABELS[user.role]}</p>
+              </div>
+              <LanguageToggle />
+              <ThemeToggle />
+            </div>
+            <button
+              onClick={onSignOut}
+              className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-muted transition hover:bg-danger/10 hover:text-danger"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign out
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
@@ -276,11 +329,80 @@ function AdminModeBanner() {
   );
 }
 
+const SIDEBAR_COLLAPSED_KEY = "dashboard-sidebar-collapsed";
+
+/** Animated version of the old hard `{mobileOpen && (...)}` mount/unmount —
+ * stays mounted through the close transition (slide-out + backdrop fade)
+ * instead of vanishing instantly, then unmounts once the transition ends. */
+function MobileSidebarDrawer({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
+  const [rendered, setRendered] = useState(open);
+  const [entered, setEntered] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- mounts the drawer the instant `open` flips true, so the next frame's rAF can kick off the slide-in transition from a real "not entered" paint
+      setRendered(true);
+      const raf = requestAnimationFrame(() => setEntered(true));
+      return () => cancelAnimationFrame(raf);
+    }
+    setEntered(false);
+    const timeout = setTimeout(() => setRendered(false), 300);
+    return () => clearTimeout(timeout);
+  }, [open]);
+
+  if (!rendered) return null;
+  return (
+    <div
+      className={clsx(
+        "fixed inset-0 z-40 bg-black/40 transition-opacity duration-300 ease-in-out lg:hidden",
+        entered ? "opacity-100" : "opacity-0"
+      )}
+      onClick={onClose}
+    >
+      <aside
+        className={clsx(
+          "h-full w-72 max-w-[85vw] border-r border-border bg-surface shadow-2xl transition-transform duration-300 ease-in-out",
+          entered ? "translate-x-0" : "-translate-x-full"
+        )}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {children}
+      </aside>
+    </div>
+  );
+}
+
 export default function DashboardShell({ area, children }: { area: Area; children: ReactNode }) {
   const router = useRouter();
   const [user, setUser] = useState<SessionUser | null>(null);
   const [agency, setAgencyState] = useState<Agency | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
+  // Desktop-only icon-only mode. Starts false on both server and client
+  // (same hydration-safety reasoning as ThemeToggle/Reveal elsewhere in
+  // this app — the stored preference is only readable once mounted) and
+  // is restored from localStorage right after mount.
+  const [collapsed, setCollapsed] = useState(false);
+
+  useEffect(() => {
+    try {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the stored preference is only safely readable post-mount (SSR has no localStorage), same hydration-safety gate used elsewhere in this app (e.g. ThemeToggle, Reveal)
+      if (localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1") setCollapsed(true);
+    } catch {
+      // localStorage unavailable (private browsing, etc.) — just stays expanded
+    }
+  }, []);
+
+  function toggleCollapsed() {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
+      } catch {
+        // non-fatal — the preference just won't persist across reloads
+      }
+      return next;
+    });
+  }
 
   const apply = useCallback(
     (me: { user: SessionUser; agency: Agency | null }) => {
@@ -356,37 +478,42 @@ export default function DashboardShell({ area, children }: { area: Area; childre
   return (
     <DashboardContext.Provider value={ctx}>
       <div className="flex min-h-dvh">
-        <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r border-border bg-surface lg:block">
-          <Sidebar area={area} user={user} agency={agency} onSignOut={signOut} />
+        <aside
+          className={clsx(
+            "sticky top-0 hidden h-dvh shrink-0 border-r border-border bg-surface transition-[width] duration-300 ease-in-out lg:block",
+            collapsed ? "w-18" : "w-64"
+          )}
+        >
+          <Sidebar
+            area={area}
+            user={user}
+            agency={agency}
+            onSignOut={signOut}
+            collapsed={collapsed}
+            onToggleCollapsed={toggleCollapsed}
+          />
         </aside>
 
-        {mobileOpen && (
-          <div className="fixed inset-0 z-40 bg-black/40 lg:hidden" onClick={() => setMobileOpen(false)}>
-            <aside
-              className="h-full w-72 max-w-[85vw] border-r border-border bg-surface shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
+        <MobileSidebarDrawer open={mobileOpen} onClose={() => setMobileOpen(false)}>
+          <div className="flex justify-end px-3 pt-3">
+            <button
+              onClick={() => setMobileOpen(false)}
+              aria-label="Close menu"
+              className="rounded-lg p-1.5 text-muted hover:text-foreground"
             >
-              <div className="flex justify-end px-3 pt-3">
-                <button
-                  onClick={() => setMobileOpen(false)}
-                  aria-label="Close menu"
-                  className="rounded-lg p-1.5 text-muted hover:text-foreground"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="h-[calc(100%-44px)]">
-                <Sidebar
-                  area={area}
-                  user={user}
-                  agency={agency}
-                  onNavigate={() => setMobileOpen(false)}
-                  onSignOut={signOut}
-                />
-              </div>
-            </aside>
+              <X className="h-4 w-4" />
+            </button>
           </div>
-        )}
+          <div className="h-[calc(100%-44px)]">
+            <Sidebar
+              area={area}
+              user={user}
+              agency={agency}
+              onNavigate={() => setMobileOpen(false)}
+              onSignOut={signOut}
+            />
+          </div>
+        </MobileSidebarDrawer>
 
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="sticky top-0 z-30 flex items-center justify-between border-b border-border bg-surface/90 px-4 py-3 backdrop-blur lg:hidden">

@@ -2,7 +2,7 @@
 
 import { useId, useRef, useState } from "react";
 import clsx from "clsx";
-import { AlertTriangle, Camera, Check, Globe, Image as ImageIcon, Languages, Lock, Mail, Palette, RotateCcw, Save } from "lucide-react";
+import { AlertTriangle, Camera, Check, Coins, Globe, Image as ImageIcon, Languages, Lock, Mail, Palette, RotateCcw, Save } from "lucide-react";
 import { isValidPhoneNumber } from "react-phone-number-input";
 import { ApiError } from "@/lib/api";
 import { Button, Card, CardHeader, ErrorNotice, Field, Input, Select } from "@/components/ui";
@@ -21,6 +21,10 @@ import { useLanguage } from "@/lib/i18n/LanguageProvider";
 type SettingsBody = Parameters<typeof agencyApi.updateSettings>[0];
 type FieldName = "name" | "color" | "logo" | "website" | "phone";
 
+// Common majors plus the two markets explicitly asked for (AED/PKR) —
+// display-only (see lib/useFormatPrice.ts), never what a booking charges.
+const DISPLAY_CURRENCIES = ["USD", "EUR", "GBP", "AED", "SAR", "PKR", "INR", "EGP", "TRY", "CAD", "AUD"] as const;
+
 interface Values {
   name: string;
   color: string;
@@ -28,6 +32,7 @@ interface Values {
   website: string;
   phone: string;
   language: "en" | "ar";
+  currency: string;
 }
 
 function valuesFrom(agency: Agency): Values {
@@ -38,6 +43,7 @@ function valuesFrom(agency: Agency): Values {
     website: agency.website ?? "",
     phone: agency.contact_phone ?? "",
     language: agency.default_language,
+    currency: agency.display_currency,
   };
 }
 
@@ -75,6 +81,7 @@ function validate(v: Values, t: (key: string) => string) {
       website: website.error ? v.website.trim() : website.value,
       contact_phone: phone || null,
       default_language: v.language,
+      display_currency: v.currency,
     },
   };
 }
@@ -87,6 +94,7 @@ function changes(next: ReturnType<typeof validate>["next"], agency: Agency): Set
   if ((next.website ?? null) !== (agency.website || null)) body.website = next.website;
   if ((next.contact_phone ?? null) !== (agency.contact_phone || null)) body.contact_phone = next.contact_phone;
   if (next.default_language !== agency.default_language) body.default_language = next.default_language;
+  if (next.display_currency !== agency.display_currency) body.display_currency = next.display_currency;
   return body;
 }
 
@@ -391,6 +399,28 @@ export default function BrandingSection({
                 >
                   <option value="en">{t("settings.branding.languageEnglish")}</option>
                   <option value="ar">{t("settings.branding.languageArabic")}</option>
+                </Select>
+              </div>
+            </Field>
+
+            <Field
+              label={t("settings.branding.currencyLabel")}
+              htmlFor={`${uid}-currency`}
+              hint={t("settings.branding.currencyHint")}
+            >
+              <div className="relative">
+                <Coins className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                <Select
+                  id={`${uid}-currency`}
+                  value={values.currency}
+                  onChange={(e) => setValues((v) => ({ ...v, currency: e.target.value }))}
+                  className="pl-9"
+                >
+                  {DISPLAY_CURRENCIES.map((code) => (
+                    <option key={code} value={code}>
+                      {code}
+                    </option>
+                  ))}
                 </Select>
               </div>
             </Field>

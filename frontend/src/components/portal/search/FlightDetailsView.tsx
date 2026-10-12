@@ -7,7 +7,7 @@ import { ChevronLeft, MessageSquareWarning, Plane, PlaneLanding, PlaneTakeoff, U
 import type { FlightItinerary, FlightOfferOption } from "@/lib/api";
 import { Badge, Button, Card, EmptyState } from "@/components/ui";
 import { useTenant } from "@/components/portal/TenantProvider";
-import { formatPrice } from "@/lib/format";
+import { useFormatPrice } from "@/lib/useFormatPrice";
 import { offerMinutes } from "@/components/portal/search/FlightCard";
 import { readSelectedFlight } from "@/components/portal/search/detailStorage";
 import { adultsPhrase, clockTime, countryFlag, dayShift, formatMinutes, isoDurationMinutes, plural, shortDay, toAmount } from "@/components/portal/search/utils";
@@ -54,6 +54,7 @@ function SegmentDetail({ segment }: { segment: FlightItinerary["segments"][numbe
 }
 
 function SimilarFlightRow({ offer, onSelect }: { offer: FlightOfferOption; onSelect: () => void }) {
+  const fmtPrice = useFormatPrice();
   const amount = toAmount(offer.price);
   const first = offer.itineraries[0]?.segments[0];
   return (
@@ -72,7 +73,7 @@ function SimilarFlightRow({ offer, onSelect }: { offer: FlightOfferOption; onSel
         </span>
       </span>
       <span className="shrink-0 text-right text-sm font-bold tabular-nums">
-        {amount === null ? "—" : formatPrice(amount, offer.currency)}
+        {amount === null ? "—" : fmtPrice(amount, offer.currency)}
       </span>
     </button>
   );
@@ -81,6 +82,7 @@ function SimilarFlightRow({ offer, onSelect }: { offer: FlightOfferOption; onSel
 export default function FlightDetailsView() {
   const tenant = useTenant();
   const router = useRouter();
+  const fmtPrice = useFormatPrice();
   const [detail] = useState(() => readSelectedFlight(tenant.agencyKey));
 
   const similar = useMemo(() => {
@@ -178,7 +180,7 @@ export default function FlightDetailsView() {
           <Card className="space-y-4">
             <div>
               <p className="text-3xl font-bold tracking-tight tabular-nums">
-                {amount === null ? "Price on request" : formatPrice(amount, flight.currency)}
+                {amount === null ? "Price on request" : fmtPrice(amount, flight.currency)}
               </p>
               <p className="text-xs text-muted">total · {adultsPhrase(params.adults)}</p>
             </div>

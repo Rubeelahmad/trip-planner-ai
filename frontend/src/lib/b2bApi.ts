@@ -12,7 +12,8 @@ import { tenantHeaders } from "@/lib/tenant";
 export type Role = "super_admin" | "agency_admin" | "agency_agent";
 export type AgencyStatus = "pending" | "active" | "suspended";
 export type BillingType = "monthly" | "annual" | "credits";
-export type InvoiceStatus = "pending" | "paid" | "cancelled";
+export type InvoiceStatus = "pending" | "paid" | "cancelled" | "refunded";
+export type RefundRequestStatus = "pending" | "processing" | "refunded" | "rejected" | "failed" | "cancelled";
 export type LeadStatus = "new" | "contacted" | "quoted" | "booked" | "lost";
 export type PackageStatus = "pending" | "approved" | "rejected" | "removed";
 export type PackageEffectiveStatus = "pending" | "live" | "scheduled" | "expired" | "rejected" | "removed";
@@ -32,7 +33,9 @@ export interface SessionUser {
   full_name: string;
   role: Role;
   agency_id: number | null;
+  avatar_url: string | null;
   last_login_at: string | null;
+  created_at: string;
 }
 
 export interface Agency {
@@ -56,6 +59,16 @@ export interface Agency {
    * there is deliberately no agency-self-service equivalent). Missing
    * keys default to enabled, matching the DB column's own default. */
   enabled_features: AgencyFeatures;
+  /** Agency-editable: email the agency the moment a brand-new lead comes
+   * in (web widget download, package enquiry, or first WhatsApp message).
+   * Defaults to true — missing a hot lead is worse than an unwanted email. */
+  notify_new_leads: boolean;
+  /** Where that email goes — null/empty falls back to contact_email. */
+  lead_notification_email: string | null;
+  /** What currency travelers see prices in on this agency's planner —
+   * display-only conversion (see lib/currency.ts), never changes what a
+   * booking actually charges. */
+  display_currency: string;
   plan_id: number | null;
   credits_balance: number;
   trial_credits_granted: boolean;
@@ -64,6 +77,10 @@ export interface Agency {
   updated_at: string;
   plan_name: string | null;
   plan_billing_type: BillingType | null;
+  /** Super-admin-only allowlist: can this agency request a refund at all?
+   * Defaults to false — see adminApi.updateAgency's refund_eligible; there
+   * is deliberately no agency-self-service equivalent. */
+  refund_eligible: boolean;
 }
 
 export interface AgencyListItem extends Agency {
@@ -112,12 +129,106 @@ export interface Invoice {
   source: InvoiceSource;
   stripe_checkout_session_id: string | null;
   stripe_payment_intent_id: string | null;
+  /** Which gateway actually ran this invoice's checkout — set the moment a
+   * checkout session/transaction is created, independent of which one is
+   * currently "primary" (see PublicPlans.payment_gateway). */
+  payment_gateway: "stripe" | "paddle" | null;
+  /** Set once a Paddle transaction exists for this invoice — pass to
+   * Paddle.Checkout.open({transactionId}) for the inline overlay (see
+   * lib/paddle.ts). Persists across reloads, same as stripe_checkout_session_id. */
+  paddle_transaction_id: string | null;
   created_at: string;
   paid_at: string | null;
   /** Only present on the checkout endpoint's response: a Stripe-hosted
-   * payment URL to redirect the browser to, or null when Stripe isn't
-   * configured on this deployment (falls back to manual invoice confirmation). */
+   * payment URL to redirect the browser to, or null when Stripe isn't the
+   * primary/configured gateway (falls back to manual invoice confirmation,
+   * or to the Paddle overlay via paddle_transaction_id above). */
   checkout_url?: string | null;
+}
+
+export interface RefundQuote {
+  credits_clawback: number;
+  gross_refund_cents: number;
+  /** Pass-through of the payment gateway's own non-refundable fee. */
+  fee_cents: number;
+  /** Plan To Travel's own service fee, separate from the gateway's. */
+  platform_fee_cents: number;
+  net_refund_cents: number;
+  /** A breakdown of net_refund_cents, not a separate deduction — how much
+   * of that already-final amount is attributable to tax. Null when
+   * unknown (Stripe, a manually-paid invoice, or a failed gateway lookup
+   * at quote time). */
+  tax_in_net_cents: number | null;
+  /** The REAL percentage fee_cents works out to for this specific refund —
+   * use this for display, never fee_bps (the global fallback rate, only
+   * actually used for a manually-paid invoice or a failed gateway lookup). */
+  effective_fee_bps: number;
+  fee_bps: number;
+  platform_fee_bps: number;
+  window_days: number;
+}
+
+export interface RefundRequest {
+  id: number;
+  invoice_id: number;
+  agency_id: number;
+  agency_name: string;
+  requested_by: number | null;
+  requested_by_email: string | null;
+  reason: string;
+  status: RefundRequestStatus;
+  credits_clawback: number;
+  gross_refund_cents: number;
+  fee_cents: number;
+  platform_fee_cents: number;
+  net_refund_cents: number;
+  /** A breakdown of net_refund_cents, not a separate deduction — see
+   * RefundQuote.tax_in_net_cents. */
+  tax_in_net_cents: number | null;
+  /** The REAL fee the gateway kept for itself, set once confirmed
+   * 'refunded' — Paddle: a prorated share of its original fee; Stripe: its
+   * entire original fee, un-prorated. Null until then (or for a manually-
+   * paid invoice with no gateway at all). Purely for accounting
+   * transparency against fee_cents above, our upfront estimate — what the
+   * agency was actually refunded (net_refund_cents) never changes. */
+  actual_gateway_fee_cents: number | null;
+  gateway_refund_id: string | null;
+  review_note: string | null;
+  reviewed_by: number | null;
+  reviewed_by_email: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  invoice_description: string;
+  invoice_amount_cents: number;
+  invoice_currency: string;
+  invoice_payment_gateway: "stripe" | "paddle" | null;
+  invoice_paid_at: string | null;
+}
+
+export interface RefundPolicy {
+  fee_bps: number;
+  platform_fee_bps: number;
+  window_days: number;
+}
+
+/** A self-tracked running estimate of Plan To Travel's Paddle wallet —
+ * Paddle's API has no "current balance" endpoint, so this is built from
+ * our own records of each transaction's/refund's real wallet impact (see
+ * adminApi.paddleWallet). Only reflects movements since this feature
+ * shipped, and can drift from Paddle's own books over time. */
+export interface PaddleWalletBalance {
+  balance_cents: number;
+  currency: string;
+  updated_at: string | null;
+}
+
+export interface PaddleWalletLedgerEntry {
+  id: number;
+  delta_cents: number;
+  balance_after_cents: number;
+  reason: "transaction_earnings" | "refund_earnings";
+  reference: string | null;
+  created_at: string;
 }
 
 export interface CreditTransaction {
@@ -247,7 +358,12 @@ export interface DemoRequest {
   email: string;
   phone: string;
   agency_name: string | null;
+  /** Legacy checkbox labels — empty for every request submitted after the
+   * calendar/time picker replaced them (see preferred_at). */
   preferred_slots: string[];
+  /** The actual UTC instant picked in the calendar/time picker, or null
+   * if the visitor skipped that (optional) step. */
+  preferred_at: string | null;
   timezone: string | null;
   notes: string | null;
   status: DemoRequestStatus;
@@ -489,6 +605,10 @@ export interface PublicBranding {
    * (app/platform/deps.py's require_feature), so this is a real
    * entitlement, not just a UI nicety. */
   enabled_features: AgencyFeatures;
+  /** What currency travelers should see flight/hotel/package prices in on
+   * this agency's planner — display-only conversion (see lib/currency.ts),
+   * never what a booking actually charges. */
+  display_currency: string;
 }
 
 export interface PublicContext {
@@ -503,11 +623,23 @@ export interface PublicContext {
   public_key: string | null;
 }
 
+export interface PaymentGatewayInfo {
+  primary: "stripe" | "paddle";
+  stripe_enabled: boolean;
+  paddle_enabled: boolean;
+  /** Safe to expose to the browser — needed to initialize Paddle.js. Null
+   * when Paddle isn't configured. */
+  paddle_client_side_token: string | null;
+  paddle_environment: "sandbox" | "production";
+}
+
 export interface PublicPlans {
   plans: Plan[];
   credit_costs: { trip_search: number; plan_download: number; flight_search: number; hotel_search: number };
   trial_credits: number;
+  /** @deprecated kept for older cached responses — use payment_gateway.stripe_enabled instead. */
   stripe_enabled: boolean;
+  payment_gateway: PaymentGatewayInfo;
 }
 
 export interface PlaceSuggestion {
@@ -766,6 +898,24 @@ export function getMe(): Promise<{ user: SessionUser; agency: Agency | null }> {
   return authJson("/api/auth/me");
 }
 
+/** Self-service "my account" API — works the same for a super admin or
+ * agency staff member; there's nothing agency-scoped about a person's own
+ * name/photo/password. See app/platform/routers/auth.py's /me/* endpoints. */
+export const accountApi = {
+  updateProfile: (body: { full_name?: string; avatar_url?: string | null }) =>
+    authJson<{ user: SessionUser }>("/api/auth/me", { method: "PATCH", body: json(body) }),
+  uploadAvatar: async (file: File): Promise<{ user: SessionUser }> => {
+    const form = new FormData();
+    form.append("file", file);
+    return authJson<{ user: SessionUser }>("/api/auth/me/avatar", { method: "POST", body: form });
+  },
+  changePassword: (currentPassword: string, newPassword: string) =>
+    authJson<{ ok: true }>("/api/auth/me/password", {
+      method: "POST",
+      body: json({ current_password: currentPassword, new_password: newPassword }),
+    }),
+};
+
 // --- agency dashboard -----------------------------------------------------------------
 
 export const agencyApi = {
@@ -852,10 +1002,22 @@ export const agencyApi = {
   /** Called after returning from Stripe Checkout — confirms payment immediately rather than waiting on the webhook. */
   syncStripeInvoice: (id: number) =>
     authJson<Invoice>(`/api/agency/billing/invoices/${id}/sync-stripe`, { method: "POST" }),
+  /** Called right after Paddle's checkout overlay reports checkout.completed — same role as syncStripeInvoice above. */
+  syncPaddleInvoice: (id: number) =>
+    authJson<Invoice>(`/api/agency/billing/invoices/${id}/sync-paddle`, { method: "POST" }),
+
+  /** What WOULD be refunded right now, before actually submitting a request. */
+  refundQuote: (invoiceId: number) => authJson<RefundQuote>(`/api/agency/billing/invoices/${invoiceId}/refund-quote`),
+  requestRefund: (invoiceId: number, reason: string) =>
+    authJson<RefundRequest>(`/api/agency/billing/invoices/${invoiceId}/refund-request`, {
+      method: "POST",
+      body: json({ reason }),
+    }),
+  refundRequests: () => authJson<{ requests: RefundRequest[]; total: number }>("/api/agency/billing/refund-requests"),
 
   settings: () => authJson<{ agency: Agency }>("/api/agency/settings"),
   updateSettings: (
-    body: Partial<Pick<Agency, "name" | "contact_phone" | "website" | "brand_color" | "logo_url" | "default_language">>
+    body: Partial<Pick<Agency, "name" | "contact_phone" | "website" | "brand_color" | "logo_url" | "default_language" | "notify_new_leads" | "lead_notification_email" | "display_currency">>
   ) => authJson<{ agency: Agency }>("/api/agency/settings", { method: "PATCH", body: json(body) }),
   rotateKey: () => authJson<{ agency: Agency }>("/api/agency/settings/rotate-key", { method: "POST" }),
 
@@ -931,6 +1093,7 @@ export const adminApi = {
       enabled_features: AgencyFeatures;
       plan_id: number;
       clear_plan: boolean;
+      refund_eligible: boolean;
     }>
   ) => authJson<Agency>(`/api/admin/agencies/${id}`, { method: "PATCH", body: json(body) }),
   adjustCredits: (id: number, delta: number, reason: string) =>
@@ -1001,7 +1164,68 @@ export const adminApi = {
   }) => authJson<Invoice>("/api/admin/invoices", { method: "POST", body: json(body) }),
   markPaid: (id: number) => authJson<Invoice>(`/api/admin/invoices/${id}/mark-paid`, { method: "POST" }),
   cancelInvoice: (id: number) => authJson<Invoice>(`/api/admin/invoices/${id}/cancel`, { method: "POST" }),
+
+  auditLog: (p: { agency_id?: number | null; action?: string | null; limit?: number; offset?: number }) =>
+    authJson<{ entries: AuditLogEntry[]; total: number }>(`/api/admin/audit-log${qs(p)}`),
+  auditLogActions: () => authJson<{ actions: string[] }>("/api/admin/audit-log/actions"),
+
+  providers: () => authJson<{ providers: ProviderStatus[] }>("/api/admin/providers"),
+  updateProvider: (provider: string, body: { enabled: boolean; message?: string | null }) =>
+    authJson<ProviderStatus>(`/api/admin/providers/${provider}`, { method: "PATCH", body: json(body) }),
+
+  paymentGateway: () => authJson<AdminPaymentGatewayStatus>("/api/admin/payment-gateway"),
+  setPaymentGateway: (primary: "stripe" | "paddle") =>
+    authJson<AdminPaymentGatewayStatus>("/api/admin/payment-gateway", { method: "PATCH", body: json({ primary }) }),
+
+  paddleWallet: (p: { limit?: number; offset?: number } = {}) =>
+    authJson<{ balance: PaddleWalletBalance; ledger: PaddleWalletLedgerEntry[]; total: number }>(
+      `/api/admin/paddle-wallet${qs(p)}`
+    ),
+
+  refundPolicy: () => authJson<RefundPolicy>("/api/admin/refund-policy"),
+  setRefundPolicy: (body: RefundPolicy) =>
+    authJson<RefundPolicy>("/api/admin/refund-policy", { method: "PATCH", body: json(body) }),
+  refundRequests: (p: { status?: RefundRequestStatus | null; limit?: number; offset?: number } = {}) =>
+    authJson<{ requests: RefundRequest[]; total: number }>(`/api/admin/refund-requests${qs(p)}`),
+  approveRefundRequest: (id: number, note?: string) =>
+    authJson<RefundRequest>(`/api/admin/refund-requests/${id}/approve`, { method: "POST", body: json({ note: note || null }) }),
+  rejectRefundRequest: (id: number, note?: string) =>
+    authJson<RefundRequest>(`/api/admin/refund-requests/${id}/reject`, { method: "POST", body: json({ note: note || null }) }),
+  /** Re-checks the gateway for a 'processing' request and finalizes/fails it if resolved. */
+  syncRefundRequest: (id: number) =>
+    authJson<RefundRequest>(`/api/admin/refund-requests/${id}/sync`, { method: "POST" }),
+  /** Abandons a 'processing' request — does NOT reverse a gateway-side refund already in flight. */
+  cancelRefundRequest: (id: number, note?: string) =>
+    authJson<RefundRequest>(`/api/admin/refund-requests/${id}/cancel`, { method: "POST", body: json({ note: note || null }) }),
+  /** Confirms a manually-paid invoice's refund was sent outside the gateway. */
+  markRefundRequestRefunded: (id: number) =>
+    authJson<RefundRequest>(`/api/admin/refund-requests/${id}/mark-refunded`, { method: "POST" }),
 };
+
+export interface AdminPaymentGatewayStatus {
+  primary: "stripe" | "paddle";
+  stripe_enabled: boolean;
+  paddle_enabled: boolean;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  admin_user_id: number | null;
+  admin_email: string;
+  agency_id: number | null;
+  agency_name: string | null;
+  action: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface ProviderStatus {
+  provider: string;
+  label: string;
+  enabled: boolean;
+  message: string | null;
+  updated_at: string | null;
+}
 
 // --- public portal ------------------------------------------------------------------
 
@@ -1010,6 +1234,11 @@ export const publicApi = {
    * (see TenantProvider's bootstrap) — once resolved, every other call
    * goes back to the normal X-Agency-Key header. */
   context: (slug?: string | null) => publicJson<PublicContext>(`/api/public/context${qs({ agy: slug })}`),
+  /** USD-based rates for every currency the agency "display currency"
+   * setting can convert into/out of — see lib/currency.ts, which fetches
+   * this once per session and caches it client-side on top of the
+   * server's own cache. */
+  fxRates: () => publicJson<{ base: string; rates: Record<string, number> }>("/api/public/fx-rates"),
   plans: () => publicJson<PublicPlans>("/api/public/plans"),
   packages: (destination?: string) =>
     publicJson<{ packages: PublicPackage[] }>(`/api/public/packages${qs({ destination })}`),
@@ -1093,7 +1322,7 @@ export const publicApi = {
     email: string;
     phone: string;
     agency_name?: string | null;
-    preferred_slots?: string[];
+    preferred_at?: string | null;
     timezone?: string | null;
     notes?: string | null;
   }) => publicJson<{ ok: true }>("/api/public/demo-request", { method: "POST", body: json(body) }),

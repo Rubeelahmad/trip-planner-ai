@@ -20,7 +20,7 @@ from app.agents.graph import get_graph
 from app.agents.runner import run_turn
 from app.config import settings
 from app.db import repository
-from app.platform import crypto, proposal_pdf, proposals, repo, storage, stripe_gateway, ws_manager
+from app.platform import crypto, notifications, proposal_pdf, proposals, repo, storage, stripe_gateway, ws_manager
 from app.platform.whatsapp_gateway import (
     FEEDBACK_PROMPT,
     FEEDBACK_THANKS,
@@ -237,6 +237,13 @@ async def _handle_message_for_channel(msg: dict, channel: dict) -> None:
             )
         except Exception:  # noqa: BLE001 — analytics must not block the conversation
             logger.exception("failed to record session_started for whatsapp thread")
+        if lead["is_new"]:
+            try:
+                agency = await repo.get_agency(agency_id)
+                if agency:
+                    await notifications.notify_new_lead(lead, agency)
+            except Exception:  # noqa: BLE001 — the lead/conversation is already saved; a notification failure must not block it
+                logger.exception("new lead email notification failed for lead_id=%s", lead["id"])
         conversation = await repo.create_whatsapp_conversation(
             agency_id, wa_id, thread["id"], lead["id"], msg["contact_name"], menu_pending=True,
         )
@@ -678,6 +685,17 @@ async def _build_approval_reply(conversation: dict, agency: dict | None, payload
             await repository.update_trip_search(trip_search_id, pdf_url=url)
         except Exception:  # noqa: BLE001
             logger.exception("failed to save WhatsApp itinerary pdf_url for trip_search_id=%s", trip_search_id)
+    # A second delivery channel for the same link, same as the web widget's
+    # download flow (routers/chat.py's submit_lead) — best-effort and only
+    # if this lead has an email on file (not guaranteed for a WhatsApp-only
+    # contact, since wa_id alone doesn't imply one).
+    if agency and conversation.get("lead_id"):
+        try:
+            lead = await repo.get_lead_admin(conversation["lead_id"])
+            if lead and lead.get("email"):
+                await notifications.notify_itinerary_ready(lead, agency, pdf_url=url)
+        except Exception:  # noqa: BLE001
+            logger.exception("itinerary-ready email failed for lead_id=%s", conversation.get("lead_id"))
     return f"Your itinerary is ready! View your flight, hotel and full day-by-day plan here:\n{url}"
 
 

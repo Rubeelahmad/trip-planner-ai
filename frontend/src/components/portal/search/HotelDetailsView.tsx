@@ -17,6 +17,7 @@ import { Button, Card, EmptyState } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { useTenant } from "@/components/portal/TenantProvider";
 import { formatPrice } from "@/lib/format";
+import { useFormatPrice } from "@/lib/useFormatPrice";
 import { StarRating } from "@/components/portal/search/HotelCard";
 import HotelMapLazy, { type MapPin as HotelMapPin } from "@/components/portal/search/HotelMapLazy";
 import BookingModal from "@/components/portal/search/BookingModal";
@@ -34,6 +35,7 @@ function distanceKm(a: { latitude: number; longitude: number }, b: { latitude: n
 }
 
 function SimilarHotelRow({ hotel, onSelect }: { hotel: HotelOfferOption; onSelect: () => void }) {
+  const fmtPrice = useFormatPrice();
   const amount = toAmount(hotel.price);
   return (
     <button
@@ -51,7 +53,7 @@ function SimilarHotelRow({ hotel, onSelect }: { hotel: HotelOfferOption; onSelec
         </span>
       </span>
       <span className="shrink-0 text-right text-sm font-bold tabular-nums">
-        {amount === null ? "—" : formatPrice(amount, hotel.currency || "USD")}
+        {amount === null ? "—" : fmtPrice(amount, hotel.currency || "USD")}
       </span>
     </button>
   );
@@ -59,6 +61,7 @@ function SimilarHotelRow({ hotel, onSelect }: { hotel: HotelOfferOption; onSelec
 
 export default function HotelDetailsView() {
   const tenant = useTenant();
+  const fmtPrice = useFormatPrice();
   const [detail] = useState(() => readSelectedHotel(tenant.agencyKey));
   const [booking, setBooking] = useState(false);
 
@@ -167,11 +170,11 @@ export default function HotelDetailsView() {
           <Card className="space-y-4">
             <div>
               <p className="text-3xl font-bold tracking-tight tabular-nums">
-                {amount === null ? "Price on request" : formatPrice(amount, hotel.currency || "USD")}
+                {amount === null ? "Price on request" : fmtPrice(amount, hotel.currency || "USD")}
               </p>
               <p className="text-xs text-muted">
                 total for {plural(nights, "night")}
-                {perNight !== null && nights > 1 && <> · ≈ {formatPrice(Math.round(perNight), hotel.currency || "USD")}/night</>}
+                {perNight !== null && nights > 1 && <> · ≈ {fmtPrice(Math.round(perNight), hotel.currency || "USD")}/night</>}
               </p>
             </div>
             <div className="space-y-1.5 border-t border-border pt-3 text-sm">
@@ -225,6 +228,9 @@ export default function HotelDetailsView() {
       {booking && amount !== null && (
         <BookingModal
           summary={`${hotel.name} · ${plural(nights, "night")} · ${params.city}`}
+          // Deliberately the raw formatPrice, not the converted fmtPrice —
+          // this is the actual Stripe checkout amount, which must always
+          // show the real currency being charged.
           priceLabel={formatPrice(amount, hotel.currency || "USD")}
           testModeNote={
             hotel.hotel_id?.startsWith("MOCK")

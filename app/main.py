@@ -17,7 +17,9 @@ from app.platform.cache import close_cache, init_cache
 from app.platform.routers.admin import router as admin_router
 from app.platform.routers.agency import router as agency_router
 from app.platform.routers.auth import router as auth_router
+from app.platform.routers.paddle_webhook import router as paddle_webhook_router
 from app.platform.routers.public import router as public_router
+from app.platform.routers.public import popular_previews_cold_sweep_loop, popular_previews_warm_loop
 from app.platform.routers.stripe_webhook import router as stripe_webhook_router
 from app.platform.routers.whatsapp import router as whatsapp_router
 from app.platform.routers.whatsapp import whatsapp_takeover_sweep_loop
@@ -55,12 +57,20 @@ async def lifespan(app: FastAPI):
         raise
     logger.info("trip planner ready (environment=%s, llm_provider=%s)", settings.environment, settings.llm_provider)
     sweep_task = asyncio.create_task(whatsapp_takeover_sweep_loop())
+    popular_warm_task = asyncio.create_task(popular_previews_warm_loop())
+    popular_cold_sweep_task = asyncio.create_task(popular_previews_cold_sweep_loop())
     try:
         yield
     finally:
         sweep_task.cancel()
+        popular_warm_task.cancel()
+        popular_cold_sweep_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await sweep_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await popular_warm_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await popular_cold_sweep_task
         await close_graph()
         await close_pool()
         await close_cache()
@@ -113,6 +123,7 @@ app.include_router(agency_router)
 app.include_router(admin_router)
 app.include_router(public_router)
 app.include_router(stripe_webhook_router)
+app.include_router(paddle_webhook_router)
 app.include_router(whatsapp_router)
 
 

@@ -1,10 +1,10 @@
 "use client";
 
 import clsx from "clsx";
-import { History, Receipt, XCircle } from "lucide-react";
-import { Button, Card, CardHeader, EmptyState, KeyValue, Notice, Table, TD, TH, THead, TR } from "@/components/ui";
+import { History, Receipt, RotateCcw, XCircle } from "lucide-react";
+import { Badge, Button, Card, CardHeader, EmptyState, KeyValue, Notice, Table, TD, TH, THead, TR } from "@/components/ui";
 import { InvoiceStatusBadge } from "@/components/dashboard/status";
-import type { Agency, CreditTransaction, Invoice, Plan } from "@/lib/b2bApi";
+import type { Agency, CreditTransaction, Invoice, Plan, RefundRequest } from "@/lib/b2bApi";
 import {
   BILLING_LABELS,
   creditReasonLabel,
@@ -21,24 +21,47 @@ import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 // --- invoices -----------------------------------------------------------------------
 
+const REFUND_STATUS_META: Record<RefundRequest["status"], { label: string; tone: "warning" | "success" | "danger" | "info" | "neutral" }> = {
+  pending: { label: "Refund pending", tone: "warning" },
+  processing: { label: "Refund processing", tone: "info" },
+  refunded: { label: "Refunded", tone: "success" },
+  rejected: { label: "Refund declined", tone: "danger" },
+  failed: { label: "Refund failed", tone: "danger" },
+  cancelled: { label: "Refund cancelled", tone: "neutral" },
+};
+
 export function InvoicesTable({
   invoices,
   canManage,
-  stripeEnabled,
+  canPayOnline,
   payBusyId,
+  refundRequestsByInvoice,
+  refundEligible,
   onPayNow,
   onCancel,
+  onRequestRefund,
   onBrowsePlans,
 }: {
   invoices: Invoice[];
   canManage: boolean;
-  /** Whether real Stripe Checkout is configured — shows "Pay now" on
-   * pending, agency-created invoices instead of only "Cancel". */
-  stripeEnabled: boolean;
+  /** Whether a real online checkout (Stripe or Paddle, whichever is
+   * primary) is configured — shows "Pay now" on pending, agency-created
+   * invoices instead of only "Cancel". */
+  canPayOnline: boolean;
   /** The invoice id currently mid-checkout (for that row's button spinner), or null. */
   payBusyId: number | null;
+  /** This agency's own refund requests, keyed by invoice id — a paid
+   * invoice with one already on file shows its status instead of a second
+   * "Request refund" button (only one open request per invoice at a time;
+   * see the backend's partial unique index). */
+  refundRequestsByInvoice: Map<number, RefundRequest>;
+  /** Whether a super admin has enabled this agency for refunds at all — an
+   * allowlist, off by default. Hides "Request refund" entirely (rather
+   * than showing it and letting the request fail) when false. */
+  refundEligible: boolean;
   onPayNow: (invoice: Invoice) => void;
   onCancel: (invoice: Invoice) => void;
+  onRequestRefund: (invoice: Invoice) => void;
   onBrowsePlans: () => void;
 }) {
   const { t } = useLanguage();
@@ -108,7 +131,7 @@ export function InvoicesTable({
                   <TD className="text-right">
                     {inv.status === "pending" && (
                       <div className="flex justify-end gap-1.5">
-                        {stripeEnabled && (
+                        {canPayOnline && (
                           <Button
                             size="sm"
                             loading={payBusyId === inv.id}
@@ -131,6 +154,31 @@ export function InvoicesTable({
                         )}
                       </div>
                     )}
+                    {inv.status === "paid" &&
+                      inv.source === "agency" &&
+                      (() => {
+                        const refund = refundRequestsByInvoice.get(inv.id);
+                        if (!refund || refund.status === "rejected" || refund.status === "failed" || refund.status === "cancelled") {
+                          // No "Request refund" button at all when this agency
+                          // isn't enabled for refunds — not just disabled, since
+                          // a disabled button invites a click into an error the
+                          // agency can't do anything about. An existing refund's
+                          // status (below) still shows regardless, since that's
+                          // a historical record, not a new action being offered.
+                          return refundEligible ? (
+                            <Button size="sm" variant="ghost" icon={RotateCcw} onClick={() => onRequestRefund(inv)}>
+                              Request refund
+                            </Button>
+                          ) : null;
+                        }
+                        return (
+                          <span title={refund.review_note ?? undefined}>
+                            <Badge tone={REFUND_STATUS_META[refund.status].tone}>
+                              {REFUND_STATUS_META[refund.status].label}
+                            </Badge>
+                          </span>
+                        );
+                      })()}
                   </TD>
                 )}
               </TR>
@@ -222,7 +270,7 @@ export function CheckoutModal({
   plan,
   agency,
   existingInvoice,
-  stripeEnabled,
+  canPayOnline,
   busy,
   error,
   onClose,
@@ -231,10 +279,13 @@ export function CheckoutModal({
   plan: Plan | null;
   agency: Agency;
   existingInvoice: Invoice | undefined;
-  /** Whether the platform has Stripe configured — changes both the copy
-   * and what actually happens on confirm (redirect to pay by card vs.
-   * create an invoice the team confirms manually). */
-  stripeEnabled: boolean;
+  /** Whether a real online checkout (Stripe or Paddle, whichever is
+   * primary) is configured — changes both the copy and what actually
+   * happens on confirm (pay by card now vs. create an invoice the team
+   * confirms manually). Deliberately gateway-neutral copy throughout this
+   * modal — which processor is behind the scenes can change (Super Admin
+   * setting) without this needing to branch on it. */
+  canPayOnline: boolean;
   busy: boolean;
   error: string | null;
   onClose: () => void;
@@ -251,8 +302,8 @@ export function CheckoutModal({
       open={plan !== null}
       onClose={onClose}
       title={plan ? `${subscription ? t("billing.choose") : t("billing.buyThe")} ${plan.name}` : ""}
-      description={stripeEnabled ? t("billing.payOnNextScreen") : t("billing.checkDetails")}
-      confirmLabel={stripeEnabled ? t("billing.continueToPayment") : existingInvoice ? t("leadCapture.continue") : t("billing.createInvoice")}
+      description={canPayOnline ? t("billing.payOnNextScreen") : t("billing.checkDetails")}
+      confirmLabel={canPayOnline ? t("billing.continueToPayment") : existingInvoice ? t("leadCapture.continue") : t("billing.createInvoice")}
       busy={busy}
       error={error}
       onConfirm={onConfirm}
@@ -278,7 +329,7 @@ export function CheckoutModal({
           {existingInvoice && (
             <Notice tone="info" title={`${t("billing.invoice")} #${existingInvoice.id} ${t("billing.awaitingPayment")}`}>
               {t("billing.alreadyCheckedOut")} {subscription ? t("billing.planWord") : t("billing.packWord")}
-              {stripeEnabled ? ` ${t("billing.continuingStripe")}` : ` ${t("billing.keepExistingOpen")}`}
+              {canPayOnline ? ` ${t("billing.continuingStripe")}` : ` ${t("billing.keepExistingOpen")}`}
             </Notice>
           )}
 
@@ -290,7 +341,7 @@ export function CheckoutModal({
                   1
                 </span>
                 <span>
-                  {stripeEnabled
+                  {canPayOnline
                     ? `${t("billing.step1Stripe")} ${formatMoney(plan.price_cents, plan.currency)}.`
                     : `${t("billing.step1Manual")} ${formatMoney(plan.price_cents, plan.currency)} ${t("billing.markedAwaiting")}.`}
                 </span>
@@ -299,7 +350,7 @@ export function CheckoutModal({
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand/10 text-[10px] font-bold text-brand">
                   2
                 </span>
-                <span>{stripeEnabled ? t("billing.step2Stripe") : t("billing.step2Manual")}</span>
+                <span>{canPayOnline ? t("billing.step2Stripe") : t("billing.step2Manual")}</span>
               </li>
               <li className="flex gap-2.5">
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand/10 text-[10px] font-bold text-brand">

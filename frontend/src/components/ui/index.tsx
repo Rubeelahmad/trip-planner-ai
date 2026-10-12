@@ -5,7 +5,8 @@
  * through the CSS custom properties in globals.css (so light/dark mode and
  * an agency's brand colour apply automatically).
  */
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { AlertTriangle, ArrowDownRight, ArrowUpRight, Inbox, Loader2, X, type LucideIcon } from "lucide-react";
 
@@ -591,8 +592,21 @@ export function Modal({
 }) {
   const titleId = useId();
   useEscape(onClose, open);
-  if (!open) return null;
-  return (
+  // Rendered into document.body via a portal (below) rather than in place,
+  // so `fixed inset-0` always covers the real viewport — in place, any
+  // ancestor with a non-"none" transform/filter/perspective (e.g. the
+  // Reveal animation wrapper's `translate-y-*` classes, present even at
+  // rest) turns into the fixed-position containing block instead, which
+  // made this modal render clipped to that ancestor's box on some pages
+  // instead of centered over the whole screen. document.body only exists
+  // once mounted on the client, hence the `mounted` gate.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- document.body only exists once mounted; this is the one-time client/server gate, not state synced from an external system
+    setMounted(true);
+  }, []);
+  if (!open || !mounted) return null;
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       onMouseDown={onClose}
@@ -625,7 +639,8 @@ export function Modal({
         <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
         {footer && <div className="flex justify-end gap-2 border-t border-border px-5 py-3.5">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -683,7 +698,18 @@ export function Drawer({
 
 // --- Misc -------------------------------------------------------------------------
 
-export function Avatar({ name, className }: { name: string; className?: string }) {
+export function Avatar({ name, src, className }: { name: string; src?: string | null; className?: string }) {
+  if (src) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element -- a user-uploaded photo, not a known/optimizable local asset
+      <img
+        src={src}
+        alt=""
+        aria-hidden
+        className={clsx("h-8 w-8 shrink-0 rounded-full object-cover", className)}
+      />
+    );
+  }
   const initials =
     name
       .split(/\s+/)

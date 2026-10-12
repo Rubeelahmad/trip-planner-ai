@@ -120,6 +120,38 @@ class Settings(BaseSettings):
     # Used to build the Checkout Session's success/cancel redirect URLs.
     frontend_base_url: str = "http://localhost:3000"
 
+    # --- B2B platform: Paddle (merchant-of-record alternative to Stripe) ---
+    # Paddle is a "merchant of record" — it sells on your behalf and
+    # absorbs the business-registration/global-tax-compliance burden that
+    # Stripe requires you to handle yourself, at the cost of a higher
+    # per-transaction fee. Free sandbox account: https://sandbox-login.paddle.com/signup
+    # Which of Stripe/Paddle is actually used for new checkouts is a live,
+    # admin-togglable setting (repo.get_primary_payment_gateway /
+    # /admin/payment-gateway), not a .env flag — both can be configured at
+    # once, with the unused one just sitting dormant until switched to.
+    #
+    # 1. Paddle dashboard > Developer tools > Authentication > API keys >
+    #    create one with "Full access" — that's paddle_api_key.
+    # 2. Developer tools > Authentication > Client-side tokens > create one
+    #    — that's paddle_client_side_token (safe to expose to the browser;
+    #    it's what Paddle.js uses to open the checkout overlay, analogous
+    #    to Stripe's publishable key above).
+    # 3. Notifications > create a notification destination (webhook),
+    #    pointed at https://<your-api-domain>/api/paddle/webhook, subscribed
+    #    to at least "transaction.completed" — copy its signing secret as
+    #    paddle_webhook_secret. Same belt-and-suspenders role as Stripe's
+    #    webhook: the billing page confirms payment itself on return from
+    #    the checkout overlay (see paddle_gateway), this just catches the
+    #    "closed the tab before returning" case.
+    # Start with paddle_environment=sandbox (a completely separate Paddle
+    # account/dashboard from production, not just a different key prefix
+    # like Stripe's sk_test_/sk_live_) and flip to "production" once you've
+    # registered as a Paddle seller for real.
+    paddle_api_key: str = ""
+    paddle_client_side_token: str = ""
+    paddle_webhook_secret: str = ""
+    paddle_environment: str = "sandbox"
+
     # --- B2B platform: cloud file storage (package photos, itinerary PDFs) ---
     # "s3" targets any S3-compatible bucket — Cloudflare R2, Backblaze B2,
     # AWS S3, DigitalOcean Spaces, MinIO all work via the same boto3 client.
@@ -203,9 +235,61 @@ class Settings(BaseSettings):
     platform_whatsapp_phone_number_id: str = ""
     platform_whatsapp_access_token: str = ""
 
+    # --- Google Calendar (automatic Google Meet links for demo calls) ---
+    # Fully automates what used to be a manual "click to add to Google
+    # Calendar" link: with these three set, a real Calendar event (with a
+    # real meet.google.com link) is created server-side the instant a demo
+    # is requested, and that link goes straight into both notification
+    # emails — no one has to click anything. Blank = falls back to the old
+    # manual quick-add link in the admin email. One-time setup (free, no
+    # credit card):
+    #   1. https://console.cloud.google.com/projectcreate — create a project.
+    #   2. APIs & Services > Enabled APIs > search "Google Calendar API" > Enable.
+    #   3. APIs & Services > OAuth consent screen > User Type "External" >
+    #      fill app name/support email > Save. Add your own Google account
+    #      under "Test users" (consent screen stays in "Testing" — fine for
+    #      this, no Google review needed since only you ever authorize it).
+    #   4. APIs & Services > Credentials > Create Credentials > OAuth client
+    #      ID > Application type "Desktop app" > Create. Copy the Client ID
+    #      and Client Secret into GOOGLE_CALENDAR_CLIENT_ID/_SECRET below.
+    #   5. One-time consent to get a refresh token — run this (fills in your
+    #      own client id/secret first), open the printed URL, approve, then
+    #      paste the "code" query param it redirects you to back into the
+    #      terminal:
+    #        python -c "
+    #        import httpx, urllib.parse
+    #        cid = 'YOUR_CLIENT_ID'
+    #        print('Open:', 'https://accounts.google.com/o/oauth2/v2/auth?' + urllib.parse.urlencode({
+    #            'client_id': cid, 'redirect_uri': 'urn:ietf:wg:oauth:2.0:oob',
+    #            'response_type': 'code', 'access_type': 'offline', 'prompt': 'consent',
+    #            'scope': 'https://www.googleapis.com/auth/calendar.events'}))
+    #        code = input('Paste the code: ')
+    #        r = httpx.post('https://oauth2.googleapis.com/token', data={
+    #            'client_id': cid, 'client_secret': 'YOUR_CLIENT_SECRET', 'code': code,
+    #            'grant_type': 'authorization_code', 'redirect_uri': 'urn:ietf:wg:oauth:2.0:oob'})
+    #        print(r.json())
+    #        "
+    #      Copy the "refresh_token" from the printed JSON into
+    #      GOOGLE_CALENDAR_REFRESH_TOKEN below — it doesn't expire until you
+    #      revoke it (myaccount.google.com/permissions), so this is one-time.
+    # The event is created on whichever Google account did that consent
+    # (dev.rubeel@gmail.com for now) — swap accounts later by repeating step
+    # 5 with the new account.
+    google_calendar_client_id: str = ""
+    google_calendar_client_secret: str = ""
+    google_calendar_refresh_token: str = ""
+
     @property
     def smtp_enabled(self) -> bool:
         return bool(self.smtp_host and self.smtp_from_email)
+
+    @property
+    def google_calendar_enabled(self) -> bool:
+        return bool(
+            self.google_calendar_client_id
+            and self.google_calendar_client_secret
+            and self.google_calendar_refresh_token
+        )
 
     @property
     def resolved_demo_notify_email(self) -> str:
@@ -257,6 +341,22 @@ class Settings(BaseSettings):
     @property
     def stripe_webhooks_enabled(self) -> bool:
         return bool(self.stripe_secret_key and self.stripe_webhook_secret)
+
+    @property
+    def paddle_enabled(self) -> bool:
+        """Both the API key (server-side transaction creation) and the
+        client-side token (Paddle.js checkout overlay) are needed for a
+        working checkout, unlike Stripe where the one secret key covers
+        both the server call and the redirect-based checkout."""
+        return bool(self.paddle_api_key and self.paddle_client_side_token)
+
+    @property
+    def paddle_webhooks_enabled(self) -> bool:
+        return bool(self.paddle_api_key and self.paddle_webhook_secret)
+
+    @property
+    def paddle_api_base(self) -> str:
+        return "https://api.paddle.com" if self.paddle_environment == "production" else "https://sandbox-api.paddle.com"
 
     @property
     def redis_enabled(self) -> bool:

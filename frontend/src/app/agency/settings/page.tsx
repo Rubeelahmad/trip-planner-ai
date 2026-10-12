@@ -10,6 +10,7 @@ import { ViewOnlyNotice } from "@/components/agency/manage/shared";
 import EmbedSection from "@/components/agency/manage/settings/EmbedSection";
 import PublicKeySection from "@/components/agency/manage/settings/PublicKeySection";
 import BrandingSection from "@/components/agency/manage/settings/BrandingSection";
+import LeadNotificationsSection from "@/components/agency/manage/settings/LeadNotificationsSection";
 import WhatsAppSection from "@/components/agency/manage/settings/WhatsAppSection";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
@@ -106,6 +107,16 @@ export default function AgencySettingsPage() {
           )}
 
           <EmbedSection agency={agency} />
+
+          <LeadNotificationsSection
+            key={agency.id}
+            agency={agency}
+            canManage={isAgencyAdmin}
+            onSaved={(updated) => {
+              applyAgency(updated);
+              toast.success(t("settings.leadNotifications.savedToast"));
+            }}
+          />
 
           <WhatsAppSection canManage={isAgencyAdmin} />
 

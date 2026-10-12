@@ -9,24 +9,26 @@ import { publicApi } from "@/lib/b2bApi";
 import { ApiError } from "@/lib/api";
 import { Button, Card, EmptyState, ErrorNotice, Spinner } from "@/components/ui";
 import { useTenant } from "@/components/portal/TenantProvider";
-import { formatPrice } from "@/lib/format";
+import { useFormatPrice } from "@/lib/useFormatPrice";
 import { readSelectedFlight, stashSelectedFare } from "@/components/portal/search/detailStorage";
 import { adultsPhrase, clockTime, toAmount } from "@/components/portal/search/utils";
 
 function ConditionRow({ label, allowed, fee, currency }: { label: string; allowed: boolean; fee: string | null; currency: string | null }) {
+  const fmtPrice = useFormatPrice();
   const amount = toAmount(fee);
   return (
     <p className="flex items-center gap-1.5 text-xs">
       {allowed ? <Check className="h-3.5 w-3.5 shrink-0 text-success" /> : <X className="h-3.5 w-3.5 shrink-0 text-muted" />}
       <span className={allowed ? "text-foreground" : "text-muted"}>
         {label}
-        {allowed && amount !== null && amount > 0 && <span className="text-muted"> ({formatPrice(amount, currency || "USD")} fee)</span>}
+        {allowed && amount !== null && amount > 0 && <span className="text-muted"> ({fmtPrice(amount, currency || "USD")} fee)</span>}
       </span>
     </p>
   );
 }
 
 function FareCard({ fare, onSelect }: { fare: FlightOfferOption; onSelect: () => void }) {
+  const fmtPrice = useFormatPrice();
   const amount = toAmount(fare.price);
   return (
     <Card className="flex flex-col">
@@ -40,7 +42,7 @@ function FareCard({ fare, onSelect }: { fare: FlightOfferOption; onSelect: () =>
       </div>
       <div className="mt-auto pt-4">
         <p className="text-2xl font-bold tracking-tight tabular-nums">
-          {amount === null ? "—" : formatPrice(amount, fare.currency)}
+          {amount === null ? "—" : fmtPrice(amount, fare.currency)}
         </p>
         <Button className="mt-3 w-full" onClick={onSelect}>
           Select

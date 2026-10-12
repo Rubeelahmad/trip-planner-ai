@@ -15,7 +15,7 @@ import stripe
 from fastapi import APIRouter, Header, HTTPException, Request
 
 from app.config import settings
-from app.platform import crypto, repo, stripe_gateway
+from app.platform import crypto, notifications, repo, stripe_gateway
 from app.platform.whatsapp_gateway import WhatsAppSendError, send_post_booking_menu, send_text_message
 from app.tools import flights as flights_tool
 
@@ -74,6 +74,29 @@ async def _apply_lead_booking_payment(session: dict, event: dict) -> None:
     except (WhatsAppSendError, ValueError):
         logger.exception("failed to send WhatsApp booking confirmation for lead_id=%s", lead["id"])
 
+    # Email receipt fires regardless of WhatsApp channel/conversation state
+    # above — a traveler who booked straight through the website, with no
+    # WhatsApp conversation at all, previously got no confirmation of any
+    # kind once their card was charged.
+    try:
+        agency = await repo.get_agency(lead["agency_id"])
+        if agency:
+            await notifications.notify_booking_payment_confirmation(lead, agency, booking_reference=booking_reference)
+    except Exception:  # noqa: BLE001 — the payment already committed; a notification failure must not fail the webhook
+        logger.exception("booking payment confirmation email failed for lead_id=%s", lead["id"])
+
+
+async def _alert_booking_fulfillment_failed(order_request: dict, error: str) -> None:
+    """Best-effort platform-team alert for the single most urgent failure
+    in the product — real money charged, no real booking created. Never
+    allowed to affect the webhook's own error handling (already-committed
+    DB state), so any failure here is just logged."""
+    try:
+        agency = await repo.get_agency(order_request["agency_id"])
+        await notifications.notify_booking_fulfillment_failed(order_request, agency, error=error)
+    except Exception:  # noqa: BLE001
+        logger.exception("booking fulfillment failure alert itself failed for agency_id=%s", order_request.get("agency_id"))
+
 
 async def _create_duffel_order_if_pending(session_id: str) -> str | None:
     """If this Checkout Session was for a direct flight booking (see
@@ -98,10 +121,12 @@ async def _create_duffel_order_if_pending(session_id: str) -> str | None:
         error = e.response.text[:500] if isinstance(e, httpx.HTTPStatusError) else str(e)
         logger.error("Duffel order creation failed for session %s: %s", session_id, error)
         await repo.mark_flight_order_failed(session_id, error)
+        await _alert_booking_fulfillment_failed(pending, error)
         return None
     except Exception:  # noqa: BLE001 — never let an unexpected error here break the webhook's 200
         logger.exception("unexpected error creating Duffel order for session %s", session_id)
         await repo.mark_flight_order_failed(session_id, "Unexpected error creating the booking.")
+        await _alert_booking_fulfillment_failed(pending, "Unexpected error creating the booking.")
         return None
 
     booking_reference = order.get("booking_reference")
@@ -157,7 +182,7 @@ async def webhook(request: Request, stripe_signature: str | None = Header(defaul
             return {"received": True}
 
         try:
-            await repo.mark_invoice_paid_via_stripe(
+            paid_invoice = await repo.mark_invoice_paid_via_stripe(
                 invoice_id,
                 event_id=event["id"],
                 event_type=event["type"],
@@ -166,6 +191,13 @@ async def webhook(request: Request, stripe_signature: str | None = Header(defaul
         except Exception:  # noqa: BLE001 — a DB hiccup should make Stripe retry, not silently drop the payment
             logger.exception("failed to apply checkout.session.completed for invoice_id=%s", invoice_id)
             raise HTTPException(status_code=500, detail="Temporary error — please retry.")
+        if paid_invoice:
+            try:
+                agency = await repo.get_agency(paid_invoice["agency_id"])
+                if agency:
+                    await notifications.notify_invoice_paid(paid_invoice, agency)
+            except Exception:  # noqa: BLE001 — the payment already committed; a notification failure must not retry the webhook
+                logger.exception("invoice-paid email failed for invoice_id=%s", invoice_id)
 
     # Other event types (payment_intent.*, charge.*, etc.) aren't needed by
     # this flow — Checkout Sessions in "payment" mode report everything we

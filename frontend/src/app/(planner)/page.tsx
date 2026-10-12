@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import PortalShell from "@/components/portal/PortalShell";
 import RequireFeature from "@/components/portal/RequireFeature";
@@ -72,15 +72,6 @@ function HomeGate({ children }: { children: React.ReactNode }) {
   return <RequireFeature feature="plan_with_ai">{children}</RequireFeature>;
 }
 
-/** `?q=<text>` hand-off from the Flights/Hotels/Packages tabs ("Plan this
- * trip with AI"). It only pre-fills the message box — never auto-sent, as
- * a search costs the agency a credit. */
-function readPrefillParam(): string | null {
-  if (typeof window === "undefined") return null;
-  const q = new URLSearchParams(window.location.search).get("q")?.trim();
-  return q ? q.slice(0, 1000) : null;
-}
-
 /** Drops `q` from the address bar (keeping `agency` etc.) so a reload doesn't start another trip. */
 function stripPrefillParam() {
   const url = new URL(window.location.href);
@@ -91,8 +82,24 @@ function stripPrefillParam() {
 
 function ChatPlanner() {
   const { agencyKey } = useTenant();
-  // Read once on mount (state, not a ref, so StrictMode's effect re-run still sees it after the URL is cleaned).
-  const [prefill] = useState(readPrefillParam);
+  // `?q=<text>` hand-off from the Flights/Hotels/Packages tabs ("Plan this
+  // trip with AI") — only pre-fills the message box, never auto-sent, as a
+  // search costs the agency a credit. Read via useSearchParams (reactive to
+  // client-side navigation) rather than window.location.search in a lazy
+  // useState initializer: Next's router cache can reuse an already-mounted
+  // "/" instance for a soft navigation (e.g. the traveller visited the
+  // homepage earlier this session), in which case a mount-only read would
+  // never see the new q at all.
+  const rawQ = useSearchParams().get("q");
+  const [prefill, setPrefill] = useState<string | null>(() => {
+    const q = rawQ?.trim();
+    return q ? q.slice(0, 1000) : null;
+  });
+  useEffect(() => {
+    const q = rawQ?.trim();
+    if (!q) return;
+    setPrefill(q.slice(0, 1000));
+  }, [rawQ]);
   const [prefillThreadId, setPrefillThreadId] = useState<string | null>(null);
   // Remembered per tenant, so switching between the platform site and an
   // agency's widget in the same browser doesn't point at a thread that

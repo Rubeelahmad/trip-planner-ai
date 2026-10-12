@@ -12,7 +12,7 @@ import { useEffect, useState } from "react";
 import { ArrowRight, BedDouble, ChevronDown, Sparkles } from "lucide-react";
 import type { FlightOfferOption, HotelOfferOption } from "@/lib/api";
 import { publicApi } from "@/lib/b2bApi";
-import { formatPrice } from "@/lib/format";
+import { useFormatPrice } from "@/lib/useFormatPrice";
 import { Badge, Card, Skeleton } from "@/components/ui";
 import { CtaLink } from "@/components/portal/search/shared";
 import { StarRating } from "@/components/portal/search/HotelCard";
@@ -56,6 +56,7 @@ export default function TripComboCard({
   adults: number;
   planHref: string;
 }) {
+  const fmtPrice = useFormatPrice();
   const [state, setState] = useState<"loading" | "found" | "none">("loading");
   const [hotel, setHotel] = useState<HotelOfferOption | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -112,7 +113,7 @@ export default function TripComboCard({
               {state === "loading"
                 ? "Finding the cheapest nearby stay…"
                 : total !== null
-                  ? `Combined from ${formatPrice(total, currency)} · ${plural(nights, "night")}`
+                  ? `Combined from ${fmtPrice(total, currency)} · ${plural(nights, "night")}`
                   : "See a combined price for your trip"}
             </span>
           </span>
@@ -135,7 +136,7 @@ export default function TripComboCard({
         <div className="flex items-center gap-2">
           {total !== null && (
             <Badge tone="brand">
-              <span className="tabular-nums">{formatPrice(total, currency)}</span>&nbsp;combined
+              <span className="tabular-nums">{fmtPrice(total, currency)}</span>&nbsp;combined
             </Badge>
           )}
           <button
@@ -154,7 +155,7 @@ export default function TripComboCard({
           <div className="min-w-0 flex-1">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Cheapest flight</p>
             <p className="truncate text-sm font-semibold">{minutes > 0 ? formatMinutes(minutes) : "Flight found"}</p>
-            <p className="text-lg font-bold tabular-nums">{formatPrice(flightAmount, currency)}</p>
+            <p className="text-lg font-bold tabular-nums">{fmtPrice(flightAmount, currency)}</p>
           </div>
         </div>
 
@@ -175,7 +176,7 @@ export default function TripComboCard({
               </p>
               <p className="truncate text-sm font-semibold">{hotel.name}</p>
               <div className="flex items-center justify-between gap-2">
-                <p className="text-lg font-bold tabular-nums">{formatPrice(hotelAmount, currency)}</p>
+                <p className="text-lg font-bold tabular-nums">{fmtPrice(hotelAmount, currency)}</p>
                 <StarRating rating={hotel.rating} />
               </div>
               {humanize(hotel.room_type) && <p className="text-[11px] text-muted">{humanize(hotel.room_type)} room</p>}

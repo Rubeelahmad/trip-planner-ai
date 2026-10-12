@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ComponentType } from "react";
-import { BedDouble, Package, Plane, SlidersHorizontal, Sparkles, Zap } from "lucide-react";
+import { BedDouble, Package, Plane, RotateCcw, SlidersHorizontal, Sparkles, Zap } from "lucide-react";
 import { Button, Card, CardHeader, Toggle } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { AGENCY_FEATURE_KEYS, adminApi, type Agency, type AgencyFeatureKey, type AgencyFeatures } from "@/lib/b2bApi";
@@ -33,6 +33,7 @@ const FEATURE_META: Record<AgencyFeatureKey, { label: string; description: strin
 export default function FeaturesCard({ agency, onSaved }: { agency: Agency; onSaved: (agency: Agency) => void }) {
   const [values, setValues] = useState<AgencyFeatures>(agency.enabled_features);
   const [busy, setBusy] = useState(false);
+  const [refundBusy, setRefundBusy] = useState(false);
 
   const dirty = AGENCY_FEATURE_KEYS.some((key) => values[key] !== agency.enabled_features[key]);
 
@@ -46,6 +47,19 @@ export default function FeaturesCard({ agency, onSaved }: { agency: Agency; onSa
       toast.error(err instanceof Error ? err.message : "Could not save the feature settings.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function toggleRefundEligible(next: boolean) {
+    setRefundBusy(true);
+    try {
+      const updated = await adminApi.updateAgency(agency.id, { refund_eligible: next });
+      onSaved(updated);
+      toast.success(next ? "This agency can now request refunds." : "This agency can no longer request refunds.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not save this setting.");
+    } finally {
+      setRefundBusy(false);
     }
   }
 
@@ -86,6 +100,20 @@ export default function FeaturesCard({ agency, onSaved }: { agency: Agency; onSa
         <Button onClick={save} loading={busy} disabled={!dirty}>
           Save changes
         </Button>
+      </div>
+
+      <div className="mt-4 flex items-start justify-between gap-3 border-t border-border pt-4">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <RotateCcw className="mt-0.5 h-4 w-4 shrink-0 text-muted" aria-hidden />
+          <div className="min-w-0">
+            <p className="text-sm font-semibold">Refund eligible</p>
+            <p className="text-xs text-muted">
+              Allows this agency to request a refund on a paid invoice. Off by default for every agency — an explicit
+              allowlist, not an opt-out.
+            </p>
+          </div>
+        </div>
+        <Toggle checked={agency.refund_eligible} onChange={toggleRefundEligible} disabled={refundBusy} />
       </div>
     </Card>
   );

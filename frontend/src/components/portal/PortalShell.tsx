@@ -116,6 +116,8 @@ function PortalFooter() {
           links={[
             { label: t("portal.linkCreateAccount"), href: "/signup" },
             { label: t("portal.linkAgencySignIn"), href: "/login" },
+            { label: t("portal.linkPrivacyPolicy"), href: "/privacy" },
+            { label: t("portal.linkRefundPolicy"), href: "/refund-policy" },
           ]}
         />
 

@@ -33,7 +33,7 @@ import logging
 import stripe
 
 from app.config import settings
-from app.platform import repo
+from app.platform import notifications, repo
 
 logger = logging.getLogger("trip_planner.platform.stripe_gateway")
 
@@ -170,12 +170,70 @@ async def sync_invoice_status(invoice: dict) -> dict | None:
         return None
     if session.payment_status != "paid":
         return None
-    return await repo.mark_invoice_paid_via_stripe(
+    paid_invoice = await repo.mark_invoice_paid_via_stripe(
         invoice["id"],
         event_id=f"sync:{session.id}",
         event_type="checkout.session.sync",
         payment_intent_id=session.payment_intent,
     )
+    if paid_invoice:
+        try:
+            agency = await repo.get_agency(paid_invoice["agency_id"])
+            if agency:
+                await notifications.notify_invoice_paid(paid_invoice, agency)
+        except Exception:  # noqa: BLE001 — the payment already committed; a notification failure must not fail this sync
+            logger.exception("invoice-paid email failed for invoice_id=%s", invoice["id"])
+    return paid_invoice
+
+
+async def refund_payment(payment_intent_id: str, amount_cents: int) -> str:
+    """Refunds `amount_cents` of a captured PaymentIntent — almost always
+    less than the original charge, since the refund policy (see
+    app/platform/refunds.py) prorates to unused credits, not a flat full
+    refund. Returns Stripe's refund id."""
+    _ensure_configured()
+    try:
+        refund = await asyncio.to_thread(stripe.Refund.create, payment_intent=payment_intent_id, amount=amount_cents)
+    except stripe.error.StripeError as e:
+        raise StripeGatewayError(f"Could not refund via Stripe: {e.user_message or e}") from e
+    return refund.id
+
+
+async def get_refund_status(refund_id: str) -> str:
+    """'pending' | 'succeeded' | 'failed' | 'canceled' — used by
+    refunds.sync_refund_request to confirm a refund actually completed
+    before our own system claws back credits/reverts the invoice (see
+    refunds.py's module docstring for why that's a separate step from
+    creating the refund)."""
+    _ensure_configured()
+    try:
+        refund = await asyncio.to_thread(stripe.Refund.retrieve, refund_id)
+    except stripe.error.StripeError as e:
+        raise StripeGatewayError(f"Could not check refund status: {e.user_message or e}") from e
+    return refund.status
+
+
+async def get_original_charge_fee_cents(payment_intent_id: str) -> int | None:
+    """Stripe's own non-refundable processing fee on the ORIGINAL charge —
+    unlike Paddle (which prorates its retained fee to the refunded
+    fraction), Stripe keeps its entire original fee regardless of refund
+    size, full or partial (confirmed Stripe policy: refunded payments
+    never get their processing fee back). So this is what Stripe actually
+    keeps for ANY refund on this payment intent, not just this one — used
+    by refunds.sync_refund_request purely to reconcile/display Paddle's-
+    equivalent `retained_fee_cents` figure, not to change what's refunded."""
+    _ensure_configured()
+    try:
+        intent = await asyncio.to_thread(
+            stripe.PaymentIntent.retrieve, payment_intent_id, expand=["latest_charge.balance_transaction"]
+        )
+    except stripe.error.StripeError as e:
+        raise StripeGatewayError(f"Could not look up the original charge's fee: {e.user_message or e}") from e
+    charge = intent.get("latest_charge")
+    balance_transaction = charge.get("balance_transaction") if charge else None
+    if not balance_transaction:
+        return None
+    return balance_transaction["fee"]
 
 
 def construct_webhook_event(payload: bytes, signature_header: str) -> stripe.Event:

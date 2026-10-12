@@ -16,7 +16,7 @@ from fastapi.responses import StreamingResponse
 from app.config import settings
 from app.db import repository
 from app.llm import LLMNotConfigured
-from app.platform import analytics, crypto, package_copy, proposal_pdf, proposals, repo, storage, stripe_gateway, ws_manager
+from app.platform import analytics, crypto, notifications, package_copy, paddle_gateway, proposal_pdf, proposals, refunds, repo, storage, stripe_gateway, ws_manager
 from app.platform.deps import AGENCY_ROLES, CurrentUser, require_agency_admin, require_agency_user
 from app.platform.schemas import (
     ActiveToggle,
@@ -28,11 +28,13 @@ from app.platform.schemas import (
     PackageUpdate,
     ProposalSend,
     ProposalSendAll,
+    RefundRequestCreate,
     TeamMemberCreate,
     WhatsAppRequestCreate,
     WhatsAppReplySend,
     WhatsAppTestMessage,
 )
+from app.platform.paddle_gateway import AlreadyPaidError, PaddleGatewayError
 from app.platform.security import decode_access_token, hash_password
 from app.platform.stripe_gateway import StripeGatewayError
 from app.platform.whatsapp_gateway import WhatsAppSendError, send_post_booking_menu, send_text_message
@@ -200,6 +202,17 @@ async def update_lead(lead_id: int, req: LeadUpdate, user: CurrentUser = Depends
                 )
         except (WhatsAppSendError, ValueError):
             logger.exception("failed to send post-booking WhatsApp menu for lead_id=%s", lead_id)
+        # Email receipt, same as the Stripe self-serve path — the only
+        # confirmation for a manually-recorded booking was previously the
+        # WhatsApp menu above, and only if a WhatsApp conversation existed
+        # at all; a lead captured via package enquiry or PDF download only
+        # got nothing when an agent marked their booking done by hand.
+        try:
+            agency = await repo.get_agency(user.agency_id)
+            if agency:
+                await notifications.notify_booking_payment_confirmation(lead, agency, booking_reference=None)
+        except Exception:  # noqa: BLE001 — the lead is already updated; a notification failure must not fail this call
+            logger.exception("booking confirmation email failed for lead_id=%s", lead_id)
 
     if req.phone is not None:
         # A lead's phone can be corrected after the fact (e.g. one first
@@ -414,6 +427,13 @@ async def send_lead_proposal(lead_id: int, req: ProposalSend, user: CurrentUser 
         metadata={"sent_by": "agent", "agent_user_id": user.id, "proposal_pdf_url": url},
     )
     await repo.set_whatsapp_conversation_takeover(user.agency_id, lead_id, True)
+    try:
+        await notifications.notify_proposal_sent(
+            lead, agency,
+            proposals=[{"label": req.label, "title": req.title, "currency": req.currency, "total_price": req.total_price, "pdf_url": url}],
+        )
+    except Exception:  # noqa: BLE001 — the WhatsApp send already succeeded; an email failure must not fail this call
+        logger.exception("proposal sent email failed for lead_id=%s", lead_id)
     await ws_manager.manager.broadcast(user.agency_id, {"type": "whatsapp_message", "wa_id": conversation["wa_id"]})
     return {**message, "pdf_url": url}
 
@@ -480,6 +500,10 @@ async def send_all_lead_proposals(lead_id: int, req: ProposalSendAll, user: Curr
     # be handled by the AI immediately instead of sitting in human_takeover
     # until an agent gets to it — see whatsapp.py's _match_proposal_selection.
     await repo.set_whatsapp_conversation_proposal_selection(conversation["id"], True, pending_proposals)
+    try:
+        await notifications.notify_proposal_sent(lead, agency, proposals=pending_proposals)
+    except Exception:  # noqa: BLE001 — the WhatsApp send already succeeded; an email failure must not fail this call
+        logger.exception("proposal sent email failed for lead_id=%s", lead_id)
     await ws_manager.manager.broadcast(user.agency_id, {"type": "whatsapp_message", "wa_id": conversation["wa_id"]})
     return message
 
@@ -504,7 +528,14 @@ async def packages(user: CurrentUser = Depends(require_agency_user)):
 
 @router.post("/packages", status_code=201)
 async def create_package(req: PackageCreate, user: CurrentUser = Depends(require_agency_admin)):
-    return await repo.create_package(user.agency_id, **req.model_dump())
+    pkg = await repo.create_package(user.agency_id, **req.model_dump())
+    try:
+        agency = await repo.get_agency(user.agency_id)
+        if agency:
+            await notifications.notify_package_submitted(pkg, agency)
+    except Exception:  # noqa: BLE001 — the package is already saved; a notification failure must not fail this call
+        logger.exception("package submitted admin notification failed for package_id=%s", pkg["id"])
+    return pkg
 
 
 @router.patch("/packages/{package_id}")
@@ -515,6 +546,12 @@ async def update_package(package_id: int, req: PackageUpdate, user: CurrentUser 
     pkg = await repo.update_agency_package(user.agency_id, package_id, **fields)
     if pkg is None:
         raise HTTPException(status_code=404, detail="Package not found")
+    try:
+        agency = await repo.get_agency(user.agency_id)
+        if agency:
+            await notifications.notify_package_submitted(pkg, agency)
+    except Exception:  # noqa: BLE001 — the package is already saved; a notification failure must not fail this call
+        logger.exception("package submitted admin notification failed for package_id=%s", pkg["id"])
     return pkg
 
 
@@ -581,32 +618,73 @@ async def upload_file(
 
 @router.get("/billing")
 async def billing(user: CurrentUser = Depends(require_agency_user)):
+    invoices = await repo.list_invoices(agency_id=user.agency_id, limit=50)
+    # Paddle's checkout overlay reports completion via an in-page browser
+    # event, not a page redirect/reload like Stripe — there's no URL to
+    # return to and re-sync from, so if that event is ever missed (closed
+    # tab, a JS error, a flaky connection), the invoice could stay stuck
+    # showing "pending" even though Paddle already has the payment.
+    # Reconciling here, every time the billing page loads, is the backstop:
+    # normally a no-op (one extra read per pending invoice), but catches
+    # exactly that gap without the agency needing to do anything.
+    reconciled = False
+    for inv in invoices:
+        if inv["status"] == "pending" and inv.get("paddle_transaction_id") and settings.paddle_enabled:
+            updated = await paddle_gateway.sync_invoice_status(inv)
+            if updated:
+                inv.update(updated)
+                reconciled = True
+    if reconciled:
+        invoices = await repo.list_invoices(agency_id=user.agency_id, limit=50)
     return {
         "agency": await repo.get_agency(user.agency_id),
         "plans": await repo.list_plans(),
-        "invoices": await repo.list_invoices(agency_id=user.agency_id, limit=50),
+        "invoices": invoices,
         "transactions": await repo.list_credit_transactions(user.agency_id, limit=50),
     }
 
 
 async def _with_checkout_url(invoice: dict, user: CurrentUser) -> dict:
-    """Attaches a `checkout_url` for the frontend to redirect to, when
-    Stripe is configured. When it isn't, the response is just the invoice
-    as before — the frontend falls back to showing "awaiting payment
-    confirmation from our team" (the original, pre-Stripe flow)."""
-    if not settings.stripe_enabled:
-        return {**invoice, "checkout_url": None}
+    """Attaches whatever the CURRENTLY PRIMARY payment gateway needs for
+    the frontend to actually collect payment (see
+    repo.get_primary_payment_gateway / the Super Admin "Payment gateway"
+    setting) — a Stripe-hosted `checkout_url` to redirect to, or a
+    `paddle_transaction_id` for the frontend to pass to Paddle.js's
+    checkout overlay (fundamentally different integration shapes; see
+    paddle_gateway.py's docstring). Falls back to neither — the response is
+    just the invoice as before — when the primary gateway isn't actually
+    configured (missing API keys) or no gateway is configured at all; the
+    frontend then falls back to "awaiting payment confirmation from our
+    team" (the original, pre-Stripe flow)."""
+    primary = await repo.get_primary_payment_gateway()
     agency = await repo.get_agency(user.agency_id)
-    try:
-        checkout_url = await stripe_gateway.create_checkout_session(invoice, agency=agency)
-    except StripeGatewayError as e:
-        raise HTTPException(status_code=502, detail=str(e))
-    # create_checkout_session persists the Stripe session id on the invoice
-    # as a side effect — re-fetch so the response (in particular
-    # stripe_checkout_session_id) reflects that, instead of echoing back
-    # the pre-checkout snapshot the caller passed in.
-    refreshed = await repo.get_invoice(invoice["id"])
-    return {**(refreshed or invoice), "checkout_url": checkout_url}
+
+    if primary == "paddle" and settings.paddle_enabled:
+        try:
+            transaction = await paddle_gateway.create_transaction(invoice)
+        except AlreadyPaidError:
+            # Settled by create_transaction itself (see its docstring) —
+            # return the now-paid invoice instead of a checkout to open.
+            refreshed = await repo.get_invoice(invoice["id"])
+            return {**(refreshed or invoice), "checkout_url": None, "paddle_transaction_id": None}
+        except PaddleGatewayError as e:
+            raise HTTPException(status_code=502, detail=str(e))
+        refreshed = await repo.get_invoice(invoice["id"])
+        return {**(refreshed or invoice), "checkout_url": None, "paddle_transaction_id": transaction["id"]}
+
+    if primary == "stripe" and settings.stripe_enabled:
+        try:
+            checkout_url = await stripe_gateway.create_checkout_session(invoice, agency=agency)
+        except StripeGatewayError as e:
+            raise HTTPException(status_code=502, detail=str(e))
+        # create_checkout_session persists the Stripe session id on the
+        # invoice as a side effect — re-fetch so the response (in
+        # particular stripe_checkout_session_id) reflects that, instead of
+        # echoing back the pre-checkout snapshot the caller passed in.
+        refreshed = await repo.get_invoice(invoice["id"])
+        return {**(refreshed or invoice), "checkout_url": checkout_url, "paddle_transaction_id": None}
+
+    return {**invoice, "checkout_url": None, "paddle_transaction_id": None}
 
 
 @router.post("/billing/checkout", status_code=201)
@@ -680,6 +758,92 @@ async def sync_stripe_invoice(invoice_id: int, user: CurrentUser = Depends(requi
         if updated:
             return updated
     return invoice
+
+
+@router.post("/billing/invoices/{invoice_id}/sync-paddle")
+async def sync_paddle_invoice(invoice_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """Called right after Paddle's checkout overlay fires its
+    checkout.completed browser event — the Paddle equivalent of
+    sync_stripe_invoice above, checking the transaction's real status with
+    Paddle immediately rather than waiting on the webhook."""
+    invoice = await repo.get_invoice(invoice_id)
+    if invoice is None or invoice["agency_id"] != user.agency_id:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    if invoice["status"] == "pending" and settings.paddle_enabled:
+        updated = await paddle_gateway.sync_invoice_status(invoice)
+        if updated:
+            return updated
+    return invoice
+
+
+# --- refunds ----------------------------------------------------------------------
+
+@router.get("/billing/invoices/{invoice_id}/refund-quote")
+async def refund_quote(invoice_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """What WOULD be refunded right now, before the agency actually
+    submits a request — see refunds.quote_refund for the full calculation.
+    Raises 422 with a human-readable reason when the invoice isn't
+    eligible at all (wrong status/source, outside the refund window)."""
+    invoice = await repo.get_invoice(invoice_id)
+    if invoice is None or invoice["agency_id"] != user.agency_id:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    try:
+        return await refunds.quote_refund(invoice)
+    except refunds.RefundNotEligible as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.post("/billing/invoices/{invoice_id}/refund-request", status_code=201)
+async def create_refund_request(
+    invoice_id: int, req: RefundRequestCreate, user: CurrentUser = Depends(require_agency_admin)
+):
+    invoice = await repo.get_invoice(invoice_id)
+    if invoice is None or invoice["agency_id"] != user.agency_id:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    try:
+        quote = await refunds.quote_refund(invoice)
+    except refunds.RefundNotEligible as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    try:
+        created = await repo.create_refund_request(
+            invoice_id=invoice_id, agency_id=user.agency_id, requested_by=user.id, reason=req.reason, quote=quote,
+        )
+    except asyncpg.UniqueViolationError:
+        raise HTTPException(status_code=409, detail="There's already a pending refund request for this invoice.")
+    try:
+        agency = await repo.get_agency(user.agency_id)
+        if agency:
+            await notifications.notify_refund_requested(created, agency)
+    except Exception:  # noqa: BLE001 — the request is already saved; a notification failure must not fail this call
+        logger.exception("refund request admin notification failed for request_id=%s", created["id"])
+    return created
+
+
+@router.get("/billing/refund-requests")
+async def list_own_refund_requests(user: CurrentUser = Depends(require_agency_user)):
+    rows, total = await repo.list_refund_requests(agency_id=user.agency_id, limit=50)
+    # Same reconciliation pattern as GET /billing's invoice sync — checks
+    # the real gateway status for any request still 'processing' every
+    # time this loads, so the agency sees 'refunded'/'failed' the moment
+    # it's actually true without needing an admin to have separately
+    # clicked "check status" first. Read-only from the agency's point of
+    # view (no decision is made here, just observing what already happened).
+    reconciled = False
+    for r in rows:
+        if r["status"] == "processing":
+            updated = await refunds.sync_refund_request(r["id"])
+            if updated["status"] != "processing":
+                reconciled = True
+                if updated["status"] in ("refunded", "failed"):
+                    try:
+                        agency = await repo.get_agency(updated["agency_id"])
+                        if agency:
+                            await notifications.notify_refund_status(updated, agency, status=updated["status"])
+                    except Exception:  # noqa: BLE001 — the status transition already committed
+                        logger.exception("refund status notification failed for request_id=%s", updated["id"])
+    if reconciled:
+        rows, total = await repo.list_refund_requests(agency_id=user.agency_id, limit=50)
+    return {"requests": rows, "total": total}
 
 
 @router.post("/billing/invoices/{invoice_id}/cancel")
@@ -765,6 +929,11 @@ async def request_whatsapp_setup(req: WhatsAppRequestCreate, user: CurrentUser =
     queue and connects the number on the agency's behalf (see
     routers/admin.py), which also marks this request fulfilled."""
     request = await repo.create_whatsapp_setup_request(user.agency_id, req.note)
+    if request["is_new"]:
+        try:
+            await notifications.notify_whatsapp_setup_requested(request)
+        except Exception:  # noqa: BLE001 — the request is already saved; a notification failure must not fail this call
+            logger.exception("WhatsApp setup request admin notification failed for agency_id=%s", user.agency_id)
     return request
 
 

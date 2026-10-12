@@ -77,6 +77,7 @@ export const INVOICE_STATUS_META: Record<InvoiceStatus, { label: string; tone: B
   pending: { label: "Awaiting payment", tone: "warning" },
   paid: { label: "Paid", tone: "success" },
   cancelled: { label: "Cancelled", tone: "neutral" },
+  refunded: { label: "Refunded", tone: "info" },
 };
 
 export function InvoiceStatusBadge({ status }: { status: InvoiceStatus }) {

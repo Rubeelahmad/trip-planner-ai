@@ -19,15 +19,15 @@
  * to the AI planner instead, since no single search page shows a
  * combined result.
  */
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { Bell, BedDouble, Flame, Plane, Sparkles, Star, TrendingDown, TrendingUp } from "lucide-react";
+import { Bell, BedDouble, Flame, Map, Plane, Sparkles, Star, TrendingDown, TrendingUp } from "lucide-react";
 import { useTenant } from "@/components/portal/TenantProvider";
 import { CarrierMark } from "@/components/portal/search/FlightCard";
 import { hotelRating } from "@/components/portal/search/HotelCard";
 import { publicApi, type PopularFlightRoute, type PopularHotelCity, type PopularTripDestination } from "@/lib/b2bApi";
 import type { FlightOfferOption, HotelOfferOption } from "@/lib/api";
-import { formatPrice } from "@/lib/format";
+import { useFormatPrice } from "@/lib/useFormatPrice";
 import { Button, Field, Input, Modal } from "@/components/ui";
 import PhoneInput from "@/components/ui/PhoneInput";
 import { getStoredLeadInfo, isValidEmail } from "@/lib/leadInfo";
@@ -295,6 +295,7 @@ interface FlightPreview {
 }
 
 function FlightPreviewCard({ preview, onNotify }: { preview: FlightPreview; onNotify: () => void }) {
+  const fmtPrice = useFormatPrice();
   const { route, cheapest, href } = preview;
   const first = cheapest?.itineraries[0]?.segments[0];
   const amount = cheapest ? toAmount(cheapest.price) : null;
@@ -330,7 +331,7 @@ function FlightPreviewCard({ preview, onNotify }: { preview: FlightPreview; onNo
       <div className="mt-3 flex items-end justify-between border-t border-border pt-3">
         <div>
           <p className="text-[11px] text-muted">From</p>
-          <p className="text-xl font-bold tabular-nums">{amount !== null ? formatPrice(amount, cheapest?.currency ?? "USD") : "—"}</p>
+          <p className="text-xl font-bold tabular-nums">{amount !== null ? fmtPrice(amount, cheapest?.currency ?? "USD") : "—"}</p>
         </div>
         <span className="text-xs font-semibold text-brand transition group-hover:underline">View flights →</span>
       </div>
@@ -465,6 +466,7 @@ function HotelThumb({ photoUrl, name }: { photoUrl?: string | null; name: string
 }
 
 function HotelPreviewCard({ preview, onNotify }: { preview: HotelPreview; onNotify: () => void }) {
+  const fmtPrice = useFormatPrice();
   const { city, cheapest, href } = preview;
   const amount = cheapest ? toAmount(cheapest.price) : null;
   const rating = cheapest ? hotelRating(cheapest.rating) : null;
@@ -485,7 +487,7 @@ function HotelPreviewCard({ preview, onNotify }: { preview: HotelPreview; onNoti
         <div className="mt-2 flex items-end justify-between border-t border-border pt-3">
           <div>
             <p className="text-[11px] text-muted">From</p>
-            <p className="text-xl font-bold tabular-nums">{amount !== null ? formatPrice(amount, cheapest?.currency ?? "USD") : "—"}</p>
+            <p className="text-xl font-bold tabular-nums">{amount !== null ? fmtPrice(amount, cheapest?.currency ?? "USD") : "—"}</p>
           </div>
           {rating !== null && (
             <span className="flex items-center gap-1 text-xs font-semibold text-muted">
@@ -558,6 +560,7 @@ export function PopularHotelsCarousel({ cities }: { cities: PopularHotelCity[] |
  * clicking through pins one at a time. Hovering/clicking syncs the map
  * (see PopularDestinationsMapSection's selectedId). */
 function DestinationListRow({ pin, selected, onHover, onSelect }: { pin: DestinationPin; selected: boolean; onHover: () => void; onSelect: () => void }) {
+  const fmtPrice = useFormatPrice();
   const amount = toAmount(pin.price);
   const rating = pin.reviewScore ?? (pin.rating ? Number.parseFloat(pin.rating) : null);
 
@@ -583,7 +586,7 @@ function DestinationListRow({ pin, selected, onHover, onSelect }: { pin: Destina
           {pin.trending && <Flame className="h-3 w-3 shrink-0 text-warning" />}
         </span>
         <span className="flex items-center gap-2 text-xs text-muted">
-          {amount !== null && <span className="font-semibold tabular-nums text-foreground">{formatPrice(amount, pin.currency || "USD")}</span>}
+          {amount !== null && <span className="font-semibold tabular-nums text-foreground">{fmtPrice(amount, pin.currency || "USD")}</span>}
           {rating !== null && Number.isFinite(rating) && (
             <span className="flex items-center gap-0.5">
               <Star className="h-3 w-3 fill-warning text-warning" />
@@ -630,32 +633,77 @@ function pinsFrom(cities: PopularHotelCity[], tenantHref: (path: string) => stri
 export function PopularDestinationsMapSection({ cities }: { cities: PopularHotelCity[] | null }) {
   const tenant = useTenant();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Bumps a destination to the top of the sidebar stack — set from a MAP
+  // pin hover/click (and from an explicit list click), but deliberately
+  // NOT from merely hovering a list row: reordering the list out from
+  // under the cursor the moment it's hovered would make the row jump away
+  // before it can be read or clicked.
+  const [recentId, setRecentId] = useState<string | null>(null);
 
   const pins = cities === null ? null : pinsFrom(cities, tenant.href);
+  const orderedPins = useMemo(() => {
+    if (!pins || !recentId) return pins;
+    const index = pins.findIndex((p) => p.id === recentId);
+    if (index <= 0) return pins;
+    const rest = [...pins];
+    const [recent] = rest.splice(index, 1);
+    return [recent, ...rest];
+  }, [pins, recentId]);
 
+  // Unlike the other three carousels (which only need a route/city NAME to
+  // show something), a map pin needs real latitude/longitude — data that's
+  // only available from a genuine hotel search result, never the mock
+  // fallback used while Duffel Stays access is pending (see
+  // app/tools/hotels.py). So this section empties out far more easily
+  // than the others in that situation, and showing its header with
+  // nothing underneath reads as broken rather than "nothing to show yet"
+  // — the caller (the Popular Searches page) renders this section's own
+  // header alongside it (not above it, unconditionally) for exactly this
+  // reason, so both disappear together.
   if (pins && pins.length === 0) return null;
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-      <div className="h-72 overflow-hidden rounded-2xl border border-border sm:h-96">
+    <div>
+      <h2 className="mb-4 flex items-center gap-1.5 text-sm font-bold">
+        <Map className="h-4 w-4 text-brand" />
+        Popular destinations
+      </h2>
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <div className="h-72 rounded-2xl border border-border sm:h-96">
         {pins === null ? (
-          <div className="h-full w-full animate-pulse bg-foreground/4" />
+          <div className="h-full w-full animate-pulse rounded-2xl bg-foreground/4" />
         ) : (
-          <PopularDestinationsMapLazy pins={pins} selectedId={selectedId} onSelect={setSelectedId} className="h-full w-full" />
+          <PopularDestinationsMapLazy
+            pins={pins}
+            selectedId={selectedId}
+            onSelect={(id) => {
+              setSelectedId(id);
+              setRecentId(id);
+            }}
+            onHover={(id) => {
+              setSelectedId(id);
+              setRecentId(id);
+            }}
+            className="h-full w-full"
+          />
         )}
       </div>
       <div className="max-h-72 space-y-1 overflow-y-auto rounded-2xl border border-border bg-surface p-2 sm:max-h-96">
-        {pins === null
+        {orderedPins === null
           ? [0, 1, 2].map((i) => <div key={i} className="h-16 animate-pulse rounded-xl bg-foreground/4" />)
-          : pins.map((pin) => (
+          : orderedPins.map((pin) => (
               <DestinationListRow
                 key={pin.id}
                 pin={pin}
                 selected={pin.id === selectedId}
                 onHover={() => setSelectedId(pin.id)}
-                onSelect={() => setSelectedId(pin.id)}
+                onSelect={() => {
+                  setSelectedId(pin.id);
+                  setRecentId(pin.id);
+                }}
               />
             ))}
+      </div>
       </div>
     </div>
   );
@@ -670,6 +718,7 @@ interface TripPreview {
 }
 
 function TripPreviewCard({ preview }: { preview: TripPreview }) {
+  const fmtPrice = useFormatPrice();
   const { origin, destination, meta, combo, href } = preview;
   const amount = combo?.total_price ?? null;
   const flight = combo?.flight;
@@ -712,7 +761,7 @@ function TripPreviewCard({ preview }: { preview: TripPreview }) {
                 <span className="truncate">{first?.carrier_name || "Flight"}</span>
               </span>
               <span className="shrink-0 font-semibold tabular-nums">
-                {flightAmount !== null ? formatPrice(flightAmount, flight.currency) : "—"}
+                {flightAmount !== null ? fmtPrice(flightAmount, flight.currency) : "—"}
               </span>
             </div>
           )}
@@ -722,7 +771,7 @@ function TripPreviewCard({ preview }: { preview: TripPreview }) {
                 {hotel.name} · {nights} night{nights === 1 ? "" : "s"}
               </span>
               <span className="shrink-0 font-semibold tabular-nums">
-                {hotelAmount !== null ? formatPrice(hotelAmount, hotel.currency ?? "USD") : "—"}
+                {hotelAmount !== null ? fmtPrice(hotelAmount, hotel.currency ?? "USD") : "—"}
               </span>
             </div>
           )}
@@ -732,7 +781,7 @@ function TripPreviewCard({ preview }: { preview: TripPreview }) {
       <div className="mt-3 flex items-end justify-between border-t border-border pt-3">
         <div>
           <p className="text-[11px] text-muted">Combined from</p>
-          <p className="text-xl font-bold tabular-nums">{amount !== null ? formatPrice(amount, combo?.currency ?? "USD") : "—"}</p>
+          <p className="text-xl font-bold tabular-nums">{amount !== null ? fmtPrice(amount, combo?.currency ?? "USD") : "—"}</p>
         </div>
         <span className="text-xs font-semibold text-brand transition group-hover:underline">Plan with AI →</span>
       </div>

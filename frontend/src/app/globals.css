@@ -396,6 +396,49 @@ body {
   }
 }
 
+/* Popular Destinations map price-tag markers (PopularDestinationsMap.tsx)
+   — a continuous gentle bob plus an expanding pulse ring, so a pin reads
+   as "live"/in motion at a glance instead of a plain static price label.
+   `animation-delay` is set per-marker inline (staggered by pin index) so
+   a cluster of pins doesn't bob in robotic unison. */
+@keyframes map-pin-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes map-pin-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--brand) 45%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 9px color-mix(in oklab, var(--brand) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--brand) 0%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .map-pin-live {
+    animation:
+      map-pin-float 2.6s ease-in-out infinite,
+      map-pin-pulse 2.2s ease-out infinite;
+  }
+}
+
+.pin-glyph-brand path {
+  fill: var(--brand);
+}
+
+.pin-glyph-muted path {
+  fill: color-mix(in oklab, var(--foreground) 55%, transparent);
+}
+
 /* The delayed lead-capture popup (RequireLeadInfo.tsx renders the page
    normally and only opens this after ~15s) uses LeadCaptureModal's
    `assemble` variant — the backdrop fades in, the card itself scales up,

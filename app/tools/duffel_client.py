@@ -10,6 +10,7 @@ separate flag to set.
 import httpx
 
 from app.config import settings
+from app.platform import cache
 
 _BASE_HEADERS = {
     "Duffel-Version": "v2",
@@ -71,6 +72,15 @@ async def suggest_places(query: str, limit: int = 8) -> list[dict]:
     return results
 
 
+# A city's IATA code/coordinates don't change — a long TTL here is pure
+# upside: it cuts the single most repeated Duffel call in the whole app
+# (every hotel search that falls back to mock data re-resolves the same
+# city's coordinates from scratch; see hotels.py's _mock_hotels, which
+# runs on every request while Duffel Stays access is pending) down to
+# roughly one real lookup per city ever, instead of one per request.
+_PLACE_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
+
+
 async def resolve_place(query: str) -> dict | None:
     """Resolves free-text ("Dubai", "Heathrow") to an IATA code + lat/lon
     via Duffel's Places Suggestions API — used by both flights.py (just
@@ -91,9 +101,17 @@ async def resolve_place(query: str) -> dict | None:
     changing which iata_code/name this resolves to — is what makes a
     plain city name usable as a map pin/Stays search location instead of
     silently resolving to "no coordinates" for every ordinary city."""
+    cache_key = f"place:{query.strip().lower()}"
+    cached = await cache.get_json(cache_key)
+    if cached is not None:
+        return cached or None
+
     data = await duffel_get("/places/suggestions", {"query": query})
     results = data.get("data") or []
     if not results:
+        # Cached too (short-lived) — a typo'd/unresolvable query would
+        # otherwise cost a full Duffel round-trip on every single call.
+        await cache.set_json(cache_key, {}, ttl_seconds=60 * 10)
         return None
     best = results[0]
     latitude, longitude = best.get("latitude"), best.get("longitude")
@@ -101,9 +119,11 @@ async def resolve_place(query: str) -> dict | None:
         with_coords = next((r for r in results if r.get("latitude") is not None), None)
         if with_coords:
             latitude, longitude = with_coords.get("latitude"), with_coords.get("longitude")
-    return {
+    resolved = {
         "iata_code": best.get("iata_code") or best.get("iata_city_code"),
         "latitude": latitude,
         "longitude": longitude,
         "name": best.get("name"),
     }
+    await cache.set_json(cache_key, resolved, ttl_seconds=_PLACE_CACHE_TTL_SECONDS)
+    return resolved

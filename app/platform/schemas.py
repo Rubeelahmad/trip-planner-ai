@@ -2,7 +2,7 @@
 repo layer (FastAPI serializes datetimes/Decimals), so only inputs — the
 part that needs validation — are modeled here."""
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -41,6 +41,15 @@ def _optional_phone(value: str | None) -> str | None:
     if not value:
         return None
     return _phone(value)
+
+
+def _optional_email(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    return _email(value)
 
 
 def _optional_url(value: str | None) -> str | None:
@@ -252,8 +261,21 @@ class AgencySettingsUpdate(BaseModel):
     brand_color: str | None = None
     logo_url: str | None = None
     default_language: Literal["en", "ar"] | None = None
+    notify_new_leads: bool | None = None
+    # Where the "new lead" email goes — falls back to contact_email in
+    # notifications.notify_new_lead when left blank.
+    lead_notification_email: str | None = Field(default=None, max_length=254)
+    # What currency travelers see prices in on this agency's planner —
+    # display-only conversion (see app/tools/currency.py), never changes
+    # what currency a booking actually charges.
+    display_currency: str | None = Field(default=None, min_length=3, max_length=3)
 
     _v_phone = field_validator("contact_phone")(classmethod(lambda cls, v: _optional_phone(v)))
+
+    @field_validator("display_currency")
+    @classmethod
+    def _v_display_currency(cls, v: str | None) -> str | None:
+        return v.upper() if v else v
 
     @field_validator("brand_color")
     @classmethod
@@ -266,6 +288,7 @@ class AgencySettingsUpdate(BaseModel):
 
     _v_website = field_validator("website")(classmethod(lambda cls, v: _optional_url(v)))
     _v_logo = field_validator("logo_url")(classmethod(lambda cls, v: _optional_url(v)))
+    _v_lead_email = field_validator("lead_notification_email")(classmethod(lambda cls, v: _optional_email(v)))
 
 
 class WhatsAppChannelConnect(BaseModel):
@@ -374,6 +397,11 @@ class AdminAgencyUpdate(BaseModel):
     enabled_features: dict[str, bool] | None = None
     plan_id: int | None = None
     clear_plan: bool = False
+    # Deliberately absent from AgencySettingsUpdate too — whether an agency
+    # can request refunds at all is an explicit allowlist only a super
+    # admin controls (see app/platform/routers/agency.py's refund
+    # endpoints, which check this before even quoting a refund).
+    refund_eligible: bool | None = None
 
     @field_validator("contact_email")
     @classmethod
@@ -411,6 +439,26 @@ class PasswordReset(BaseModel):
     new_password: str
 
     _v_password = field_validator("new_password")(classmethod(lambda cls, v: _password(v)))
+
+
+class ProfileUpdate(BaseModel):
+    """Self-service "my account" edit — see app/platform/repo.py's
+    _OWN_PROFILE_UPDATABLE for why this is deliberately narrower than
+    AdminAgencyUpdate/AgencySettingsUpdate (no email/role here)."""
+    full_name: str | None = Field(default=None, min_length=2, max_length=120)
+    avatar_url: str | None = None
+
+    _v_avatar = field_validator("avatar_url")(classmethod(lambda cls, v: _optional_url(v)))
+
+
+class ChangePasswordRequest(BaseModel):
+    """Changing your OWN password — unlike PasswordReset (an admin
+    resetting someone ELSE's), this requires proving you know the current
+    one, since being authenticated alone isn't proof of that."""
+    current_password: str
+    new_password: str
+
+    _v_new_password = field_validator("new_password")(classmethod(lambda cls, v: _password(v)))
 
 
 class PackageReview(BaseModel):
@@ -557,10 +605,15 @@ class DemoRequestCreate(BaseModel):
     email: str
     phone: str = Field(min_length=5, max_length=40)
     agency_name: str | None = Field(default=None, max_length=120)
-    # Checkbox labels chosen client-side (e.g. "Mon–Fri mornings") — a
-    # fixed, small set enforced here so this can't become an arbitrary
-    # unbounded array.
+    # Legacy checkbox labels (e.g. "Mon–Fri mornings") — the form no longer
+    # collects these (see preferred_at below) but the field stays accepted,
+    # defaulting empty, so nothing breaks if an older client ever sends it.
     preferred_slots: list[str] = Field(default_factory=list, max_length=10)
+    # The actual calendar+time slot picked client-side, in UTC — see
+    # notifications.py, which turns this into a one-click Google Calendar
+    # (and therefore Google Meet) invite link for whoever reviews the
+    # request. None means the visitor skipped picking a time.
+    preferred_at: datetime | None = None
     timezone: str | None = Field(default=None, max_length=60)
     notes: str | None = Field(default=None, max_length=1000)
 
@@ -571,6 +624,20 @@ class DemoRequestCreate(BaseModel):
     @classmethod
     def _v_slots(cls, v: list[str]) -> list[str]:
         return [s.strip()[:60] for s in v if s.strip()]
+
+    @field_validator("preferred_at")
+    @classmethod
+    def _v_preferred_at(cls, v: datetime | None) -> datetime | None:
+        if v is None:
+            return None
+        if v.tzinfo is None:
+            v = v.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        if v < now - timedelta(minutes=5):
+            raise ValueError("Pick a time in the future.")
+        if v > now + timedelta(days=90):
+            raise ValueError("Pick a time within the next 90 days.")
+        return v
 
 
 class PriceAlertCreate(BaseModel):
@@ -590,3 +657,37 @@ class PriceAlertCreate(BaseModel):
 
     _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
     _v_phone = field_validator("phone")(classmethod(lambda cls, v: _optional_phone(v)))
+
+
+class ProviderStatusUpdate(BaseModel):
+    """Platform-wide kill switch for a third-party provider (e.g. Duffel
+    Stays) — see repo.set_provider_status / app/tools/hotels.py."""
+    enabled: bool
+    message: str | None = Field(default=None, max_length=300)
+
+
+class PaymentGatewayUpdate(BaseModel):
+    """Which payment gateway new agency checkouts use — see
+    repo.set_primary_payment_gateway."""
+    primary: Literal["stripe", "paddle"]
+
+
+class RefundRequestCreate(BaseModel):
+    """An agency asking to refund one of its own paid invoices — see
+    app/platform/refunds.py for eligibility and the amount calculation."""
+    reason: str = Field(min_length=10, max_length=500)
+
+
+class RefundReview(BaseModel):
+    """A super admin approving or rejecting a pending refund request."""
+    note: str | None = Field(default=None, max_length=500)
+
+
+class RefundPolicyUpdate(BaseModel):
+    """Admin-togglable refund policy knobs — see repo.get_refund_fee_bps
+    (gateway pass-through), repo.get_refund_platform_fee_bps (Plan To
+    Travel's own service fee, separate from the gateway's), and
+    repo.get_refund_window_days."""
+    fee_bps: int = Field(ge=0, le=10_000)
+    platform_fee_bps: int = Field(ge=0, le=10_000)
+    window_days: int = Field(ge=1, le=365)

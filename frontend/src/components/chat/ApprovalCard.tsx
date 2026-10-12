@@ -17,6 +17,7 @@ import { HotelOptionsGrid } from "@/components/chat/HotelSelectionCard";
 import ItineraryView from "@/components/chat/ItineraryView";
 import LeadCaptureModal from "@/components/chat/LeadCaptureModal";
 import { useTenant } from "@/components/portal/TenantProvider";
+import { useFormatPrice } from "@/lib/useFormatPrice";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { getStoredLeadInfo, hasCompleteLeadInfo, setStoredLeadInfo, type LeadInfo } from "@/lib/leadInfo";
 
@@ -59,6 +60,7 @@ export default function ApprovalCard({
   const [enquireError, setEnquireError] = useState(false);
   const { data } = interrupt;
   const { agency } = useTenant();
+  const fmtPrice = useFormatPrice();
 
   const destination = interrupt.trip_request.destination;
   const totalPrice =
@@ -94,8 +96,9 @@ export default function ApprovalCard({
     setRevising(false);
   }
 
-  async function runDownload(lead: LeadInfo) {
+  async function runDownload(lead: LeadInfo): Promise<string | undefined> {
     setDownloading(true);
+    let pdfUrl: string | undefined;
     try {
       // jsPDF (and this whole builder) is sizeable and only ever needed the
       // moment someone actually downloads a plan — lazy-imported so it
@@ -106,20 +109,28 @@ export default function ApprovalCard({
         data,
         itinerary: interrupt.itinerary,
         travelerName: lead.name,
+        formatPrice: fmtPrice,
       });
       if (interrupt.trip_search_id != null) {
-        // Best-effort, fire-and-forget: uploads the same PDF to file
+        // Awaited (not fire-and-forget): uploads the same PDF to file
         // storage so it can be reopened later (e.g. from the agency's
-        // leads CRM) without regenerating it — never blocks or fails the
-        // download the traveler is actually waiting on.
-        void publicApi
-          .uploadItineraryPdf(interrupt.trip_search_id, pdfBlob)
-          .catch(() => undefined);
+        // leads CRM), and the resulting URL is passed into submitLead so
+        // the traveler also gets a backup "here's your itinerary" email —
+        // a small, fast upload, worth the brief wait for guaranteed
+        // delivery rather than racing it against the lead submission.
+        try {
+          const result = await publicApi.uploadItineraryPdf(interrupt.trip_search_id, pdfBlob);
+          pdfUrl = result.url;
+        } catch {
+          // Non-critical: the PDF already downloaded locally either way —
+          // the traveler just won't get the backup email this time.
+        }
       }
     } finally {
       setDownloading(false);
     }
     onDecision({ decision: "approve" });
+    return pdfUrl;
   }
 
   // Once we already have a complete, valid name/email/phone from earlier
@@ -164,9 +175,9 @@ export default function ApprovalCard({
     setCaptureMode(null);
 
     if (mode === "book") {
-      await runDownload(lead);
+      const pdfUrl = await runDownload(lead);
       try {
-        await submitLead({ ...lead, trip_search_id: interrupt.trip_search_id });
+        await submitLead({ ...lead, trip_search_id: interrupt.trip_search_id, pdf_url: pdfUrl });
       } catch {
         // Non-critical: the PDF already downloaded and the trip is approved
         // either way — a lead-persistence hiccup shouldn't look like a
@@ -239,9 +250,7 @@ export default function ApprovalCard({
                   interrupt.trip_request.duration_days === 1 ? t("approval.daySingular") : t("approval.dayPlural")
                 }`}
             {totalPrice != null && (
-              <span className="font-medium text-foreground">
-                · {currency} {totalPrice.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </span>
+              <span className="font-medium text-foreground">· {fmtPrice(totalPrice, currency || "USD")}</span>
             )}
           </p>
         )}

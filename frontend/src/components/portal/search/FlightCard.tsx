@@ -5,7 +5,7 @@ import clsx from "clsx";
 import { Plane } from "lucide-react";
 import type { FlightItinerary, FlightOfferOption } from "@/lib/api";
 import { Badge, Button, Skeleton } from "@/components/ui";
-import { formatPrice } from "@/lib/format";
+import { useFormatPrice } from "@/lib/useFormatPrice";
 import { CtaLink } from "@/components/portal/search/shared";
 import {
   adultsPhrase,
@@ -161,6 +161,7 @@ export default function FlightCard({
   planHref: string;
   onViewDetails: () => void;
 }) {
+  const fmtPrice = useFormatPrice();
   const amount = toAmount(offer.price);
   const roundTrip = offer.itineraries.length > 1;
   return (
@@ -180,7 +181,7 @@ export default function FlightCard({
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 md:w-56 md:flex-col md:flex-nowrap md:items-end md:justify-center md:border-l md:border-t-0 md:pl-5 md:pt-0">
           <div className="md:text-right">
             <p className="text-2xl font-bold tracking-tight tabular-nums">
-              {amount === null ? "Price on request" : formatPrice(amount, offer.currency)}
+              {amount === null ? "Price on request" : fmtPrice(amount, offer.currency)}
             </p>
             <p className="text-xs text-muted">
               total · {adultsPhrase(adults)}

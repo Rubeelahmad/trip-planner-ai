@@ -307,6 +307,9 @@ export async function submitLead(lead: {
   email: string;
   phone: string;
   trip_search_id?: number | null;
+  /** Set once the itinerary PDF upload has actually finished — lets the
+   * backend email the traveler a durable backup link to it. */
+  pdf_url?: string;
 }): Promise<{ lead_id: number }> {
   const res = await fetchJson("/api/leads", {
     method: "POST",

@@ -5,6 +5,9 @@
 import { jsPDF } from "jspdf";
 import { flattenStrayTables, looksLikeStructuredItinerary, parseItinerary } from "@/lib/itinerary";
 import type { TripData, TripRequestData } from "@/lib/chatApi";
+import { formatPrice as formatPriceRaw } from "@/lib/format";
+
+type PriceFormatter = (amount: number | string | null | undefined, currency?: string) => string;
 
 const BRAND: [number, number, number] = [214, 19, 108];
 const BRAND_DARK: [number, number, number] = [176, 14, 88];
@@ -345,11 +348,16 @@ export function buildTripPdf({
   data,
   itinerary,
   travelerName,
+  formatPrice = formatPriceRaw,
 }: {
   tripRequest?: TripRequestData | null;
   data?: TripData | null;
   itinerary?: string | null;
   travelerName?: string | null;
+  /** Defaults to the plain, unconverted formatter — pass useFormatPrice()'s
+   * return value from the calling component to show prices in the
+   * agency's display currency instead (see lib/useFormatPrice.ts). */
+  formatPrice?: PriceFormatter;
 }): jsPDF {
   const pdf = new PdfBuilder();
   const destination = sanitizePdfText(tripRequest?.destination || "Your trip");
@@ -413,7 +421,10 @@ export function buildTripPdf({
     pdf.withAccentBar(BRAND, () => {
       offers.slice(0, 6).forEach((offer) => {
         const labels = pickLabels(offer);
-        const priceLabel = sanitizePdfText(`${offer.currency} ${offer.price}`);
+        const amount = Number(offer.price);
+        const priceLabel = sanitizePdfText(
+          Number.isNaN(amount) ? `${offer.currency} ${offer.price}` : formatPrice(amount, offer.currency)
+        );
         pdf.doc.setFont("helvetica", "bold");
         pdf.doc.setFontSize(13);
         pdf.doc.setTextColor(...INK);
@@ -459,9 +470,14 @@ export function buildTripPdf({
           pdf.ratingDots(pdf.marginX, pdf.y - 3, rating);
           pdf.y += 10;
         }
-        const line = [hotel.room_type, hotel.price ? `${hotel.currency ?? ""} ${hotel.price}`.trim() : null]
-          .filter(Boolean)
-          .join("   ");
+        const hotelAmount = hotel.price ? Number(hotel.price) : null;
+        const hotelPriceLabel =
+          hotelAmount !== null && !Number.isNaN(hotelAmount)
+            ? formatPrice(hotelAmount, hotel.currency || "USD")
+            : hotel.price
+              ? `${hotel.currency ?? ""} ${hotel.price}`.trim()
+              : null;
+        const line = [hotel.room_type, hotelPriceLabel].filter(Boolean).join("   ");
         pdf.body(line, { muted: true });
         pdf.spacer(10);
       });

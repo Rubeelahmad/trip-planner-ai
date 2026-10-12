@@ -9,7 +9,7 @@ import { useId, useMemo } from "react";
 import { MapContainer, Marker, Popup, TileLayer, useMap } from "react-leaflet";
 import L from "leaflet";
 import clsx from "clsx";
-import { formatPrice } from "@/lib/format";
+import { useFormatPrice } from "@/lib/useFormatPrice";
 import { toAmount } from "@/components/portal/search/utils";
 
 export interface MapPin {
@@ -21,9 +21,9 @@ export interface MapPin {
   longitude: number;
 }
 
-function priceIcon(pin: MapPin, selected: boolean): L.DivIcon {
+function priceIcon(pin: MapPin, selected: boolean, fmtPrice: ReturnType<typeof useFormatPrice>): L.DivIcon {
   const amount = toAmount(pin.price);
-  const label = amount === null ? "—" : formatPrice(amount, pin.currency || "USD").replace(/\.00$/, "");
+  const label = amount === null ? "—" : fmtPrice(amount, pin.currency || "USD").replace(/\.00$/, "");
   return L.divIcon({
     className: "",
     html: `<div class="${clsx(
@@ -69,6 +69,7 @@ export default function HotelMap({
   // leaves the map area blank. See PopularDestinationsMap.tsx for the
   // same fix with the full explanation.
   const mapInstanceKey = useId();
+  const fmtPrice = useFormatPrice();
 
   if (valid.length === 0) {
     return (
@@ -97,7 +98,7 @@ export default function HotelMap({
           <Marker
             key={pin.id}
             position={[pin.latitude, pin.longitude]}
-            icon={priceIcon(pin, pin.id === selectedId)}
+            icon={priceIcon(pin, pin.id === selectedId, fmtPrice)}
             eventHandlers={onSelect ? { click: () => onSelect(pin.id) } : undefined}
           >
             <Popup>{pin.name}</Popup>
