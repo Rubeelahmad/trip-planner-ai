@@ -5,6 +5,7 @@ import { CheckCircle2, Eye, EyeOff, KeyRound, Mail, UserPlus, UserRound, Wand2 }
 import { Button, ErrorNotice, Field, Input, Modal, Select } from "@/components/ui";
 import { useMutation } from "@/lib/useApi";
 import { agencyApi, type TeamMember } from "@/lib/b2bApi";
+import { getSiteUrl } from "@/lib/siteUrl";
 import { CopyTextButton, isValidEmail } from "@/components/agency/manage/shared";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
@@ -110,8 +111,7 @@ export default function AddMemberModal({
   };
 
   if (created) {
-    const origin = typeof window !== "undefined" ? window.location.origin : "";
-    const loginUrl = `${origin}/login`;
+    const loginUrl = `${getSiteUrl()}/login`;
     const details = [
       t("team.signInToDashboard"),
       `${t("team.signInPagePrefix")} ${loginUrl}`,

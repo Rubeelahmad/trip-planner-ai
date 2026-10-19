@@ -37,6 +37,7 @@ import {
   writeSession,
 } from "@/components/portal/search/utils";
 import { stashSelectedHotel } from "@/components/portal/search/detailStorage";
+import DatePicker from "@/components/portal/search/DatePicker";
 
 // --- model ---------------------------------------------------------------------------------
 
@@ -293,6 +294,7 @@ export default function HotelsView() {
   return (
     <div className="flex-1">
       <SearchHero
+        scene="city"
         icon={BedDouble}
         eyebrow="Hotels"
         title="Find a place to stay"
@@ -325,13 +327,13 @@ export default function HotelsView() {
 
               <div className="grid grid-cols-2 gap-2 sm:col-span-2 lg:col-span-1">
                 <SearchField id={FIELD_IDS.checkIn} label="Check-in" icon={CalendarDays} error={errors.checkIn}>
-                  <input
+                  <DatePicker
                     {...fieldA11y(FIELD_IDS.checkIn, errors.checkIn)}
-                    type="date"
-                    className={BOX_CONTROL}
                     value={form.checkIn}
                     min={today}
-                    onChange={(e) => changeCheckIn(e.target.value)}
+                    rangeFrom={form.checkIn}
+                    rangeTo={form.checkOut}
+                    onChange={changeCheckIn}
                   />
                 </SearchField>
                 <SearchField
@@ -341,13 +343,13 @@ export default function HotelsView() {
                   error={errors.checkOut}
                   hint={nights > 0 ? <span className="tabular-nums">{plural(nights, "night")}</span> : undefined}
                 >
-                  <input
+                  <DatePicker
                     {...fieldA11y(FIELD_IDS.checkOut, errors.checkOut)}
-                    type="date"
-                    className={BOX_CONTROL}
                     value={form.checkOut}
                     min={minCheckOut}
-                    onChange={(e) => setField("checkOut", e.target.value)}
+                    rangeFrom={form.checkIn}
+                    rangeTo={form.checkOut}
+                    onChange={(v) => setField("checkOut", v)}
                   />
                 </SearchField>
               </div>

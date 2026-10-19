@@ -113,8 +113,9 @@ export default function AdminPackagesPage() {
           value={tab}
           onChange={setTab}
           options={PACKAGE_TABS.map((t) => ({ value: t.value, label: t.label, count: data ? counts[t.value] : undefined }))}
+          className="min-w-0"
         />
-        <div className="w-full lg:w-72">
+        <div className="min-w-0 w-full lg:w-72">
           <Input
             icon={Search}
             type="search"

@@ -1,21 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import clsx from "clsx";
 import {
-  ArrowLeftRight,
   ArrowRight,
-  ArrowUpDown,
-  CalendarCheck,
-  CalendarDays,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Plane,
-  PlaneLanding,
-  PlaneTakeoff,
+  Radar,
+  Route,
   SearchX,
-  Users,
+  ShieldCheck,
 } from "lucide-react";
 import { publicApi, type FlightSearchResult } from "@/lib/b2bApi";
 import type { FlightOfferOption } from "@/lib/api";
@@ -24,23 +20,18 @@ import { useTenant } from "@/components/portal/TenantProvider";
 import { Button, Card, EmptyState, ErrorNotice } from "@/components/ui";
 import FlightCard, { FlightCardSkeleton, offerMinutes } from "@/components/portal/search/FlightCard";
 import TripComboCard from "@/components/portal/search/TripComboCard";
-import AirportAutocomplete from "@/components/portal/search/AirportAutocomplete";
+import { FlightSearchForm, paramsFromForm, type FlightForm, type FlightParams } from "@/components/portal/search/FlightSearchForm";
 import {
-  BOX_CONTROL,
   PlanWithAiCard,
   ResultsHeader,
   SampleNote,
   SearchCard,
-  SearchField,
   SearchHero,
-  SearchSubmit,
-  fieldA11y,
 } from "@/components/portal/search/shared";
-import PassengersCabinPicker, { type PassengerMix } from "@/components/portal/search/PassengersCabinPicker";
+import { CABIN_LABELS, type PassengerMix } from "@/components/portal/search/PassengersCabinPicker";
 import {
   addDaysYmd,
-  adultsPhrase,
-  daysBetween,
+  travelersPhrase,
   isValidYmd,
   minutesOfDay,
   plannerPath,
@@ -51,7 +42,7 @@ import {
   tripDate,
   writeSession,
 } from "@/components/portal/search/utils";
-import { stashSelectedFlight } from "@/components/portal/search/detailStorage";
+import { stashSelectedFlight, syncTravelerDraftCounts } from "@/components/portal/search/detailStorage";
 import TimeRangeSlider from "@/components/portal/search/TimeRangeSlider";
 import FlightSearchHistoryPanel from "@/components/portal/search/FlightSearchHistoryPanel";
 import {
@@ -63,36 +54,11 @@ import {
 
 // --- model ---------------------------------------------------------------------------------
 
-interface FlightForm {
-  origin: string;
-  destination: string;
-  departure: string;
-  ret: string;
-  oneWay: boolean;
-  adults: number;
-  children: number;
-  infants: number;
-  cabinClass: PassengerMix["cabinClass"];
-}
-
-interface FlightParams {
-  origin: string;
-  destination: string;
-  departure_date: string;
-  return_date?: string;
-  adults: number;
-  children: number;
-  infants: number;
-  cabin_class: string;
-}
-
 interface LastSearch {
   params: FlightParams;
   data: FlightSearchResult;
 }
 
-type FieldKey = "origin" | "destination" | "departure" | "ret" | "adults";
-type FlightErrors = Partial<Record<FieldKey, string>>;
 type SortKey = "cheapest" | "priciest" | "shortest" | "longest";
 type StopsMax = "any" | "0" | "1" | "2";
 const DAY_MINUTES: [number, number] = [0, 23 * 60 + 59];
@@ -100,14 +66,7 @@ const PAGE_SIZE = 10;
 
 const STORAGE_PREFIX = "ptt_flight_search";
 
-const FIELD_IDS: Record<FieldKey, string> = {
-  origin: "flight-origin",
-  destination: "flight-destination",
-  departure: "flight-depart",
-  ret: "flight-return",
-  adults: "flight-adults",
-};
-const FIELD_ORDER: FieldKey[] = ["origin", "destination", "departure", "ret", "adults"];
+const ORIGIN_FIELD_ID = "flight-origin";
 
 const CABIN_CLASSES: PassengerMix["cabinClass"][] = ["economy", "premium_economy", "business", "first"];
 
@@ -122,6 +81,7 @@ function defaultForm(today: string): FlightForm {
     children: 0,
     infants: 0,
     cabinClass: "economy",
+    maxStops: 1,
   };
 }
 
@@ -151,6 +111,7 @@ function restore(storageKey: string, today: string): { form: FlightForm; last: L
     children,
     infants,
     cabinClass: CABIN_CLASSES.includes(f.cabinClass as PassengerMix["cabinClass"]) ? (f.cabinClass as PassengerMix["cabinClass"]) : "economy",
+    maxStops: f.maxStops === 0 || f.maxStops === 2 ? f.maxStops : 1,
   };
 
   const last = stored?.last;
@@ -182,58 +143,14 @@ function formFromSearchParams(sp: URLSearchParams, today: string): FlightForm | 
   const infants = clampInt(sp.get("infants"), 0, 0, adults);
   const cabinRaw = sp.get("cabin_class");
   const cabinClass = CABIN_CLASSES.includes(cabinRaw as PassengerMix["cabinClass"]) ? (cabinRaw as PassengerMix["cabinClass"]) : "economy";
-  return { origin: origin.slice(0, 80), destination: destination.slice(0, 80), departure, ret, oneWay, adults, children, infants, cabinClass };
+  const stopsRaw = sp.get("max_stops");
+  const maxStops: FlightForm["maxStops"] = stopsRaw === "0" ? 0 : stopsRaw === "2" ? 2 : 1;
+  return { origin: origin.slice(0, 80), destination: destination.slice(0, 80), departure, ret, oneWay, adults, children, infants, cabinClass, maxStops };
 }
 
 function clampInt(raw: string | null, fallback: number, min: number, max: number): number {
   const n = Number(raw);
   return raw !== null && Number.isInteger(n) && n >= min && n <= max ? n : fallback;
-}
-
-function paramsFromForm(f: FlightForm): FlightParams {
-  return {
-    origin: f.origin,
-    destination: f.destination,
-    departure_date: f.departure,
-    adults: f.adults,
-    children: f.children,
-    infants: f.infants,
-    cabin_class: f.cabinClass,
-    ...(f.oneWay ? {} : { return_date: f.ret }),
-  };
-}
-
-/** Mirrors the query validation of GET /api/public/flights/search. */
-function validate(form: FlightForm, today: string): FlightErrors {
-  const errors: FlightErrors = {};
-  const origin = form.origin.trim();
-  const destination = form.destination.trim();
-
-  if (!origin) errors.origin = "Where are you flying from?";
-  else if (origin.length < 2) errors.origin = "Enter at least 2 characters (a city or airport code).";
-  else if (origin.length > 80) errors.origin = "Keep it under 80 characters.";
-
-  if (!destination) errors.destination = "Where are you flying to?";
-  else if (destination.length < 2) errors.destination = "Enter at least 2 characters (a city or airport code).";
-  else if (destination.length > 80) errors.destination = "Keep it under 80 characters.";
-  else if (origin && origin.toLowerCase() === destination.toLowerCase())
-    errors.destination = "Pick a destination different from where you're leaving.";
-
-  if (!form.departure) errors.departure = "Pick a departure date.";
-  else if (!isValidYmd(form.departure)) errors.departure = "Enter a valid date.";
-  else if (form.departure < today) errors.departure = "Departure can't be in the past.";
-
-  if (!form.oneWay) {
-    if (!form.ret) errors.ret = "Pick a return date, or switch to one way.";
-    else if (!isValidYmd(form.ret)) errors.ret = "Enter a valid date.";
-    else if (isValidYmd(form.departure) && form.ret < form.departure) errors.ret = "Return must be on or after departure.";
-  }
-
-  const totalTravelers = form.adults + form.children + form.infants;
-  if (!Number.isInteger(form.adults) || form.adults < 1 || form.adults > 9) errors.adults = "Choose 1 to 9 adults.";
-  else if (form.infants > form.adults) errors.adults = "Each infant must travel with an adult.";
-  else if (totalTravelers > 9) errors.adults = "A maximum of 9 travelers can be searched at once.";
-  return errors;
 }
 
 function sortFlights(options: FlightOfferOption[], sort: SortKey): FlightOfferOption[] {
@@ -314,59 +231,13 @@ function filterFlights(options: FlightOfferOption[], f: FlightFilters): FlightOf
 }
 
 function flightPrompt(p: FlightParams): string {
-  const extras = [p.children > 0 ? plural(p.children, "child", "children") : "", p.infants > 0 ? plural(p.infants, "infant") : ""]
-    .filter(Boolean)
-    .join(" and ");
-  const who = `for ${adultsPhrase(p.adults)}${extras ? ` and ${extras}` : ""}`;
+  const who = `for ${travelersPhrase(p.adults, p.children, p.infants)}`;
   return p.return_date
     ? `Plan a trip from ${p.origin} to ${p.destination} from ${tripDate(p.departure_date)} to ${tripDate(p.return_date)} ${who}`
     : `Plan a trip from ${p.origin} to ${p.destination} departing ${tripDate(p.departure_date)} ${who}`;
 }
 
 // --- small controls ----------------------------------------------------------------------------
-
-function TripTypeSwitch({ oneWay, onChange }: { oneWay: boolean; onChange: (oneWay: boolean) => void }) {
-  const options = [
-    { value: false, label: "Round trip" },
-    { value: true, label: "One way" },
-  ];
-  return (
-    <div role="group" aria-label="Trip type" className="inline-flex rounded-full bg-foreground/5 p-1">
-      {options.map((opt) => {
-        const active = opt.value === oneWay;
-        return (
-          <button
-            key={opt.label}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(opt.value)}
-            className={clsx(
-              "rounded-full px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40",
-              active ? "bg-surface text-foreground shadow-sm" : "text-muted hover:text-foreground"
-            )}
-          >
-            {opt.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function SwapButton({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label="Swap origin and destination"
-      title="Swap origin and destination"
-      className="absolute bottom-0 right-4 z-10 flex h-9 w-9 translate-y-[calc(50%+5px)] items-center justify-center rounded-full border border-border bg-surface text-brand shadow-sm transition hover:border-brand hover:bg-brand hover:text-brand-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 sm:bottom-auto sm:right-0 sm:top-1/2 sm:translate-x-[calc(50%+5px)] sm:-translate-y-1/2"
-    >
-      <ArrowUpDown className="h-4 w-4 sm:hidden" />
-      <ArrowLeftRight className="hidden h-4 w-4 sm:block" />
-    </button>
-  );
-}
 
 // --- view ------------------------------------------------------------------------------------
 
@@ -381,9 +252,7 @@ export default function FlightsView() {
     if (urlForm) return { today, form: urlForm, last: null, autoSearch: true };
     return { today, ...restore(storageKey, today), autoSearch: false };
   });
-  const today = boot.today;
   const [form, setForm] = useState<FlightForm>(boot.form);
-  const [errors, setErrors] = useState<FlightErrors>({});
   const [last, setLast] = useState<LastSearch | null>(boot.last);
   const [pending, setPending] = useState<FlightParams | null>(null);
   const [sort, setSort] = useState<SortKey>("cheapest");
@@ -423,40 +292,6 @@ export default function FlightsView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function clearErrors(...keys: FieldKey[]) {
-    if (keys.some((k) => errors[k])) {
-      setErrors((prev) => {
-        const next = { ...prev };
-        for (const k of keys) delete next[k];
-        return next;
-      });
-    }
-  }
-
-  function setField<K extends keyof FlightForm>(key: K, value: FlightForm[K]) {
-    setForm((f) => ({ ...f, [key]: value }));
-    if (key !== "oneWay") clearErrors(key as FieldKey);
-    else clearErrors("ret");
-  }
-
-  function changeDeparture(value: string) {
-    setForm((f) => {
-      const next = { ...f, departure: value };
-      // Keep the trip length when the new departure overtakes the return.
-      if (isValidYmd(value) && isValidYmd(f.ret) && f.ret < value) {
-        const span = isValidYmd(f.departure) ? Math.max(daysBetween(f.departure, f.ret), 1) : 7;
-        next.ret = addDaysYmd(value, span);
-      }
-      return next;
-    });
-    clearErrors("departure", "ret");
-  }
-
-  function swap() {
-    setForm((f) => ({ ...f, origin: f.destination, destination: f.origin }));
-    clearErrors("origin", "destination");
-  }
-
   function revealResults() {
     requestAnimationFrame(() => {
       const el = resultsRef.current;
@@ -484,6 +319,10 @@ export default function FlightsView() {
       ret: snapshot.ret,
       oneWay: snapshot.oneWay,
       adults: snapshot.adults,
+      children: snapshot.children,
+      infants: snapshot.infants,
+      cabinClass: snapshot.cabinClass,
+      maxStops: snapshot.maxStops,
     });
     setHistory(getFlightSearchHistory(tenant.agencyKey));
   }
@@ -502,9 +341,8 @@ export default function FlightsView() {
   }, []);
 
   function applyHistoryEntry(entry: FlightSearchHistoryEntry) {
-    // History entries predate the children/infants/cabin class fields —
-    // re-running one always starts from a plain adults-only, economy mix,
-    // which the traveler can still adjust before searching.
+    // Older entries predate the children/infants/cabin class fields and
+    // fall back to an adults-only economy mix.
     const snapshot: FlightForm = {
       origin: entry.origin,
       destination: entry.destination,
@@ -512,12 +350,12 @@ export default function FlightsView() {
       ret: entry.ret,
       oneWay: entry.oneWay,
       adults: entry.adults,
-      children: 0,
-      infants: 0,
-      cabinClass: "economy",
+      children: entry.children ?? 0,
+      infants: entry.infants ?? 0,
+      cabinClass: (CABIN_CLASSES.includes(entry.cabinClass as FlightForm["cabinClass"]) ? entry.cabinClass : "economy") as FlightForm["cabinClass"],
+      maxStops: entry.maxStops === 0 || entry.maxStops === 2 ? entry.maxStops : 1,
     };
     setForm(snapshot);
-    setErrors({});
     void runSearch(paramsFromForm(snapshot), snapshot);
   }
 
@@ -526,135 +364,41 @@ export default function FlightsView() {
     setHistory([]);
   }
 
-  function handleSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (search.busy) return;
-    const errs = validate(form, todayYmd());
-    setErrors(errs);
-    const firstInvalid = FIELD_ORDER.find((k) => errs[k]);
-    if (firstInvalid) {
-      document.getElementById(FIELD_IDS[firstInvalid])?.focus();
-      return;
-    }
-    const snapshot: FlightForm = { ...form, origin: form.origin.trim(), destination: form.destination.trim() };
-    setForm(snapshot);
-    void runSearch(paramsFromForm(snapshot), snapshot);
-  }
-
   const agencyName = tenant.agency?.name;
 
   const searchForm = (
-    <form onSubmit={handleSubmit} noValidate aria-label="Search flights">
-      <div className="mb-3 flex items-center px-1">
-        <TripTypeSwitch oneWay={form.oneWay} onChange={(v) => setField("oneWay", v)} />
-      </div>
-
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_minmax(0,1.7fr)_auto]">
-        <div className="grid gap-2 sm:col-span-2 sm:grid-cols-2 lg:col-span-1">
-          <SearchField
-            id={FIELD_IDS.origin}
-            label="From"
-            icon={PlaneTakeoff}
-            error={errors.origin}
-            boxClassName="sm:pr-7"
-            adornment={<SwapButton onClick={swap} />}
-          >
-            <AirportAutocomplete
-              id={FIELD_IDS.origin}
-              value={form.origin}
-              onChange={(v) => setField("origin", v)}
-              error={errors.origin}
-              placeholder="City or airport, e.g. London"
-            />
-          </SearchField>
-          <SearchField
-            id={FIELD_IDS.destination}
-            label="To"
-            icon={PlaneLanding}
-            error={errors.destination}
-            boxClassName="sm:pl-7"
-          >
-            <AirportAutocomplete
-              id={FIELD_IDS.destination}
-              value={form.destination}
-              onChange={(v) => setField("destination", v)}
-              error={errors.destination}
-              placeholder="City or airport, e.g. JFK"
-            />
-          </SearchField>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2 sm:col-span-2 lg:col-span-1">
-          <SearchField id={FIELD_IDS.departure} label="Depart" icon={CalendarDays} error={errors.departure}>
-            <input
-              {...fieldA11y(FIELD_IDS.departure, errors.departure)}
-              type="date"
-              className={BOX_CONTROL}
-              value={form.departure}
-              min={today}
-              onChange={(e) => changeDeparture(e.target.value)}
-            />
-          </SearchField>
-          <SearchField id={FIELD_IDS.ret} label="Return" icon={CalendarCheck} error={errors.ret}>
-            {form.oneWay ? (
-              <button
-                type="button"
-                id={FIELD_IDS.ret}
-                onClick={() => setField("oneWay", false)}
-                className={clsx(BOX_CONTROL, "cursor-pointer text-left font-medium text-muted hover:text-brand")}
-              >
-                + Add return
-              </button>
-            ) : (
-              <input
-                {...fieldA11y(FIELD_IDS.ret, errors.ret)}
-                type="date"
-                className={BOX_CONTROL}
-                value={form.ret}
-                min={form.departure && isValidYmd(form.departure) ? form.departure : today}
-                onChange={(e) => setField("ret", e.target.value)}
-              />
-            )}
-          </SearchField>
-        </div>
-
-        <SearchField id={FIELD_IDS.adults} label="Travelers" icon={Users} error={errors.adults}>
-          <PassengersCabinPicker
-            id={FIELD_IDS.adults}
-            value={{ adults: form.adults, children: form.children, infants: form.infants, cabinClass: form.cabinClass }}
-            onChange={(mix) => {
-              setForm((f) => ({ ...f, adults: mix.adults, children: mix.children, infants: mix.infants, cabinClass: mix.cabinClass }));
-              clearErrors("adults");
-            }}
-          />
-        </SearchField>
-
-        <SearchSubmit busy={search.busy} />
-      </div>
-    </form>
+    <FlightSearchForm
+      form={form}
+      onFormChange={setForm}
+      onSubmit={(params, snapshot) => runSearch(params, snapshot)}
+      busy={search.busy}
+    />
   );
 
   return (
     <div className="flex-1">
-      {!last ? (
-        <SearchHero
-          icon={Plane}
-          eyebrow="Flights"
-          title="Find your flight"
-          subtitle={
-            agencyName
-              ? `Compare fares for your next trip, then let ${agencyName}'s AI planner build a day-by-day itinerary around the flight you like.`
-              : "Compare fares on any route, then turn the flight you like into a day-by-day itinerary with our AI trip planner."
-          }
-        >
-          <SearchCard>{searchForm}</SearchCard>
-          <FlightSearchHistoryPanel entries={history} onSelect={applyHistoryEntry} onClearAll={clearHistory} />
-        </SearchHero>
-      ) : (
-        <div className="mx-auto w-full max-w-6xl px-4 pt-6 sm:px-6">
-          {editOpen ? (
-            <SearchCard>
-              {searchForm}
+      <SearchHero
+        scene="flight"
+        compact={!!last}
+        icon={Plane}
+        highlights={[
+          { icon: Radar, label: "Live airline fares" },
+          { icon: Route, label: "Nonstop to multi-stop" },
+          { icon: ShieldCheck, label: "Fare rules shown upfront" },
+          { icon: Clock, label: "Hold fares where offered" },
+        ]}
+        eyebrow="Flights"
+        title="Find your flight"
+        subtitle={
+          agencyName
+            ? `Compare fares for your next trip, then let ${agencyName}'s AI planner build a day-by-day itinerary around the flight you like.`
+            : "Compare fares on any route, then turn the flight you like into a day-by-day itinerary with our AI trip planner."
+        }
+      >
+        {!last || editOpen ? (
+          <SearchCard>
+            {searchForm}
+            {last && (
               <button
                 type="button"
                 onClick={() => setEditOpen(false)}
@@ -662,32 +406,32 @@ export default function FlightsView() {
               >
                 Cancel
               </button>
-            </SearchCard>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setEditOpen(true)}
-              className="flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3 text-left shadow-sm transition hover:border-brand/40 hover:shadow-md"
-            >
-              <div className="min-w-0">
-                <p className="truncate text-sm font-bold">
-                  {last.params.origin} <ArrowRight className="inline h-3.5 w-3.5 text-brand" /> {last.params.destination}
-                </p>
-                <p className="text-xs text-muted">
-                  {last.params.return_date
-                    ? `${tripDate(last.params.departure_date)} – ${tripDate(last.params.return_date)}`
-                    : `${tripDate(last.params.departure_date)} · one way`}{" "}
-                  · {adultsPhrase(last.params.adults)}
-                </p>
-              </div>
-              <span className="pointer-events-none inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-semibold">
-                Edit search
-              </span>
-            </button>
-          )}
-          <FlightSearchHistoryPanel entries={history} onSelect={applyHistoryEntry} onClearAll={clearHistory} />
-        </div>
-      )}
+            )}
+          </SearchCard>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setEditOpen(true)}
+            className="flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/25 bg-white/10 px-4 py-3 text-start text-white shadow-lg shadow-black/20 backdrop-blur transition hover:border-white/50 hover:bg-white/15"
+          >
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold">
+                {last.params.origin} <ArrowRight className="inline h-3.5 w-3.5 text-[#ffd9a0]" /> {last.params.destination}
+              </p>
+              <p className="text-xs text-white/75">
+                {last.params.return_date
+                  ? `${tripDate(last.params.departure_date)} – ${tripDate(last.params.return_date)}`
+                  : `${tripDate(last.params.departure_date)} · one way`}{" "}
+                · {travelersPhrase(last.params.adults, last.params.children, last.params.infants)} · {CABIN_LABELS[last.params.cabin_class as keyof typeof CABIN_LABELS] ?? "Economy"}
+              </p>
+            </div>
+            <span className="pointer-events-none inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-full bg-white px-4 text-xs font-bold text-[#1a1424]">
+              Edit search
+            </span>
+          </button>
+        )}
+        <FlightSearchHistoryPanel entries={history} onSelect={applyHistoryEntry} onClearAll={clearHistory} />
+      </SearchHero>
 
       <section
         ref={resultsRef}
@@ -717,10 +461,13 @@ export default function FlightsView() {
             filters={filters}
             onFilters={setFilters}
             planHref={tenant.href(plannerPath(flightPrompt(last.params)))}
-            onChangeSearch={() => document.getElementById(FIELD_IDS.origin)?.focus()}
+            onChangeSearch={() => document.getElementById(ORIGIN_FIELD_ID)?.focus()}
             onViewDetails={(flight) => {
               stashSelectedFlight(tenant.agencyKey, { params: last.params, flight, allFlights: last.data.options });
-              router.push(tenant.href("/flights/details"));
+              syncTravelerDraftCounts(tenant.agencyKey, {
+                adults: last.params.adults, children: last.params.children, infants: last.params.infants,
+              });
+              router.push(tenant.href("/flights/fare-options"));
             }}
           />
         ) : (
@@ -932,7 +679,7 @@ function FlightResults({
   // A new route/dates/sort/filter combo should start back at page 1 — set
   // during render (comparing against the key we last saw), not an effect,
   // so there's no flash of the old page before React corrects it.
-  const resetKey = `${params.origin}|${params.destination}|${params.departure_date}|${params.return_date ?? ""}|${params.adults}|${sort}|${JSON.stringify(filters)}`;
+  const resetKey = `${params.origin}|${params.destination}|${params.departure_date}|${params.return_date ?? ""}|${params.adults}|${params.children}|${params.infants}|${sort}|${JSON.stringify(filters)}`;
   const [seenResetKey, setSeenResetKey] = useState(resetKey);
   if (resetKey !== seenResetKey) {
     setSeenResetKey(resetKey);
@@ -958,10 +705,14 @@ function FlightResults({
     </span>
   );
 
+  const found = data.total_found ?? data.options.length;
+  const nonstopFound = data.nonstop_found ?? 0;
+  const stopsLabel = params.max_stops === 0 ? "Nonstop only" : params.max_stops === 2 ? "Up to 2 stops" : null;
+
   if (data.options.length === 0) {
     return (
       <div className="space-y-4">
-        <ResultsHeader title={title} summary={`${dates} · ${adultsPhrase(params.adults)}`} />
+        <ResultsHeader title={title} summary={`${dates} · ${travelersPhrase(params.adults, params.children, params.infants)}`} />
         {data.sample && (
           <SampleNote>Showing sample fares — live airline prices appear once the flight data provider is connected.</SampleNote>
         )}
@@ -990,7 +741,11 @@ function FlightResults({
           title={title}
           summary={
             <span className="tabular-nums">
-              {plural(options.length, "flight")} · {dates} · {adultsPhrase(params.adults)}
+              <strong className="font-bold text-foreground">{plural(found, "flight")} found</strong>
+              {nonstopFound > 0 && params.max_stops !== 0 && ` · ${nonstopFound} nonstop`}
+              {stopsLabel && ` · ${stopsLabel}`}
+              {options.length !== found && ` · showing ${options.length}`}
+              {` · ${dates} · ${travelersPhrase(params.adults, params.children, params.infants)}`}
             </span>
           }
         />
@@ -1013,7 +768,7 @@ function FlightResults({
         ) : (
           <>
             <TripComboCard
-              key={`${params.destination}:${params.departure_date}:${params.return_date ?? ""}:${params.adults}`}
+              key={`${params.destination}:${params.departure_date}:${params.return_date ?? ""}:${params.adults}:${params.children}:${params.infants}`}
               // data.options arrives price-sorted from the API regardless
               // of the page's current sort — this is deliberately always
               // the true cheapest fare.
@@ -1028,7 +783,7 @@ function FlightResults({
             <ul ref={listTopRef} className="scroll-mt-28 space-y-3" aria-label="Flight options">
               {pageOptions.map((offer) => (
                 <li key={offer.option_id}>
-                  <FlightCard offer={offer} adults={params.adults} planHref={planHref} onViewDetails={() => onViewDetails(offer)} />
+                  <FlightCard offer={offer} adults={params.adults} childCount={params.children} infantCount={params.infants} planHref={planHref} onViewDetails={() => onViewDetails(offer)} />
                 </li>
               ))}
             </ul>

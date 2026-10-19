@@ -126,8 +126,9 @@ export default function AdminInvoicesPage() {
           value={activeTab}
           onChange={setTab}
           options={TABS.map((t) => ({ value: t.value, label: t.label, count: invoices ? counts[t.value] : undefined }))}
+          className="min-w-0"
         />
-        <div className="w-full lg:w-80">
+        <div className="min-w-0 w-full lg:w-80">
           <Input
             icon={Search}
             type="search"

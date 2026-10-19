@@ -10,11 +10,23 @@ export interface TripRequest {
   home_currency?: string;
 }
 
+/** Baggage INCLUDED in the fare for this leg (Duffel's
+ * segment.passengers[].baggages) — no weight is given by the API, only a
+ * type and a count, so none is displayed/invented here. Distinct from
+ * FlightOffer.baggage_services, which is PURCHASABLE extra baggage. */
+export interface IncludedBaggage {
+  type: string;
+  quantity: number;
+}
+
 export interface FlightSegment {
+  id?: string | null;
   from: string;
   to: string;
   from_country?: string | null;
   to_country?: string | null;
+  origin_terminal?: string | null;
+  destination_terminal?: string | null;
   departure: string;
   arrival: string;
   carrier: string;
@@ -22,6 +34,7 @@ export interface FlightSegment {
   carrier_logo_url?: string | null;
   flight_number: string;
   aircraft?: string | null;
+  included_baggage?: IncludedBaggage[];
 }
 
 export interface FlightItinerary {
@@ -46,6 +59,39 @@ export interface FlightOffer {
   fee_currency: string | null;
   passport_required: boolean;
   expires_at: string | null;
+  /** Whether Duffel requires this specific offer to be paid immediately
+   * — false only on offers that genuinely support "hold price & space,
+   * pay later" (see "Holding Orders and Paying Later" in Duffel's docs).
+   * Defaults true-shaped when absent (mock data never sets it). */
+  requires_instant_payment?: boolean;
+  payment_required_by?: string | null;
+  /** What a traveler will actually be charged — `price`/`currency` above
+   * stay the raw provider price (what book_flight's revalidation checks
+   * against), this is that same offer plus the booking agency's own
+   * markup (see booking_pricing.py). Absent outside an agency context
+   * (booking isn't possible there anyway) or for mock/sample data. */
+  customer_price?: string | null;
+  customer_currency?: string | null;
+  /** The fare/tax split behind `price` — for display only (Fare / Fare
+   * taxes / Total breakdown), never used in any calculation. */
+  base_price?: string | null;
+  tax_price?: string | null;
+  baggage_services?: BaggageService[];
+}
+
+/** Extra checked/carry-on baggage this specific offer supports (Duffel's
+ * `return_available_services` — the one ancillary it exposes this way;
+ * seat selection is a separate, unimplemented capability, never faked
+ * here). Fetched on demand at checkout via
+ * publicApi.flightOfferExtras, not bundled into the offer itself. */
+export interface BaggageService {
+  id: string;
+  price: string;
+  currency: string;
+  maximum_quantity: number;
+  baggage_type: string | null;
+  segment_ids: string[];
+  passenger_ids: string[];
 }
 
 export interface FlightsResult {
@@ -148,10 +194,16 @@ export interface TripResponse {
 
 export class ApiError extends Error {
   status?: number;
-  constructor(message: string, status?: number) {
+  /** Set when the backend's `detail` was a structured object rather than
+   * a plain string — e.g. book_flight's 409 "price changed" response
+   * also carries `new_total_amount`/`new_currency` for the caller to act
+   * on, not just a human-readable message. */
+  data?: Record<string, unknown>;
+  constructor(message: string, status?: number, data?: Record<string, unknown>) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.data = data;
   }
 }
 

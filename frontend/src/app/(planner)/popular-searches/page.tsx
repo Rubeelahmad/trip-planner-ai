@@ -1,12 +1,16 @@
 "use client";
 
-import { BedDouble, Plane, Sparkles } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { BedDouble, Flame, Loader2, Plane, Sparkles } from "lucide-react";
 import PortalShell from "@/components/portal/PortalShell";
 import RequireFeature from "@/components/portal/RequireFeature";
+import LazyMount from "@/components/portal/LazyMount";
+import { SearchHero } from "@/components/portal/search/shared";
 import {
   PopularDestinationsMapSection,
   PopularFlightsCarousel,
   PopularHotelsCarousel,
+  PopularSectionTitle,
   PopularTripsCarousel,
 } from "@/components/portal/PopularSearchCarousels";
 import { publicApi } from "@/lib/b2bApi";
@@ -30,7 +34,20 @@ import { useApi } from "@/lib/useApi";
  * search for the same cities on top of that. One fetch, one shared set of
  * previews, no per-section network calls at all. */
 export default function PopularSearchesPage() {
-  const { data, error, loading } = useApi(() => publicApi.popularSearches(), []);
+  const { data, error, loading, reload } = useApi(() => publicApi.popularSearches(), []);
+
+  // The server answers instantly with the cards and, when it has nothing
+  // built yet, fetches the live prices in the background (`pending`) —
+  // re-check a few times so the prices appear without a manual refresh.
+  const attempts = useRef(0);
+  useEffect(() => {
+    if (!data?.pending || attempts.current >= 8) return;
+    const timer = setTimeout(() => {
+      attempts.current += 1;
+      reload();
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [data, reload]);
   // null => still loading (rows show their skeleton); a request that's
   // settled with an error degrades to empty rows (same as a genuinely
   // empty result) rather than leaving every row stuck in "loading"
@@ -44,42 +61,67 @@ export default function PopularSearchesPage() {
     <PortalShell>
       <RequireFeature feature="popular_searches">
         <div className="flex-1">
-          <section className="border-b border-border bg-gradient-to-b from-brand/[0.06] to-transparent px-6 pb-10 pt-14 sm:pb-14 sm:pt-20">
-            <div className="mx-auto max-w-3xl text-center">
-              <h1 className="text-3xl font-bold tracking-tight sm:text-5xl">
-                Popular searches
-                <span className="text-brand"> right now</span>
-              </h1>
-              <p className="mx-auto mt-4 max-w-xl text-sm text-muted sm:text-base">
-                Routes and cities other travelers are searching for, with a real preview fare or
-                rate — pick one to jump straight into full results.
+          <SearchHero
+            scene="sunset"
+            icon={Flame}
+            eyebrow={
+              <>
+                <span className="relative flex h-2 w-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#4ade80] opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-[#4ade80]" />
+                </span>
+                Live from traveler searches
+              </>
+            }
+            title={
+              <>
+                Popular searches <em className="italic text-[#ffb3d4]">right now</em>
+              </>
+            }
+            subtitle="Routes and cities other travelers are searching for, with a real preview fare or rate — pick one to jump straight into full results."
+          >
+            {data?.pending && (
+              <p className="mb-4 inline-flex items-center gap-2 text-xs font-medium text-white/80" role="status">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                Fetching live prices…
               </p>
-            </div>
-          </section>
+            )}
+            {(flights?.length || hotels?.length || trips?.length) ? (
+              <div className="flex flex-wrap gap-2.5 text-xs font-semibold">
+                {[
+                  { icon: Plane, n: flights?.length ?? 0, label: "routes" },
+                  { icon: BedDouble, n: hotels?.length ?? 0, label: "cities" },
+                  { icon: Sparkles, n: trips?.length ?? 0, label: "trips" },
+                ]
+                  .filter((c) => c.n > 0)
+                  .map((c) => (
+                    <span key={c.label} className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3.5 py-1.5 backdrop-blur">
+                      <c.icon className="h-3.5 w-3.5 text-[#ffd9a0]" />
+                      <span className="tabular-nums">{c.n}</span> {c.label}
+                    </span>
+                  ))}
+              </div>
+            ) : null}
+          </SearchHero>
 
-          <section className="mx-auto max-w-5xl space-y-10 px-6 py-10">
-            <div>
-              <h2 className="mb-4 flex items-center gap-1.5 text-sm font-bold">
-                <Plane className="h-4 w-4 text-brand" />
-                Popular flights
-              </h2>
+          <section className="mx-auto max-w-6xl space-y-14 px-4 py-10 sm:px-6 sm:py-12">
+            <div className="rounded-[2rem] border border-border bg-surface/95 p-6 shadow-xl shadow-black/10 backdrop-blur sm:p-8">
+              <PopularSectionTitle icon={Plane} title="Popular flights" subtitle="Cheapest preview fare per route" />
               <PopularFlightsCarousel routes={flights} />
             </div>
 
             <div>
-              <h2 className="mb-4 flex items-center gap-1.5 text-sm font-bold">
-                <BedDouble className="h-4 w-4 text-brand" />
-                Popular hotels
-              </h2>
-              <PopularHotelsCarousel cities={hotels} />
+              <PopularSectionTitle icon={BedDouble} title="Popular hotels" subtitle="Top-searched cities with a real nightly rate" />
+              <LazyMount minHeight={330} once={false}>
+                <PopularHotelsCarousel cities={hotels} />
+              </LazyMount>
             </div>
 
             <div>
-              <h2 className="mb-4 flex items-center gap-1.5 text-sm font-bold">
-                <Sparkles className="h-4 w-4 text-brand" />
-                Popular trips
-              </h2>
-              <PopularTripsCarousel trips={trips} />
+              <PopularSectionTitle icon={Sparkles} title="Popular trips" subtitle="Flight and hotel combined, ready for the AI planner" />
+              <LazyMount minHeight={340} once={false}>
+                <PopularTripsCarousel trips={trips} />
+              </LazyMount>
             </div>
 
             {/* This section renders its own "Popular destinations" header
@@ -87,7 +129,9 @@ export default function PopularSearchesPage() {
                there's nothing to show — see PopularDestinationsMapSection's
                own docstring for why it empties out more easily than the
                others. */}
-            <PopularDestinationsMapSection cities={hotels} />
+            <LazyMount minHeight={420}>
+              <PopularDestinationsMapSection cities={hotels} />
+            </LazyMount>
           </section>
         </div>
       </RequireFeature>

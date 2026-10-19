@@ -1,25 +1,33 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   ArrowDown,
   ArrowRight,
   Bot,
+  Briefcase,
   CalendarClock,
   ChartLine,
   CircleCheck,
   Clock,
   CodeXml,
   Coins,
+  CreditCard,
+  Database,
   DoorOpen,
   EyeOff,
   FileDown,
   FileSignature,
   Inbox,
+  KeyRound,
+  Languages,
   Link2,
+  Lock,
+  Map as MapIcon,
   Megaphone,
   MessageCircle,
+  Network,
   Package,
   Palette,
   PhoneOff,
@@ -29,6 +37,7 @@ import {
   SquareKanban,
   Target,
   UserPlus,
+  UserRound,
   Users,
   UsersRound,
   type LucideIcon,
@@ -36,7 +45,8 @@ import {
 import type { PublicPlans } from "@/lib/b2bApi";
 import { formatNumber } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
-import { Button } from "@/components/ui";
+import { Button, Modal } from "@/components/ui";
+import HeroScene from "@/components/portal/HeroScene";
 import ButtonLink from "./ButtonLink";
 import DemoRequestModal from "./DemoRequestModal";
 import EmbedSnippet, { EMBED_OPTIONS } from "./EmbedSnippet";
@@ -70,20 +80,33 @@ export function SectionHeading({
   title,
   description,
   align = "center",
+  onDark = false,
 }: {
   id: string;
   eyebrow: string;
   title: ReactNode;
   description?: ReactNode;
   align?: "center" | "left";
+  /** Light text and a glass eyebrow, for use on a dark section. */
+  onDark?: boolean;
 }) {
   return (
     <Reveal className={clsx("max-w-2xl", align === "center" ? "mx-auto text-center" : "")}>
-      <p className="text-xs font-semibold uppercase tracking-[0.18em] text-brand">{eyebrow}</p>
-      <h2 id={id} className="mt-3 text-3xl font-bold tracking-tight sm:text-4xl">
+      <p
+        className={clsx(
+          "inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-bold uppercase tracking-[0.16em]",
+          onDark ? "border-white/25 bg-white/10 text-[#ffd9a0] backdrop-blur" : "border-brand/20 bg-brand/5 text-brand"
+        )}
+      >
+        <span aria-hidden className={clsx("h-1.5 w-1.5 rounded-full", onDark ? "bg-[#ffd9a0]" : "bg-brand")} />
+        {eyebrow}
+      </p>
+      <h2 id={id} className="font-display mt-4 text-4xl font-normal leading-[1.08] tracking-tight sm:text-5xl">
         {title}
       </h2>
-      {description && <p className="mt-4 text-base leading-relaxed text-muted">{description}</p>}
+      {description && (
+        <p className={clsx("mt-4 text-base leading-relaxed sm:text-lg", onDark ? "text-white/78" : "text-muted")}>{description}</p>
+      )}
     </Reveal>
   );
 }
@@ -92,7 +115,7 @@ export function IconTile({ icon: Icon, tone = "brand", className }: { icon: Luci
   return (
     <span
       className={clsx(
-        "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl",
+        "flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ring-1 ring-inset ring-foreground/5",
         tone === "brand" && "bg-brand/10 text-brand",
         tone === "danger" && "bg-danger/10 text-danger",
         tone === "success" && "bg-success/12 text-success",
@@ -208,7 +231,7 @@ export function ProblemsSection() {
       />
 
       <div
-        className="mt-14 grid items-start gap-3 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-6"
+        className="mt-14 grid items-stretch gap-3 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-6"
         onMouseEnter={() => setPaused(true)}
         onMouseLeave={() => setPaused(false)}
       >
@@ -265,32 +288,37 @@ export function ProblemsSection() {
           })}
         </ol>
 
-        {/* Detail panel — key on `active` so each swap replays the slide-in. */}
+        {/* Detail panel — key on `active` so each swap replays the slide-in.
+            Stretches to the rail's height: problem on top, the fix below. */}
         <div
           key={active}
-          className="slide-in-x grid overflow-hidden rounded-2xl border border-border bg-surface shadow-sm sm:grid-cols-2"
+          className="slide-in-x relative flex flex-col overflow-hidden rounded-3xl border border-border bg-surface shadow-lg shadow-brand/5"
         >
-          <div className="flex gap-4 bg-danger/4 p-6 sm:p-7">
+          <span
+            aria-hidden
+            className="font-display pointer-events-none absolute -right-3 -top-8 select-none text-[10rem] leading-none text-foreground/5"
+          >
+            {String(active + 1).padStart(2, "0")}
+          </span>
+          <div className="relative flex flex-1 gap-4 bg-danger/6 p-6 sm:p-8">
             <IconTile icon={current.problemIcon} tone="danger" className="pulse-ring" />
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">{t("forAgencies.problems.problemLabel")}</p>
-              <h3 className="mt-1 text-base font-semibold">{current.problem}</h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-muted">{current.problemBody}</p>
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-danger">{t("forAgencies.problems.problemLabel")}</p>
+              <h3 className="font-display mt-2 text-2xl leading-snug">{current.problem}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-muted sm:text-base">{current.problemBody}</p>
             </div>
           </div>
-          <div className="relative flex gap-4 border-t border-border bg-success/5 p-6 sm:border-l sm:border-t-0 sm:p-7">
-            <span
-              aria-hidden
-              className="absolute left-1/2 top-0 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 animate-bounce items-center justify-center rounded-full border border-border bg-surface text-brand shadow-sm sm:left-0 sm:top-1/2 sm:animate-none sm:motion-safe:animate-pulse"
-            >
-              <ArrowDown className="h-4 w-4 sm:hidden" />
-              <ArrowRight className="hidden h-4 w-4 sm:block" />
+          <div aria-hidden className="relative z-10 -my-5 flex justify-center">
+            <span className="flex h-10 w-10 animate-bounce items-center justify-center rounded-full border border-border bg-surface text-brand shadow-md">
+              <ArrowDown className="h-4 w-4" />
             </span>
+          </div>
+          <div className="relative flex flex-1 gap-4 bg-success/8 p-6 pt-8 sm:p-8 sm:pt-10">
             <IconTile icon={current.solutionIcon} tone="success" />
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-success">{t("forAgencies.problems.solutionLabel")}</p>
-              <h3 className="mt-1 text-base font-semibold">{current.solution}</h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-muted">{current.solutionBody}</p>
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-success">{t("forAgencies.problems.solutionLabel")}</p>
+              <h3 className="font-display mt-2 text-2xl leading-snug">{current.solution}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-muted sm:text-base">{current.solutionBody}</p>
             </div>
           </div>
         </div>
@@ -383,108 +411,335 @@ export function HowItWorksSection({ trialCredits }: { trialCredits: number | nul
 
 // --- features ---------------------------------------------------------------------------
 
+const FEATURE_ICONS: LucideIcon[] = [
+  Sparkles, Plane, Package, FileDown, MessageCircle, Target, FileSignature, ChartLine, Users, UsersRound, Palette, Coins,
+];
+
+interface FeatureItem {
+  icon: LucideIcon;
+  title: string;
+  body: string;
+  more: string;
+  use: string;
+}
+
+function FeatureCard({ feature, hint, onOpen, hidden }: { feature: FeatureItem; hint: string; onOpen: () => void; hidden?: boolean }) {
+  return (
+    <li aria-hidden={hidden || undefined} className="shrink-0">
+      <button
+        type="button"
+        tabIndex={hidden ? -1 : 0}
+        onClick={onOpen}
+        className="group relative flex h-full w-80 flex-col rounded-3xl border border-border bg-surface p-6 text-start shadow-sm transition duration-300 hover:-translate-y-1 hover:border-brand/40 hover:shadow-xl hover:shadow-brand/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
+      >
+        <IconTile icon={feature.icon} className="transition group-hover:bg-brand group-hover:text-brand-foreground" />
+        <h3 className="font-display mt-5 text-xl leading-snug">{feature.title}</h3>
+        <p className="mt-2 line-clamp-3 text-sm leading-relaxed text-muted">{feature.body}</p>
+        <span className="mt-5 inline-flex items-center gap-1.5 text-xs font-semibold text-brand">
+          {hint}
+          <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5 rtl:rotate-180" aria-hidden />
+        </span>
+      </button>
+    </li>
+  );
+}
+
+/** A self-scrolling row the visitor can also drag (mouse), swipe (touch) or
+ * scroll (trackpad/wheel). Content is repeated four times and the scroll
+ * position is kept inside the second copy, so the loop never shows a seam.
+ * Pauses while hovered, focused, touched, dragged or while `paused` is set;
+ * with reduced motion it simply doesn't auto-scroll. */
+function DragMarquee({
+  children, speed = 60, reverse = false, paused = false,
+}: {
+  children: ReactNode;
+  speed?: number;
+  reverse?: boolean;
+  paused?: boolean;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const hold = useRef(false);
+  const pausedRef = useRef(paused);
+  const drag = useRef<{ x: number; left: number; moved: boolean } | null>(null);
+  const suppressClick = useRef(false);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const unit = () => el.scrollWidth / 4;
+    let pos = unit();
+    el.scrollLeft = pos;
+    let last = performance.now();
+    let raf = 0;
+    const tick = (now: number) => {
+      const dt = Math.min(now - last, 64) / 1000;
+      last = now;
+      const u = unit();
+      if (u > 0) {
+        // The visitor moved it (drag, wheel, touch): continue from there.
+        if (Math.abs(el.scrollLeft - pos) > 1.5) pos = el.scrollLeft;
+        if (!reduced && !hold.current && !drag.current && !pausedRef.current) {
+          pos += (reverse ? -1 : 1) * speed * dt;
+        }
+        if (pos >= u * 2) pos -= u;
+        else if (pos < u) pos += u;
+        el.scrollLeft = pos;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [speed, reverse]);
+
+  function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (e.pointerType !== "mouse" || e.button !== 0 || !ref.current) return;
+    const el = ref.current;
+    drag.current = { x: e.clientX, left: el.scrollLeft, moved: false };
+    const move = (ev: PointerEvent) => {
+      const d = drag.current;
+      if (!d) return;
+      const dx = ev.clientX - d.x;
+      if (Math.abs(dx) > 5) d.moved = true;
+      el.scrollLeft = d.left - dx;
+    };
+    const up = () => {
+      suppressClick.current = !!drag.current?.moved;
+      drag.current = null;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      setTimeout(() => {
+        suppressClick.current = false;
+      }, 0);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+
+  return (
+    <div
+      ref={ref}
+      dir="ltr"
+      onPointerDown={onPointerDown}
+      onClickCapture={(e) => {
+        if (suppressClick.current) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+      onMouseEnter={() => (hold.current = true)}
+      onMouseLeave={() => (hold.current = false)}
+      onFocus={() => (hold.current = true)}
+      onBlur={() => (hold.current = false)}
+      onTouchStart={() => (hold.current = true)}
+      onTouchEnd={() => setTimeout(() => (hold.current = false), 1800)}
+      className="no-scrollbar cursor-grab select-none overflow-x-auto mask-[linear-gradient(to_right,transparent,black_6%,black_94%,transparent)] active:cursor-grabbing"
+    >
+      {children}
+    </div>
+  );
+}
+
+function FeatureRow({
+  items, reverse, speed, paused, onOpen, hint, dir,
+}: {
+  items: FeatureItem[];
+  reverse?: boolean;
+  speed: number;
+  paused: boolean;
+  onOpen: (f: FeatureItem) => void;
+  hint: string;
+  dir: "ltr" | "rtl";
+}) {
+  const copies = [0, 1, 2, 3];
+  return (
+    <DragMarquee speed={speed} reverse={reverse} paused={paused}>
+      <ul className="flex w-max gap-5 py-3" dir={dir}>
+        {copies.flatMap((c) =>
+          items.map((f) => (
+            <FeatureCard key={`${c}-${f.title}`} feature={f} hint={hint} hidden={c !== 1} onOpen={() => onOpen(f)} />
+          ))
+        )}
+      </ul>
+    </DragMarquee>
+  );
+}
+
 export function FeaturesSection({ costs }: { costs: PublicPlans["credit_costs"] | null }) {
-  const { t } = useLanguage();
+  const { t, dir } = useLanguage();
+  const [open, setOpen] = useState<FeatureItem | null>(null);
   const credits = (n: number) =>
     n === 0
       ? t("forAgencies.features.free")
       : `${formatNumber(n)} ${n === 1 ? t("forAgencies.features.creditSingular") : t("forAgencies.features.creditPlural")}`;
   const freeTabs = costs && costs.flight_search === 0 && costs.hotel_search === 0;
 
-  const features: { icon: LucideIcon; title: string; body: string }[] = [
-    {
-      icon: Sparkles,
-      title: t("forAgencies.features.item1Title"),
-      body: t("forAgencies.features.item1Body"),
-    },
-    {
-      icon: Plane,
-      title: t("forAgencies.features.item2Title"),
-      body: t("forAgencies.features.item2Body"),
-    },
-    {
-      icon: Package,
-      title: t("forAgencies.features.item3Title"),
-      body: t("forAgencies.features.item3Body"),
-    },
-    {
-      icon: FileDown,
-      title: t("forAgencies.features.item4Title"),
-      body: t("forAgencies.features.item4Body"),
-    },
-    {
-      icon: MessageCircle,
-      title: t("forAgencies.features.item5Title"),
-      body: t("forAgencies.features.item5Body"),
-    },
-    {
-      icon: Target,
-      title: t("forAgencies.features.item6Title"),
-      body: t("forAgencies.features.item6Body"),
-    },
-    {
-      icon: FileSignature,
-      title: t("forAgencies.features.item7Title"),
-      body: t("forAgencies.features.item7Body"),
-    },
-    {
-      icon: ChartLine,
-      title: t("forAgencies.features.item8Title"),
-      body: t("forAgencies.features.item8Body"),
-    },
-    {
-      icon: Users,
-      title: t("forAgencies.features.item9Title"),
-      body: t("forAgencies.features.item9Body"),
-    },
-    {
-      icon: UsersRound,
-      title: t("forAgencies.features.item10Title"),
-      body: t("forAgencies.features.item10Body"),
-    },
-    {
-      icon: Palette,
-      title: t("forAgencies.features.item11Title"),
-      body: t("forAgencies.features.item11Body"),
-    },
-    {
-      icon: Coins,
-      title: t("forAgencies.features.item12Title"),
-      body: costs
-        ? t("forAgencies.features.creditsBodyWithCosts")
-            .replace("{tripCost}", credits(costs.trip_search))
-            .replace("{planCost}", credits(costs.plan_download))
-            .replace(
-              "{tail}",
-              freeTabs ? t("forAgencies.features.creditsBodyFreeTail") : t("forAgencies.features.creditsBodyPaidTail")
-            )
-        : t("forAgencies.features.creditsBodyFallback"),
-    },
-  ];
+  const features: FeatureItem[] = FEATURE_ICONS.map((icon, i) => {
+    const n = i + 1;
+    const body =
+      n === 12
+        ? costs
+          ? t("forAgencies.features.creditsBodyWithCosts")
+              .replace("{tripCost}", credits(costs.trip_search))
+              .replace("{planCost}", credits(costs.plan_download))
+              .replace(
+                "{tail}",
+                freeTabs ? t("forAgencies.features.creditsBodyFreeTail") : t("forAgencies.features.creditsBodyPaidTail")
+              )
+          : t("forAgencies.features.creditsBodyFallback")
+        : t(`forAgencies.features.item${n}Body`);
+    return {
+      icon,
+      title: t(`forAgencies.features.item${n}Title`),
+      body,
+      more: t(`forAgencies.featureDetails.item${n}More`),
+      use: t(`forAgencies.featureDetails.item${n}Use`),
+    };
+  });
+  const rowA = features.slice(0, 6);
+  const rowB = features.slice(6);
+  const hint = t("forAgencies.features.learnMore");
 
   return (
-    <Section id="features" labelledBy="features-heading" className="bg-surface/50">
+    <Section id="features" labelledBy="features-heading" className="overflow-hidden bg-surface/50">
       <SectionHeading
         id="features-heading"
         eyebrow={t("forAgencies.features.eyebrow")}
         title={t("forAgencies.features.title")}
         description={t("forAgencies.features.description")}
       />
-      <ul className="mt-14 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-        {features.map((f, i) => (
-          <Reveal
-            as="li"
-            key={f.title}
-            delay={(i % 3) * 90}
-            className="group rounded-2xl border border-border bg-surface p-6 shadow-sm transition hover:-translate-y-0.5 hover:border-brand/30 hover:shadow-md"
-          >
-            <IconTile icon={f.icon} className="transition group-hover:bg-brand group-hover:text-brand-foreground" />
-            <h3 className="mt-4 text-base font-semibold">{f.title}</h3>
-            <p className="mt-1.5 text-sm leading-relaxed text-muted">{f.body}</p>
-          </Reveal>
-        ))}
+      <p className="mt-5 text-center text-xs font-medium text-muted">{t("forAgencies.featureDetails.hint")}</p>
+      <div className="-mx-4 mt-8 space-y-1 sm:-mx-6">
+        <FeatureRow items={rowA} speed={60} paused={open !== null} onOpen={setOpen} hint={hint} dir={dir} />
+        <FeatureRow items={rowB} speed={68} reverse paused={open !== null} onOpen={setOpen} hint={hint} dir={dir} />
+      </div>
+
+      <Modal
+        open={open !== null}
+        onClose={() => setOpen(null)}
+        title={open?.title ?? ""}
+        size="md"
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-3">
+            <Button variant="ghost" onClick={() => setOpen(null)}>
+              {t("forAgencies.featureDetails.close")}
+            </Button>
+            <ButtonLink href="/signup" trailingIcon={ArrowRight}>
+              {t("forAgencies.featureDetails.cta")}
+            </ButtonLink>
+          </div>
+        }
+      >
+        {open && (
+          <div className="space-y-5">
+            <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-brand/10 text-brand">
+              <open.icon className="h-7 w-7" aria-hidden />
+            </span>
+            <p className="text-sm leading-relaxed text-foreground/85">{open.body}</p>
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-brand">{t("forAgencies.featureDetails.whatItDoes")}</p>
+              <p className="mt-1.5 text-sm leading-relaxed text-muted">{open.more}</p>
+            </div>
+            <div className="rounded-2xl border border-brand/20 bg-brand/5 p-4">
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-brand">{t("forAgencies.featureDetails.bestFor")}</p>
+              <p className="mt-1 text-sm font-medium">{open.use}</p>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </Section>
+  );
+}
+
+// --- use cases -----------------------------------------------------------------------------
+
+const USE_CASE_ICONS: LucideIcon[] = [Plane, MapIcon, Briefcase, MessageCircle, Network, UserRound];
+
+export function UseCasesSection() {
+  const { t } = useLanguage();
+  return (
+    <Section id="use-cases" labelledBy="use-cases-heading">
+      <SectionHeading
+        id="use-cases-heading"
+        eyebrow={t("forAgencies.useCases.eyebrow")}
+        title={t("forAgencies.useCases.title")}
+        description={t("forAgencies.useCases.description")}
+      />
+      <ul className="mt-14 grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+        {USE_CASE_ICONS.map((Icon, i) => {
+          const n = i + 1;
+          return (
+            <Reveal
+              as="li"
+              key={n}
+              delay={(i % 3) * 90}
+              className="group relative overflow-hidden rounded-3xl border border-border bg-surface p-7 shadow-sm transition duration-300 hover:-translate-y-1 hover:border-brand/40 hover:shadow-xl hover:shadow-brand/10"
+            >
+              <div aria-hidden className="pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full bg-brand/10 blur-2xl transition group-hover:bg-brand/20" />
+              <IconTile icon={Icon} className="relative" />
+              <h3 className="font-display relative mt-5 text-2xl leading-tight">{t(`forAgencies.useCases.u${n}Title`)}</h3>
+              <p className="relative mt-2 text-sm leading-relaxed text-muted">{t(`forAgencies.useCases.u${n}Body`)}</p>
+              <ul className="relative mt-5 space-y-2 border-t border-border pt-4 text-sm">
+                {[1, 2].map((k) => (
+                  <li key={k} className="flex items-start gap-2">
+                    <CircleCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden />
+                    <span>{t(`forAgencies.useCases.u${n}P${k}`)}</span>
+                  </li>
+                ))}
+              </ul>
+            </Reveal>
+          );
+        })}
       </ul>
     </Section>
+  );
+}
+
+// --- production readiness ------------------------------------------------------------------------
+
+const PRODUCTION_ICONS: LucideIcon[] = [ShieldCheck, KeyRound, Lock, Plane, CreditCard, Bot, Database, Languages];
+
+export function ProductionSection() {
+  const { t } = useLanguage();
+  return (
+    <section id="production" aria-labelledby="production-heading" className="relative isolate scroll-mt-28 overflow-hidden bg-[#0f0824] px-4 py-20 text-white sm:px-6 sm:py-28">
+      <HeroScene scene="night" shade="bottom" />
+      <div className="mx-auto max-w-6xl">
+        <Reveal className="mx-auto max-w-2xl text-center">
+          <p className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 px-3 py-1 text-[11px] font-bold uppercase tracking-[0.16em] text-[#ffd9a0] backdrop-blur">
+            <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[#ffd9a0]" />
+            {t("forAgencies.production.eyebrow")}
+          </p>
+          <h2 id="production-heading" className="font-display mt-4 text-4xl font-normal leading-[1.08] tracking-tight sm:text-5xl">
+            {t("forAgencies.production.title")}
+          </h2>
+          <p className="mt-4 text-base leading-relaxed text-white/80 sm:text-lg">{t("forAgencies.production.description")}</p>
+        </Reveal>
+        <ul className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {PRODUCTION_ICONS.map((Icon, i) => {
+            const n = i + 1;
+            return (
+              <Reveal
+                as="li"
+                key={n}
+                delay={(i % 4) * 80}
+                className="rounded-3xl border border-white/15 bg-white/8 p-6 backdrop-blur-md transition hover:border-white/30 hover:bg-white/12"
+              >
+                <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/15 text-[#ffd9a0] ring-1 ring-white/20">
+                  <Icon className="h-5 w-5" aria-hidden />
+                </span>
+                <h3 className="mt-4 text-base font-semibold">{t(`forAgencies.production.p${n}Title`)}</h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-white/75">{t(`forAgencies.production.p${n}Body`)}</p>
+              </Reveal>
+            );
+          })}
+        </ul>
+      </div>
+    </section>
   );
 }
 
@@ -493,55 +748,101 @@ export function FeaturesSection({ costs }: { costs: PublicPlans["credit_costs"] 
 export function WhatsAppAutomationSection() {
   const { t } = useLanguage();
   const points = [
-    {
-      icon: Bot,
-      title: t("forAgencies.whatsapp.point1Title"),
-      body: t("forAgencies.whatsapp.point1Body"),
-    },
-    {
-      icon: Target,
-      title: t("forAgencies.whatsapp.point2Title"),
-      body: t("forAgencies.whatsapp.point2Body"),
-    },
-    {
-      icon: FileSignature,
-      title: t("forAgencies.whatsapp.point3Title"),
-      body: t("forAgencies.whatsapp.point3Body"),
-    },
-    {
-      icon: UsersRound,
-      title: t("forAgencies.whatsapp.point4Title"),
-      body: t("forAgencies.whatsapp.point4Body"),
-    },
+    { icon: Bot, title: t("forAgencies.whatsapp.point1Title"), body: t("forAgencies.whatsapp.point1Body") },
+    { icon: Target, title: t("forAgencies.whatsapp.point2Title"), body: t("forAgencies.whatsapp.point2Body") },
+    { icon: FileSignature, title: t("forAgencies.whatsapp.point3Title"), body: t("forAgencies.whatsapp.point3Body") },
+    { icon: UsersRound, title: t("forAgencies.whatsapp.point4Title"), body: t("forAgencies.whatsapp.point4Body") },
   ];
+  const timeline = [1, 2, 3].map((n) => ({
+    time: t(`forAgencies.whatsapp.t${n}Time`),
+    text: t(`forAgencies.whatsapp.t${n}Text`),
+  }));
+  const chips = [t("forAgencies.whatsapp.chip1"), t("forAgencies.whatsapp.chip2"), t("forAgencies.whatsapp.chip3")];
+
   return (
-    <Section id="whatsapp" labelledBy="whatsapp-heading" className="bg-surface/50">
-      <div className="grid items-center gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.95fr)] lg:gap-16">
-        <div>
-          <SectionHeading
-            id="whatsapp-heading"
-            align="left"
-            eyebrow={t("forAgencies.whatsapp.eyebrow")}
-            title={t("forAgencies.whatsapp.title")}
-            description={t("forAgencies.whatsapp.description")}
-          />
-          <ul className="mt-8 space-y-5">
-            {points.map((p, i) => (
-              <Reveal as="li" key={p.title} delay={i * 90} className="flex gap-3.5">
-                <IconTile icon={p.icon} tone="success" className="mt-0.5" />
-                <div>
-                  <h3 className="text-sm font-semibold">{p.title}</h3>
-                  <p className="mt-1 text-sm leading-relaxed text-muted">{p.body}</p>
-                </div>
-              </Reveal>
-            ))}
-          </ul>
+    <section
+      id="whatsapp"
+      aria-labelledby="whatsapp-heading"
+      className="relative isolate scroll-mt-28 overflow-hidden bg-[#06130f] px-4 py-20 text-white sm:px-6 sm:py-28"
+    >
+      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(60%_50%_at_85%_20%,rgba(37,211,102,0.22),transparent),radial-gradient(50%_50%_at_10%_90%,rgba(214,19,108,0.18),transparent)]" />
+      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 opacity-[0.07] bg-[radial-gradient(circle_at_1px_1px,#fff_1px,transparent_0)] bg-size-[24px_24px]" />
+
+      <div className="mx-auto max-w-6xl">
+        <div className="grid items-center gap-14 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] lg:gap-16">
+          <div>
+            <Reveal>
+              <p className="inline-flex items-center gap-2 rounded-full border border-[#25d366]/40 bg-[#25d366]/10 px-3 py-1 text-[11px] font-bold uppercase tracking-[0.16em] text-[#7ee0a8]">
+                <span className="relative flex h-2 w-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#25d366] opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-[#25d366]" />
+                </span>
+                {t("forAgencies.whatsapp.eyebrow")}
+              </p>
+              <div className="mt-6 flex items-end gap-5">
+                <span
+                  className="font-display bg-linear-to-br from-[#7ee0a8] via-[#25d366] to-[#0f9d58] bg-clip-text text-7xl leading-none tracking-tight text-transparent sm:text-8xl"
+                  aria-hidden
+                >
+                  24/7
+                </span>
+                <span className="mb-2 max-w-[13rem] text-sm font-semibold uppercase leading-snug tracking-wide text-white/70">
+                  {t("forAgencies.whatsapp.alwaysOn")}
+                </span>
+              </div>
+              <h2 id="whatsapp-heading" className="font-display mt-5 text-4xl font-normal leading-[1.08] tracking-tight sm:text-5xl">
+                {t("forAgencies.whatsapp.title")}
+              </h2>
+              <p className="mt-4 max-w-xl text-base leading-relaxed text-white/80 sm:text-lg">{t("forAgencies.whatsapp.description")}</p>
+              <p className="mt-3 max-w-xl text-sm font-medium text-[#7ee0a8]">{t("forAgencies.whatsapp.bigCaption")}</p>
+            </Reveal>
+
+            <Reveal delay={100} className="mt-7 flex flex-wrap gap-2">
+              {chips.map((c) => (
+                <span key={c} className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/8 px-3.5 py-1.5 text-xs font-semibold backdrop-blur">
+                  <CircleCheck className="h-3.5 w-3.5 text-[#25d366]" aria-hidden />
+                  {c}
+                </span>
+              ))}
+            </Reveal>
+
+            <Reveal delay={160} className="mt-9 rounded-3xl border border-white/12 bg-white/6 p-5 backdrop-blur sm:p-6">
+              <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-white/60">{t("forAgencies.whatsapp.exampleLabel")}</p>
+              <ol className="relative mt-4 space-y-5 ps-6 before:absolute before:bottom-1 before:start-[7px] before:top-1 before:w-px before:bg-linear-to-b before:from-[#25d366] before:to-[#25d366]/10">
+                {timeline.map((row) => (
+                  <li key={row.time} className="relative">
+                    <span aria-hidden className="absolute -start-6 top-1 h-3.5 w-3.5 rounded-full border-2 border-[#06130f] bg-[#25d366] shadow-[0_0_0_3px_rgba(37,211,102,0.25)]" />
+                    <p className="font-mono text-xs font-semibold text-[#7ee0a8]">{row.time}</p>
+                    <p className="mt-0.5 text-sm leading-relaxed text-white/85">{row.text}</p>
+                  </li>
+                ))}
+              </ol>
+            </Reveal>
+          </div>
+
+          <Reveal delay={150}>
+            <WhatsAppMock />
+          </Reveal>
         </div>
-        <Reveal delay={150}>
-          <WhatsAppMock />
-        </Reveal>
+
+        <ul className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {points.map((p, i) => (
+            <Reveal
+              as="li"
+              key={p.title}
+              delay={i * 80}
+              className="rounded-3xl border border-white/12 bg-white/6 p-6 backdrop-blur transition hover:border-[#25d366]/40 hover:bg-white/10"
+            >
+              <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#25d366]/15 text-[#7ee0a8] ring-1 ring-[#25d366]/30">
+                <p.icon className="h-5 w-5" aria-hidden />
+              </span>
+              <h3 className="mt-4 text-base font-semibold">{p.title}</h3>
+              <p className="mt-1.5 text-sm leading-relaxed text-white/72">{p.body}</p>
+            </Reveal>
+          ))}
+        </ul>
       </div>
-    </Section>
+    </section>
   );
 }
 
@@ -658,15 +959,10 @@ export function FinalCta({ trialCredits }: { trialCredits: number | null }) {
   const [demoOpen, setDemoOpen] = useState(false);
   return (
     <section aria-labelledby="final-cta-heading" className="px-4 pb-24 pt-4 sm:px-6">
-      <div className="relative isolate mx-auto max-w-6xl overflow-hidden rounded-3xl bg-linear-to-br from-brand via-brand to-brand-hover px-6 py-14 text-center text-brand-foreground shadow-2xl shadow-brand/20 sm:px-12 sm:py-16">
-        <div aria-hidden className="pointer-events-none absolute -right-20 -top-24 -z-10 h-72 w-72 rounded-full bg-accent/40 blur-3xl" />
-        <div aria-hidden className="pointer-events-none absolute -bottom-28 -left-16 -z-10 h-72 w-72 rounded-full bg-brand-foreground/10 blur-3xl" />
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(circle_at_1px_1px,currentColor_1px,transparent_0)] bg-size-[22px_22px] opacity-10"
-        />
-        <ShieldCheck className="mx-auto h-9 w-9 opacity-90" aria-hidden />
-        <h2 id="final-cta-heading" className="mx-auto mt-4 max-w-2xl text-3xl font-bold tracking-tight sm:text-4xl">
+      <div className="relative isolate mx-auto max-w-6xl overflow-hidden rounded-[2rem] bg-[#0f0824] px-6 py-16 text-center text-white shadow-2xl shadow-brand/20 sm:px-12 sm:py-20">
+        <HeroScene scene="sunset" shade="bottom" />
+        <ShieldCheck className="mx-auto h-9 w-9 text-[#ffd9a0]" aria-hidden />
+        <h2 id="final-cta-heading" className="font-display mx-auto mt-4 max-w-2xl text-4xl font-normal leading-[1.08] tracking-tight sm:text-5xl">
           {t("forAgencies.finalCta.title")}
         </h2>
         <p className="mx-auto mt-4 max-w-xl text-base leading-relaxed opacity-90">
@@ -676,18 +972,18 @@ export function FinalCta({ trialCredits }: { trialCredits: number | null }) {
             : t("forAgencies.finalCta.withoutCredits")}
         </p>
         <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
-          <ButtonLink href="/signup" size="lg" variant="inverse" trailingIcon={ArrowRight} className="w-full sm:w-auto">
+          <ButtonLink href="/signup" size="lg" variant="light" trailingIcon={ArrowRight} className="w-full sm:w-auto">
             {t("forAgencies.finalCta.createAccount")}
           </ButtonLink>
-          <ButtonLink href="/login" size="lg" variant="outline-inverse" className="w-full sm:w-auto">
+          <ButtonLink href="/login" size="lg" variant="glass" className="w-full sm:w-auto">
             {t("forAgencies.finalCta.haveAccount")}
           </ButtonLink>
         </div>
         <Button
-          variant="ghost"
+          size="lg"
           icon={CalendarClock}
           onClick={() => setDemoOpen(true)}
-          className="mx-auto mt-5 text-brand-foreground/85 hover:bg-brand-foreground/10 hover:text-brand-foreground"
+          className="pulse-ring mx-auto mt-5"
         >
           {t("forAgencies.finalCta.requestDemo")}
         </Button>

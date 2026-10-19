@@ -124,7 +124,7 @@ export default function AdminOverviewPage() {
             />
           </section>
 
-          <div className="grid gap-6 lg:grid-cols-3">
+          <div className="grid items-start gap-6 lg:grid-cols-3">
             <Card className="lg:col-span-2">
               <CardHeader
                 icon={Activity}
@@ -166,7 +166,13 @@ export default function AdminOverviewPage() {
             </Card>
           </div>
 
-          <div className="grid gap-6 lg:grid-cols-3">
+          {/* `items-start` — without it, CSS Grid's default `stretch`
+             makes both cells match the taller one's height every time one
+             sits noticeably taller than the other (e.g. ApprovalsQueue's
+             empty-state illustration vs. a short 2-row agencies table),
+             leaving dead blank space inside the shorter card instead of
+             each card just being exactly as tall as its own content. */}
+          <div className="grid items-start gap-6 lg:grid-cols-3">
             <div className="lg:col-span-2">
               <TopAgenciesCard agencies={data.top_agencies} days={days} />
             </div>
@@ -177,7 +183,7 @@ export default function AdminOverviewPage() {
             />
           </div>
 
-          <div className="grid gap-6 lg:grid-cols-3">
+          <div className="grid items-start gap-6 lg:grid-cols-3">
             <Card className="lg:col-span-2">
               <CardHeader
                 icon={Activity}

@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { AlertTriangle, Loader2, Menu, X } from "lucide-react";
 import PortalShell from "@/components/portal/PortalShell";
 import RequireFeature from "@/components/portal/RequireFeature";
 import RequireLeadInfo from "@/components/portal/RequireLeadInfo";
@@ -80,8 +80,57 @@ function stripPrefillParam() {
   window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
+/** The trip-history/new-trip rail (ThreadSidebar) was `hidden md:flex` —
+ * below that breakpoint there was no way at all to switch trips, browse
+ * history, or even see a "new trip" button; a phone visitor was stuck on
+ * whatever thread loaded. This is that functionality's mobile home: the
+ * same slide-in/backdrop-fade pattern as DashboardShell's sidebar drawer,
+ * staying mounted through the close transition instead of vanishing
+ * instantly. */
+function MobileThreadDrawer({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
+  const [rendered, setRendered] = useState(open);
+  const [entered, setEntered] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- mounts the drawer the instant `open` flips true, so the next frame's rAF can kick off the slide-in transition from a real "not entered" paint
+      setRendered(true);
+      const raf = requestAnimationFrame(() => setEntered(true));
+      return () => cancelAnimationFrame(raf);
+    }
+    setEntered(false);
+    const timeout = setTimeout(() => setRendered(false), 300);
+    return () => clearTimeout(timeout);
+  }, [open]);
+
+  if (!rendered) return null;
+  return (
+    <div
+      className={`fixed inset-0 z-40 bg-black/40 transition-opacity duration-300 ease-in-out md:hidden ${
+        entered ? "opacity-100" : "opacity-0"
+      }`}
+      onClick={onClose}
+    >
+      <aside
+        className={`h-full w-80 max-w-[85vw] border-e border-border bg-surface shadow-2xl transition-transform duration-300 ease-in-out ${
+          entered ? "translate-x-0" : "-translate-x-full rtl:translate-x-full"
+        }`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex justify-end px-3 pt-3">
+          <button onClick={onClose} aria-label="Close menu" className="rounded-lg p-1.5 text-muted hover:text-foreground">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="h-[calc(100%-44px)]">{children}</div>
+      </aside>
+    </div>
+  );
+}
+
 function ChatPlanner() {
   const { agencyKey } = useTenant();
+  const { t } = useLanguage();
   // `?q=<text>` hand-off from the Flights/Hotels/Packages tabs ("Plan this
   // trip with AI") — only pre-fills the message box, never auto-sent, as a
   // search costs the agency a credit. Read via useSearchParams (reactive to
@@ -98,6 +147,7 @@ function ChatPlanner() {
   useEffect(() => {
     const q = rawQ?.trim();
     if (!q) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- syncing local state to a reactive router-provided value (see comment above `rawQ`), not derivable state
     setPrefill(q.slice(0, 1000));
   }, [rawQ]);
   const [prefillThreadId, setPrefillThreadId] = useState<string | null>(null);
@@ -112,6 +162,7 @@ function ChatPlanner() {
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   const [initializing, setInitializing] = useState(true);
   const [initError, setInitError] = useState<string | null>(null);
+  const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false);
 
   const refreshThreads = useCallback(async (): Promise<ThreadSummary[]> => {
     try {
@@ -213,6 +264,8 @@ function ChatPlanner() {
     }
   }
 
+  const activeThread = threads.find((th) => th.id === activeThreadId);
+
   return (
     <>
         <ThreadSidebar
@@ -226,36 +279,74 @@ function ChatPlanner() {
           error={sidebarError}
         />
 
-        {initializing ? (
-          <div className="flex flex-1 items-center justify-center">
-            <Loader2 className="h-5 w-5 animate-spin text-muted" />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {/* Mobile-only equivalent of the desktop rail above (that's
+             `hidden md:flex`) — otherwise a phone visitor has no way to
+             switch trips, browse history, or even see a "new trip" button. */}
+          <div className="flex shrink-0 items-center gap-2 border-b border-border bg-surface/80 px-3 py-2 backdrop-blur md:hidden">
+            <button
+              onClick={() => setMobileThreadsOpen(true)}
+              aria-label="Trip history"
+              className="rounded-lg p-2 text-muted transition hover:bg-foreground/5 hover:text-foreground"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <span className="min-w-0 flex-1 truncate text-sm font-semibold">
+              {activeThread?.title ?? t("chat.newTrip")}
+            </span>
           </div>
-        ) : initError ? (
-          <div className="flex flex-1 items-center justify-center p-6">
-            <div className="flex max-w-sm items-start gap-2.5 rounded-xl border border-danger/30 bg-danger/5 p-4 text-sm text-danger">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{initError}</span>
+
+          {initializing ? (
+            <div className="flex flex-1 items-center justify-center">
+              <Loader2 className="h-5 w-5 animate-spin text-muted" />
             </div>
-          </div>
-        ) : (
-          // `key` forces a full remount on thread switch: an in-flight
-          // stream for the previous thread becomes an orphaned promise
-          // whose setState calls are harmlessly dropped by React instead
-          // of leaking that thread's messages/interrupt/data onto the
-          // newly-selected thread's UI (the backend run itself isn't
-          // affected — it's aborted separately, see ChatWindow's cleanup).
-          <ChatWindow
-            key={activeThreadId}
-            threadId={activeThreadId}
-            onTurnComplete={refreshThreads}
-            // 5 minutes of silence on a used thread starts a fresh one —
-            // the traveler may have changed their mind; coming back
-            // shouldn't silently resume stale context. The old thread
-            // (with its recommendations send-off) stays in the sidebar.
-            onIdleTimeout={handleNewTrip}
-            initialDraft={prefill && prefillThreadId === activeThreadId ? prefill : undefined}
+          ) : initError ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <div className="flex max-w-sm items-start gap-2.5 rounded-xl border border-danger/30 bg-danger/5 p-4 text-sm text-danger">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{initError}</span>
+              </div>
+            </div>
+          ) : (
+            // `key` forces a full remount on thread switch: an in-flight
+            // stream for the previous thread becomes an orphaned promise
+            // whose setState calls are harmlessly dropped by React instead
+            // of leaking that thread's messages/interrupt/data onto the
+            // newly-selected thread's UI (the backend run itself isn't
+            // affected — it's aborted separately, see ChatWindow's cleanup).
+            <ChatWindow
+              key={activeThreadId}
+              threadId={activeThreadId}
+              onTurnComplete={refreshThreads}
+              // 5 minutes of silence on a used thread starts a fresh one —
+              // the traveler may have changed their mind; coming back
+              // shouldn't silently resume stale context. The old thread
+              // (with its recommendations send-off) stays in the sidebar.
+              onIdleTimeout={handleNewTrip}
+              initialDraft={prefill && prefillThreadId === activeThreadId ? prefill : undefined}
+            />
+          )}
+        </div>
+
+        <MobileThreadDrawer open={mobileThreadsOpen} onClose={() => setMobileThreadsOpen(false)}>
+          <ThreadSidebar
+            variant="drawer"
+            threads={threads}
+            activeThreadId={activeThreadId}
+            onSelect={(id) => {
+              setActiveThreadId(id);
+              setMobileThreadsOpen(false);
+            }}
+            onNewTrip={async () => {
+              await handleNewTrip();
+              setMobileThreadsOpen(false);
+            }}
+            onDelete={handleDeleteThread}
+            creating={creating}
+            deletingId={deletingId}
+            error={sidebarError}
           />
-        )}
+        </MobileThreadDrawer>
     </>
   );
 }

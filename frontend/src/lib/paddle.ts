@@ -11,7 +11,7 @@
 
 interface PaddleCheckoutCompletedEvent {
   name: string;
-  data?: { custom_data?: { invoice_id?: string } };
+  data?: { custom_data?: { invoice_id?: string; booking_lead_id?: string } };
 }
 
 interface PaddleGlobal {
@@ -30,6 +30,7 @@ const PADDLE_SCRIPT_SRC = "https://cdn.paddle.com/paddle/v2/paddle.js";
 
 let loadPromise: Promise<void> | null = null;
 let completedHandlers: Array<(invoiceId: number) => void> = [];
+let bookingCompletedHandlers: Array<(leadId: number) => void> = [];
 
 function loadScript(): Promise<void> {
   if (window.Paddle) return Promise.resolve();
@@ -56,6 +57,8 @@ export async function initPaddle(clientSideToken: string, environment: "sandbox"
         if (event.name !== "checkout.completed") return;
         const invoiceId = Number(event.data?.custom_data?.invoice_id);
         if (Number.isFinite(invoiceId)) completedHandlers.forEach((h) => h(invoiceId));
+        const leadId = Number(event.data?.custom_data?.booking_lead_id);
+        if (Number.isFinite(leadId)) bookingCompletedHandlers.forEach((h) => h(leadId));
       },
     });
   });
@@ -69,6 +72,17 @@ export function onPaddleCheckoutCompleted(handler: (invoiceId: number) => void):
   completedHandlers.push(handler);
   return () => {
     completedHandlers = completedHandlers.filter((h) => h !== handler);
+  };
+}
+
+/** Registers a callback for when the checkout overlay reports
+ * checkout.completed for a traveler flight/hotel "Book Now" transaction
+ * (custom_data.booking_lead_id, not an agency invoice) — returns an
+ * unsubscribe function, same pattern as onPaddleCheckoutCompleted above. */
+export function onPaddleBookingCompleted(handler: (leadId: number) => void): () => void {
+  bookingCompletedHandlers.push(handler);
+  return () => {
+    bookingCompletedHandlers = bookingCompletedHandlers.filter((h) => h !== handler);
   };
 }
 

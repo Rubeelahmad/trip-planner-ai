@@ -3,8 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Minus, Plus } from "lucide-react";
 import clsx from "clsx";
-import { BOX_CONTROL } from "@/components/portal/search/shared";
-import { plural } from "@/components/portal/search/utils";
+import { plural, travelersPhrase } from "@/components/portal/search/utils";
 
 export interface PassengerMix {
   adults: number;
@@ -13,7 +12,7 @@ export interface PassengerMix {
   cabinClass: "economy" | "premium_economy" | "business" | "first";
 }
 
-const CABIN_LABELS: Record<PassengerMix["cabinClass"], string> = {
+export const CABIN_LABELS: Record<PassengerMix["cabinClass"], string> = {
   economy: "Economy",
   premium_economy: "Premium Economy",
   business: "Business",
@@ -23,9 +22,12 @@ const CABIN_LABELS: Record<PassengerMix["cabinClass"], string> = {
 const MAX_TRAVELERS = 9;
 
 function summaryText(mix: PassengerMix): string {
-  const total = mix.adults + mix.children + mix.infants;
-  return `${plural(total, "traveler")} · ${CABIN_LABELS[mix.cabinClass]}`;
+  return `${travelersPhrase(mix.adults, mix.children, mix.infants)} · ${CABIN_LABELS[mix.cabinClass]}`;
 }
+
+// BOX_CONTROL minus its fixed one-line height, so the cabin class can sit on a line of its own.
+const TRIGGER_CLASSES =
+  "mt-1 block w-full min-w-0 bg-transparent text-foreground outline-none cursor-pointer";
 
 function Stepper({
   label,
@@ -54,7 +56,7 @@ function Stepper({
           disabled={value <= min}
           onClick={() => onChange(value - 1)}
           aria-label={`Fewer ${label.toLowerCase()}`}
-          className="flex h-7 w-7 items-center justify-center rounded-full border border-border text-muted transition hover:border-brand hover:text-brand disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex h-9 w-9 items-center justify-center rounded-full border border-border text-muted transition hover:border-brand hover:text-brand disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Minus className="h-3.5 w-3.5" />
         </button>
@@ -66,7 +68,7 @@ function Stepper({
           disabled={value >= max}
           onClick={() => onChange(value + 1)}
           aria-label={`More ${label.toLowerCase()}`}
-          className="flex h-7 w-7 items-center justify-center rounded-full border border-border text-muted transition hover:border-brand hover:text-brand disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex h-9 w-9 items-center justify-center rounded-full border border-border text-muted transition hover:border-brand hover:text-brand disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
@@ -116,10 +118,16 @@ export default function PassengersCabinPicker({
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        className={clsx(BOX_CONTROL, "flex w-full cursor-pointer items-center justify-between gap-1 text-left")}
+        title={summaryText(value)}
+        className={clsx(TRIGGER_CLASSES, "flex items-start justify-between gap-1 text-left")}
       >
-        <span className="truncate">{summaryText(value)}</span>
-        <ChevronDown className={clsx("h-3.5 w-3.5 shrink-0 text-muted transition", open && "rotate-180")} />
+        <span className="min-w-0">
+          <span className="block truncate text-[15px] font-semibold leading-6">
+            {travelersPhrase(value.adults, value.children, value.infants)}
+          </span>
+          <span className="block truncate text-xs font-medium leading-4 text-muted">{CABIN_LABELS[value.cabinClass]}</span>
+        </span>
+        <ChevronDown className={clsx("mt-1.5 h-3.5 w-3.5 shrink-0 text-muted transition", open && "rotate-180")} />
       </button>
 
       {open && (

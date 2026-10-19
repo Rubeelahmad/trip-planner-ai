@@ -294,7 +294,7 @@ function ConfirmedMark({ onEdit }: { onEdit?: () => void }) {
           onClick={onEdit}
           aria-label={t("results.changeThisPick")}
           title={t("results.changeThisPick")}
-          className="flex h-6 w-6 items-center justify-center rounded-md text-muted transition hover:bg-brand/10 hover:text-brand"
+          className="flex h-8 w-8 items-center justify-center rounded-md text-muted transition hover:bg-brand/10 hover:text-brand"
         >
           <Pencil className="h-3.5 w-3.5" />
         </button>

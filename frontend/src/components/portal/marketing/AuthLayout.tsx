@@ -5,6 +5,7 @@ import Link from "next/link";
 import clsx from "clsx";
 import { ArrowLeft, type LucideIcon } from "lucide-react";
 import Logo from "@/components/Logo";
+import HeroScene from "@/components/portal/HeroScene";
 import LanguageToggle from "@/components/LanguageToggle";
 import ThemeToggle from "@/components/ThemeToggle";
 import { Toaster } from "@/components/ui/toast";
@@ -34,14 +35,8 @@ export default function AuthLayout({
   const { t } = useLanguage();
   return (
     <div className="flex min-h-dvh flex-col bg-background lg:flex-row">
-      <aside className="relative isolate overflow-hidden bg-linear-to-br from-brand via-brand to-brand-hover text-brand-foreground lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-[44%] lg:max-w-[620px] lg:flex-col">
-        {/* Decoration: warm accent glow + a faint dot grid in the text colour. */}
-        <div aria-hidden className="pointer-events-none absolute -right-24 -top-28 -z-10 h-80 w-80 rounded-full bg-accent/40 blur-3xl" />
-        <div aria-hidden className="pointer-events-none absolute -bottom-32 -left-20 -z-10 h-96 w-96 rounded-full bg-brand-foreground/10 blur-3xl" />
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-0 -z-10 opacity-15 bg-[radial-gradient(circle_at_1px_1px,currentColor_1px,transparent_0)] bg-size-[22px_22px]"
-        />
+      <aside className="relative isolate overflow-hidden bg-[#0f0824] text-white lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-[44%] lg:max-w-[620px] lg:flex-col">
+        <HeroScene scene="dawn" shade="bottom" />
 
         <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-10 lg:pt-9 xl:px-14">
           <Link

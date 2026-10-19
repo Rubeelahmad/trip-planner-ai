@@ -107,12 +107,15 @@ export function FlightOptionsGrid({
 export default function FlightSelectionCard({
   interrupt,
   onSelect,
+  onSkip,
   sending,
 }: {
   interrupt: FlightSelectionInterrupt;
   onSelect: (option: FlightOfferOption) => void;
+  onSkip: () => void;
   sending: boolean;
 }) {
+  const { t } = useLanguage();
   return (
     <div className="ml-11 space-y-3 rounded-2xl border border-brand/30 bg-brand/5 p-4">
       {interrupt.error && (
@@ -129,6 +132,17 @@ export default function FlightSelectionCard({
       </div>
 
       <FlightOptionsGrid options={interrupt.options} onSelect={onSelect} sending={sending} />
+
+      <div className="flex justify-center border-t border-brand/10 pt-3">
+        <button
+          type="button"
+          onClick={onSkip}
+          disabled={sending}
+          className="text-xs font-medium text-muted underline decoration-dotted underline-offset-2 transition hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {t("results.skipFlight")}
+        </button>
+      </div>
     </div>
   );
 }

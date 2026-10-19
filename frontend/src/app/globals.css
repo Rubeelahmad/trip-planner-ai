@@ -6,11 +6,11 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
-  --background: #faf7f8;
+  --background: #fbf7f4;
   --surface: #ffffff;
-  --foreground: #1a1220;
-  --muted: #6b5d68;
-  --border: #efe3e9;
+  --foreground: #1a1424;
+  --muted: #5e566b;
+  --border: #ebdfd6;
   --brand: #d6136c;
   --brand-hover: #b00e58;
   --brand-foreground: #ffffff;
@@ -21,11 +21,11 @@
 }
 
 :root[data-theme="dark"] {
-  --background: #150f17;
-  --surface: #211823;
-  --foreground: #f3e9ef;
-  --muted: #b49cae;
-  --border: #34202e;
+  --background: #0e0a1a;
+  --surface: #181127;
+  --foreground: #f5eefb;
+  --muted: #a99dbd;
+  --border: #2b2142;
   --brand: #ff2e88;
   --brand-hover: #ff579e;
   --brand-foreground: #1a0410;
@@ -37,11 +37,11 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --background: #150f17;
-    --surface: #211823;
-    --foreground: #f3e9ef;
-    --muted: #b49cae;
-    --border: #34202e;
+    --background: #0e0a1a;
+    --surface: #181127;
+    --foreground: #f5eefb;
+    --muted: #a99dbd;
+    --border: #2b2142;
     --brand: #ff2e88;
     --brand-hover: #ff579e;
     --brand-foreground: #1a0410;
@@ -66,6 +66,7 @@
   --color-danger: var(--danger);
   --color-warning: var(--warning);
   --font-sans: var(--font-inter);
+  --font-display: var(--font-fraunces), Georgia, serif;
 }
 
 /* Inter (the site's default font) has no Arabic glyphs. Declared directly
@@ -75,6 +76,31 @@
    RTL regardless of that. */
 :root[dir="rtl"] body {
   font-family: var(--font-cairo), var(--font-inter), sans-serif;
+}
+
+/* Fraunces is Latin-only, so Arabic headlines fall back to Cairo. */
+:root[dir="rtl"] .font-display {
+  font-family: var(--font-cairo), var(--font-inter), sans-serif;
+}
+
+/* A stray wide element anywhere on the page (a table forced wider than
+   its column by a `min-w-*` floor, a long untranslated string, a third-
+   party embed) can otherwise drag the WHOLE page into horizontal scroll
+   — including the sidebar, which has no reason to ever move sideways.
+   Any content that genuinely needs its own horizontal scroll (a table,
+   a card carousel) already opts into that locally via its own
+   `overflow-x-auto`, which this doesn't affect — it only removes the
+   redundant, confusing SECOND horizontal scrollbar for the page itself.
+   `html` ONLY, never `body` too: per the CSS spec, the root element's
+   overflow is what the browser uses for the actual viewport scrollport
+   as long as it isn't `visible` — setting `overflow-x` on `body` as well
+   turns `body` into its OWN nested scroll container instead (a real
+   structural change, not just a style), which is exactly what broke the
+   dashboard sidebar's `position: sticky` here: it started sticking
+   relative to `body`'s own scroll instead of the true viewport, so it
+   scrolled away with the rest of the page instead of staying pinned. */
+html {
+  overflow-x: hidden;
 }
 
 body {
@@ -92,26 +118,35 @@ body {
   color: var(--brand-foreground);
 }
 
-/* A visibly-styled horizontal scrollbar (default OS scrollbars are often
-   thin-to-invisible, especially on macOS) — used wherever a row of cards
-   can overflow sideways, e.g. the weather forecast strip, so it's clear
-   at a glance that there's more to scroll to rather than the row just
-   looking cut off. */
-.h-scroll-visible {
+/* A visibly brand-colored scrollbar (default OS scrollbars are often
+   thin-to-invisible on macOS, or a flat system gray that doesn't match
+   the product's palette elsewhere) — used for the handful of scroll
+   containers worth drawing attention to: a row of cards overflowing
+   sideways (the weather forecast strip), a horizontally-scrolling
+   dashboard table, the sidebar nav when it's taller than the viewport.
+   `.h-scroll-visible` is the original horizontal-only name kept for
+   existing callers; `.scrollbar-brand` is the axis-agnostic version (one
+   rule covers whichever direction that particular container scrolls). */
+.h-scroll-visible,
+.scrollbar-brand {
   scrollbar-width: thin;
   scrollbar-color: var(--brand) var(--border);
 }
 
-.h-scroll-visible::-webkit-scrollbar {
+.h-scroll-visible::-webkit-scrollbar,
+.scrollbar-brand::-webkit-scrollbar {
+  width: 7px;
   height: 7px;
 }
 
-.h-scroll-visible::-webkit-scrollbar-track {
+.h-scroll-visible::-webkit-scrollbar-track,
+.scrollbar-brand::-webkit-scrollbar-track {
   background: var(--border);
   border-radius: 9999px;
 }
 
-.h-scroll-visible::-webkit-scrollbar-thumb {
+.h-scroll-visible::-webkit-scrollbar-thumb,
+.scrollbar-brand::-webkit-scrollbar-thumb {
   background: var(--brand);
   border-radius: 9999px;
 }
@@ -145,6 +180,11 @@ body {
 .marquee-track:hover,
 .marquee-track:focus-within {
   animation-play-state: paused;
+}
+
+/* Second feature row travels the opposite way. */
+.marquee-reverse {
+  animation-direction: reverse;
 }
 
 @keyframes marquee-scroll {
@@ -437,6 +477,26 @@ body {
 
 .pin-glyph-muted path {
   fill: color-mix(in oklab, var(--foreground) 55%, transparent);
+}
+
+/* Tooltip (components/ui/index.tsx) — a quick, subtle fade-in rather than
+   an instant appear, so it reads as an intentional piece of UI rather than
+   a native browser tooltip just popping into existence. Only animates
+   opacity (never transform) since the component already applies a static
+   translate for centering — animating transform here too would fight it. */
+@keyframes tooltip-pop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tooltip-pop {
+    animation: tooltip-pop 0.12s ease-out;
+  }
 }
 
 /* The delayed lead-capture popup (RequireLeadInfo.tsx renders the page

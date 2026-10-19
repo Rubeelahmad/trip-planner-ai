@@ -1,11 +1,14 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Lock, Mail, ShieldCheck, User } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { publicApi, type CheckoutResult } from "@/lib/b2bApi";
 import { getStoredLeadInfo, isValidPhone, setStoredLeadInfo } from "@/lib/leadInfo";
 import { Button, ErrorNotice, Field, Input, Modal } from "@/components/ui";
 import PhoneInput from "@/components/ui/PhoneInput";
+import { onPaddleBookingCompleted, openPaddleCheckout } from "@/lib/paddle";
+import { useTenant } from "@/components/portal/TenantProvider";
 
 interface ContactForm {
   name: string;
@@ -50,6 +53,7 @@ export default function BookingModal({
   testModeNote,
   onClose,
   onSubmit,
+  paddleConfirmationPath,
 }: {
   summary: string;
   priceLabel: string;
@@ -57,8 +61,15 @@ export default function BookingModal({
    * unmistakably clear that no real money or real booking is involved. */
   testModeNote?: string;
   onClose: () => void;
-  onSubmit: (contact: ContactForm) => Promise<{ checkout_url: string }>;
+  onSubmit: (contact: ContactForm) => Promise<CheckoutResult>;
+  /** Where to send the browser once a Paddle overlay payment completes
+   * (e.g. "/hotels/booking-confirmation") — same confirmation screen a
+   * Stripe redirect would land on, since it polls by whichever gateway
+   * reference it's given. Omit if this modal's caller doesn't have one
+   * (Paddle then just closes the overlay with no further navigation). */
+  paddleConfirmationPath?: string;
 }) {
+  const tenant = useTenant();
   const [form, setForm] = useState<ContactForm>(() => {
     const saved = getStoredLeadInfo();
     return { name: saved.name, email: saved.email, phone: saved.phone };
@@ -66,6 +77,22 @@ export default function BookingModal({
   const [errors, setErrors] = useState<ContactErrors>({});
   const [busy, setBusy] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+
+  const pendingTransactionId = useRef("");
+
+  useEffect(() => {
+    if (!paddleConfirmationPath) return;
+    return onPaddleBookingCompleted(() => {
+      const reference = pendingTransactionId.current;
+      if (!reference) return;
+      void (async () => {
+        // Awaited before navigating — see FlightCheckoutView's identical
+        // comment: doesn't depend on a webhook being configured.
+        await publicApi.syncPaddleBooking(reference);
+        window.location.href = tenant.href(`${paddleConfirmationPath}?session_id=${encodeURIComponent(reference)}`);
+      })();
+    });
+  }, [paddleConfirmationPath, tenant]);
 
   function setField(key: FieldKey, value: string) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -91,7 +118,21 @@ export default function BookingModal({
     try {
       const res = await onSubmit(contact);
       setStoredLeadInfo(contact);
-      window.location.href = res.checkout_url;
+      // The inline Paddle overlay (preferred — never navigates away) only
+      // works once Paddle.js has actually loaded and initialized; if the
+      // caller hasn't done that (or it's still loading), fall back to
+      // Paddle's own hosted checkout link when present, same redirect
+      // Stripe always uses.
+      if (res.gateway === "paddle" && res.transaction_id && typeof window !== "undefined" && window.Paddle) {
+        pendingTransactionId.current = res.transaction_id;
+        openPaddleCheckout(res.transaction_id);
+        return;
+      }
+      if (res.checkout_url) {
+        window.location.href = res.checkout_url;
+        return;
+      }
+      throw new Error("Could not start checkout — please try again.");
     } catch (err) {
       setApiError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : "Could not start checkout.");
       setBusy(false);
@@ -154,7 +195,7 @@ export default function BookingModal({
         <p className="flex items-start gap-2 rounded-xl bg-foreground/4 p-3 text-[11px] leading-relaxed text-muted">
           <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
           <span>
-            You&apos;ll be redirected to Stripe&apos;s secure checkout to pay. We never see or store your card details.
+            You&apos;ll be taken to a secure checkout to pay. We never see or store your card details.
             {testModeNote && <span className="mt-1 block font-semibold text-warning">{testModeNote}</span>}
           </span>
         </p>

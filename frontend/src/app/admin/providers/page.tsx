@@ -48,7 +48,7 @@ function PaymentGatewaySection({ status, onSaved }: { status: AdminPaymentGatewa
         <Field label="Primary gateway" htmlFor="primary-gateway">
           <Select id="primary-gateway" value={primary} onChange={(e) => setPrimary(e.target.value as "stripe" | "paddle")}>
             <option value="paddle">Paddle</option>
-            <option value="stripe">Stripe</option>
+            {/* <option value="stripe">Stripe</option> */}
           </Select>
         </Field>
         <div className="flex items-end gap-4 pb-2.5 text-xs">

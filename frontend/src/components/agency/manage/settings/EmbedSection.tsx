@@ -17,6 +17,7 @@ import { Card, CardHeader, CopyField, Field, Input, Select, Tabs } from "@/compo
 import type { Agency } from "@/lib/b2bApi";
 import { ExternalLinkButton, htmlAttr, NumberedSteps } from "@/components/agency/manage/shared";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
+import { getSiteUrl } from "@/lib/siteUrl";
 
 type EmbedTab = "button" | "inline" | "links";
 
@@ -53,8 +54,11 @@ export default function EmbedSection({ agency }: { agency: Agency }) {
   const [label, setLabel] = useState(DEFAULT_LABEL);
   const [position, setPosition] = useState<"right" | "left">("right");
 
-  // DashboardShell only renders pages client-side, after auth resolves.
-  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  // The platform's canonical public base URL — not window.location.origin,
+  // since this snippet gets pasted onto the agency's OWN website and must
+  // always point at the real public domain, never whatever host this
+  // dashboard happens to be reached through.
+  const origin = getSiteUrl();
   // The human-readable public form (?agy=<slug>) — good branding for
   // anything a traveler actually sees (a shared link, an iframe's own
   // address bar if popped out). embed.js still accepts the old

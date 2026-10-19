@@ -8,7 +8,7 @@ import { Badge, Button, Skeleton } from "@/components/ui";
 import { useFormatPrice } from "@/lib/useFormatPrice";
 import { CtaLink } from "@/components/portal/search/shared";
 import {
-  adultsPhrase,
+  travelersPhrase,
   clockTime,
   countryFlag,
   dayShift,
@@ -153,11 +153,15 @@ const LABEL_TONE: Record<string, "success" | "info" | "brand"> = {
 export default function FlightCard({
   offer,
   adults,
+  childCount = 0,
+  infantCount = 0,
   planHref,
   onViewDetails,
 }: {
   offer: FlightOfferOption;
   adults: number;
+  childCount?: number;
+  infantCount?: number;
   planHref: string;
   onViewDetails: () => void;
 }) {
@@ -184,7 +188,7 @@ export default function FlightCard({
               {amount === null ? "Price on request" : fmtPrice(amount, offer.currency)}
             </p>
             <p className="text-xs text-muted">
-              total · {adultsPhrase(adults)}
+              total · {travelersPhrase(adults, childCount, infantCount)}
               {roundTrip ? " · round trip" : ""}
             </p>
           </div>

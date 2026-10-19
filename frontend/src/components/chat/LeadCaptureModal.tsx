@@ -114,7 +114,12 @@ export default function LeadCaptureModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-sm rounded-3xl border border-border bg-surface p-6 shadow-2xl ${assemble ? "lead-modal-card" : ""}`}
+        // `max-h-[90dvh] overflow-y-auto` — without it, this card (3 text
+        // fields + description + optional badge, all in one block with no
+        // scroll escape hatch) could overflow a short mobile viewport, or
+        // get pushed past it entirely once the on-screen keyboard opens
+        // while filling a field, with the submit button left unreachable.
+        className={`max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-3xl border border-border bg-surface p-6 shadow-2xl ${assemble ? "lead-modal-card" : ""}`}
       >
         {assemble && (
           <div className="mb-4 flex justify-center">

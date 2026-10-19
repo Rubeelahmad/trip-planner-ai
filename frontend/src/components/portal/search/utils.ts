@@ -8,11 +8,11 @@ import { formatTripDate } from "@/lib/format";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-function toYmd(d: Date): string {
+export function toYmd(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function fromYmd(ymd: string): Date | null {
+export function fromYmd(ymd: string): Date | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
   if (!m) return null;
   const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
@@ -169,6 +169,19 @@ export function tripDate(ymd: string): string {
 
 export function adultsPhrase(n: number): string {
   return plural(n, "adult");
+}
+
+/** "2 adults, 1 child, 1 infant" — the full traveler mix, never just the
+ * adult count. Anything missing/invalid is treated as zero (adults as 1) so
+ * a label can never read "null adults". */
+export function travelersPhrase(adults: number, children = 0, infants = 0): string {
+  const safe = (n: unknown, fallback: number) => (typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : fallback);
+  const a = Math.max(1, safe(adults, 1));
+  const c = safe(children, 0);
+  const i = safe(infants, 0);
+  return [plural(a, "adult"), c > 0 ? plural(c, "child", "children") : null, i > 0 ? plural(i, "infant") : null]
+    .filter(Boolean)
+    .join(", ");
 }
 
 // --- WhatsApp contact -----------------------------------------------------------------

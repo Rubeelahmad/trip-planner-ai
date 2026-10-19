@@ -2,7 +2,7 @@
 
 import { ArrowRight, Clock, Trash2 } from "lucide-react";
 import type { FlightSearchHistoryEntry } from "@/lib/flightSearchHistory";
-import { adultsPhrase, tripDate } from "@/components/portal/search/utils";
+import { travelersPhrase, tripDate } from "@/components/portal/search/utils";
 
 function timeAgo(iso: string): string {
   const diffMs = Date.now() - new Date(iso).getTime();
@@ -49,7 +49,7 @@ export default function FlightSearchHistoryPanel({
       </div>
       <ul className="flex flex-wrap gap-2">
         {entries.map((entry) => (
-          <li key={`${entry.origin}-${entry.destination}-${entry.departure}-${entry.ret}-${entry.adults}`}>
+          <li key={`${entry.origin}-${entry.destination}-${entry.departure}-${entry.ret}-${entry.oneWay}-${entry.adults}-${entry.children ?? 0}-${entry.infants ?? 0}-${entry.searchedAt}`}>
             <button
               type="button"
               onClick={() => onSelect(entry)}
@@ -59,7 +59,7 @@ export default function FlightSearchHistoryPanel({
               <ArrowRight className="h-3 w-3 text-brand" aria-hidden />
               <span>{entry.destination}</span>
               <span className="text-muted">
-                · {tripDate(entry.departure)} · {adultsPhrase(entry.adults)}
+                · {tripDate(entry.departure)} · {travelersPhrase(entry.adults, entry.children, entry.infants)}
               </span>
               <span className="text-muted">· {timeAgo(entry.searchedAt)}</span>
             </button>

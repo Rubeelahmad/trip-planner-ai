@@ -129,6 +129,9 @@ export interface FlightSelectionInterrupt {
   question: string;
   options: FlightOfferOption[];
   trip_request: TripRequestData;
+  /** Always true today — a traveler can decline to pick one (e.g. they
+   * already booked their own flight) and still move on. */
+  allow_skip?: boolean;
   error?: string;
 }
 
@@ -137,6 +140,7 @@ export interface HotelSelectionInterrupt {
   question: string;
   options: HotelOfferOption[];
   trip_request: TripRequestData;
+  allow_skip?: boolean;
   error?: string;
 }
 

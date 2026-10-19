@@ -56,8 +56,11 @@ const COMPONENTS: Components = {
     </pre>
   ),
   table: ({ children }) => (
-    <div className="my-3 overflow-x-auto rounded-xl border border-border">
-      <table className="w-full min-w-105 border-collapse text-left text-xs">{children}</table>
+    <div className="scrollbar-brand my-3 overflow-x-auto rounded-xl border border-border">
+      {/* `min-w-105` only from `sm` up — same reasoning as components/ui's
+         * shared Table: an unconditional floor pads a narrow table out with
+         * dead whitespace and forces extra horizontal scroll on a phone. */}
+      <table className="w-full border-collapse text-left text-xs sm:min-w-105">{children}</table>
     </div>
   ),
   thead: ({ children }) => <thead className="bg-foreground/4">{children}</thead>,

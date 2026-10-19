@@ -3,11 +3,15 @@
  * dashboard, the super-admin dashboard, and the public portal tabs
  * (flights / hotels / packages). Mirrors app/platform/routers/*.py.
  */
-import { API_BASE_URL, ApiError, type FlightOfferOption, type HotelOfferOption } from "@/lib/api";
-import type { TripRequestData } from "@/lib/chatApi";
+import { API_BASE_URL, ApiError, type BaggageService, type FlightOfferOption, type HotelOfferOption } from "@/lib/api";
+import type { ChatMessage, ThreadSummary, TripRequestData, TurnResult } from "@/lib/chatApi";
 import { tenantHeaders } from "@/lib/tenant";
 
 // --- types ------------------------------------------------------------------
+
+/** Shared sort options for the proposals/trip-plans lists (see repo.py's
+ * _LIST_SORT_ORDER) — "recent" is each backend's own default. */
+export type ListSort = "recent" | "oldest" | "price_high" | "price_low" | "destination";
 
 export type Role = "super_admin" | "agency_admin" | "agency_agent";
 export type AgencyStatus = "pending" | "active" | "suspended";
@@ -81,6 +85,13 @@ export interface Agency {
    * Defaults to false — see adminApi.updateAgency's refund_eligible; there
    * is deliberately no agency-self-service equivalent. */
   refund_eligible: boolean;
+  /** This agency's own customer-facing markup on a real flight booking's
+   * provider price, in basis points (500 = 5%) — null means "use the
+   * platform default". Super-admin-only, same convention as
+   * refund_eligible above; always clamped server-side to the platform's
+   * permitted range regardless of what's stored here (see
+   * booking_pricing.quote_booking). */
+  booking_markup_bps: number | null;
 }
 
 export interface AgencyListItem extends Agency {
@@ -291,6 +302,219 @@ export interface PackageAiCopy {
   highlights: string[];
 }
 
+export interface SentProposal {
+  id: number;
+  lead_id: number | null;
+  lead_name: string | null;
+  label: string;
+  title: string;
+  destination: string;
+  currency: string;
+  total_price: number;
+  pdf_url: string;
+  channel: "email" | "whatsapp";
+  sent_to: string | null;
+  created_at: string;
+}
+
+export interface ProposalBlock {
+  type: "text" | "image" | "link";
+  text?: string;
+  image_url?: string;
+  label?: string;
+  url?: string;
+}
+
+/** Full detail shape — editor/detail view and the public share page both
+ * use this (see get_custom_proposal / get_custom_proposal_by_token on the
+ * backend, which return the same column set plus agency_* fields for the
+ * public one). */
+export interface CustomProposal {
+  id: number;
+  agency_id: number;
+  lead_id: number | null;
+  created_by: number | null;
+  title: string;
+  destination: string;
+  cover_image_url: string | null;
+  price: number | null;
+  currency: string;
+  valid_until: string | null;
+  summary: string;
+  blocks: ProposalBlock[];
+  is_template: boolean;
+  share_token: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PublicCustomProposal extends CustomProposal {
+  agency_name: string;
+  agency_logo_url: string | null;
+  agency_brand_color: string | null;
+  agency_contact_email: string | null;
+  agency_contact_phone: string | null;
+  agency_website: string | null;
+  agency_public_key: string | null;
+}
+
+/** List-row shape (list_custom_proposals) — a leaner projection than the
+ * full detail, no `blocks`/`summary`. */
+export interface CustomProposalListItem {
+  id: number;
+  lead_id: number | null;
+  lead_name: string | null;
+  title: string;
+  destination: string;
+  cover_image_url: string | null;
+  price: number | null;
+  currency: string;
+  is_template: boolean;
+  share_token: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TripPlanFlightDetail {
+  airline?: string;
+  flight_number?: string;
+  departure?: string;
+  arrival?: string;
+  depart_at?: string;
+  arrive_at?: string;
+  price?: number | null;
+  notes?: string;
+  /** Only meaningful for a round trip — blank for one-way. */
+  return_airline?: string;
+  return_flight_number?: string;
+  return_departure?: string;
+  return_arrival?: string;
+  return_depart_at?: string;
+  return_arrive_at?: string;
+}
+
+export interface TripPlanHotelDetail {
+  name?: string;
+  address?: string;
+  rating?: number | null;
+  nights?: number | null;
+  price_per_night?: number | null;
+  notes?: string;
+}
+
+/** Full detail shape — editor/detail view and the public share page both
+ * use this (see get_trip_plan / get_trip_plan_by_token on the backend). */
+export interface TripPlan {
+  id: number;
+  agency_id: number;
+  lead_id: number | null;
+  created_by: number | null;
+  source: "manual" | "ai" | "ai_chat";
+  title: string;
+  origin: string;
+  destination: string;
+  start_date: string | null;
+  end_date: string | null;
+  adults: number;
+  budget: number | null;
+  currency: string;
+  cover_image_url: string | null;
+  summary: string;
+  itinerary_text: string;
+  flight: TripPlanFlightDetail | null;
+  hotel: TripPlanHotelDetail | null;
+  total_price: number | null;
+  is_template: boolean;
+  share_token: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PublicTripPlan extends TripPlan {
+  agency_name: string;
+  agency_logo_url: string | null;
+  agency_brand_color: string | null;
+  agency_contact_email: string | null;
+  agency_contact_phone: string | null;
+  agency_website: string | null;
+  agency_public_key: string | null;
+}
+
+/** List-row shape (list_trip_plans) — a leaner projection than the full detail. */
+export interface TripPlanListItem {
+  id: number;
+  lead_id: number | null;
+  lead_name: string | null;
+  source: "manual" | "ai" | "ai_chat";
+  title: string;
+  origin: string;
+  destination: string;
+  start_date: string | null;
+  end_date: string | null;
+  total_price: number | null;
+  currency: string;
+  is_template: boolean;
+  share_token: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Draft returned by POST /agency/trip-plans/ai-generate — not persisted,
+ * the agency reviews/edits it in the same editor before explicitly saving. */
+export interface TripPlanAiDraft {
+  title: string;
+  origin: string;
+  destination: string;
+  start_date: string | null;
+  end_date: string | null;
+  adults: number;
+  budget: number | null;
+  currency: string;
+  summary: string;
+  itinerary_text: string;
+  flight: TripPlanFlightDetail | null;
+  hotel: TripPlanHotelDetail | null;
+  total_price: number | null;
+}
+
+/** One row from GET /agency/trip-plans/generated — a trip the AI chat
+ * planner generated for a traveler on the agency's own widget (reads the
+ * same trip_searches table as a lead's/visitor's own plan history, just
+ * listed across the whole agency). Distinct from the agency-authored/
+ * AI-drafted TripPlan above — this is what a VISITOR built for themself. */
+export interface GeneratedTripPlan {
+  id: number;
+  thread_id: string;
+  thread_title: string | null;
+  query: string;
+  trip_request: TripRequestData | null;
+  status: "pending" | "awaiting_human" | "completed" | "failed";
+  lead_id: number | null;
+  lead_name: string | null;
+  lead_email: string | null;
+  lead_phone: string | null;
+  pdf_url: string | null;
+  has_itinerary: boolean;
+  created_at: string;
+  completed_at: string | null;
+  /** How many times (and via which channel) an agency has already
+   * followed up about this search — see agencyApi.tripPlans.
+   * sendGeneratedFollowUp below. */
+  followups_total: number;
+  followups_email: number;
+  followups_whatsapp: number;
+  last_followup_at: string | null;
+}
+
+export interface FeedbackEntry {
+  id: number;
+  rating: number | null;
+  comment: string;
+  created_at: string;
+  lead_id: number | null;
+  lead_name: string | null;
+}
+
 export interface Lead {
   id: number;
   name: string;
@@ -342,6 +566,89 @@ export interface LeadDetail extends Lead {
 export interface AdminLead extends Lead {
   agency_id: number;
   agency_name: string;
+}
+
+export type BookingChannel = "flight_booking" | "flight_booking_hold" | "hotel_booking";
+export type BookingDashboardStatus = "pending" | "on_hold" | "booked" | "failed";
+
+/** A real flight/hotel purchase — distinct from the ordinary lead
+ * pipeline (see repo.py's _BOOKING_BASE_CONDITION). `flight_order_id`
+ * and everything after it are null for a hotel booking (no real Duffel
+ * order step yet) or a lead an agency marked booked by hand. */
+export interface Booking {
+  id: number;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  source: string;
+  agency_id: number;
+  created_at: string;
+  updated_at: string;
+  booking_value_cents: number | null;
+  booking_currency: string | null;
+  commission_cents: number | null;
+  payment_collected_by: "agency" | "platform_stripe" | "platform_paddle" | null;
+  stripe_checkout_session_id: string | null;
+  paddle_transaction_id: string | null;
+  flight_order_id: number | null;
+  offer_id: string | null;
+  order_type: "instant" | "hold" | null;
+  flight_order_status: "pending" | "booked" | "on_hold" | "failed" | null;
+  booking_reference: string | null;
+  duffel_order_id: string | null;
+  hold_expires_at: string | null;
+  error_message: string | null;
+  flight_payment_gateway: "stripe" | "paddle" | null;
+  flight_total_amount: string | null;
+  flight_currency: string | null;
+  revalidated_amount: string | null;
+  revalidated_currency: string | null;
+  /** The dashboard's own folded-together status — see repo.py's _BOOKING_STATUS_EXPR. */
+  booking_status: BookingDashboardStatus;
+}
+
+export interface AdminBooking extends Booking {
+  agency_name: string;
+}
+
+export interface BookingTotalsByCurrency {
+  currency: string;
+  booking_count: number;
+  total_value_cents: number;
+  total_commission_cents: number;
+  platform_collected_cents: number;
+}
+
+export interface BookingTotals {
+  by_currency: BookingTotalsByCurrency[];
+}
+
+/** A preview only — nothing is cancelled yet. `refund_amount` is Duffel's
+ * own quote for the PROVIDER portion; never assume this equals the full
+ * amount the traveler paid (an airline cancellation penalty can make it
+ * lower) — see CancellationResult.customer_refund_cents for what the
+ * traveler would actually get back. */
+export interface CancellationQuote {
+  id: string;
+  refund_amount: string | null;
+  refund_currency: string | null;
+  expires_at: string | null;
+}
+
+export interface CancellationResult {
+  cancelled: true;
+  duffel_cancellation_id: string;
+  refund_amount: string | null;
+  refund_currency: string | null;
+  /** What was actually refunded to the traveler's original payment
+   * method, proportional to Duffel's own refund of the provider price —
+   * null if nothing could be computed (e.g. a booking predating this
+   * pricing model). */
+  customer_refund_cents: number | null;
+  /** Set when the Duffel cancellation succeeded but the automatic
+   * customer refund could not be processed — the booking IS cancelled;
+   * this just means refunding the traveler needs doing manually. */
+  refund_error: string | null;
 }
 
 export interface AdminLeadDetail extends AdminLead {
@@ -624,9 +931,15 @@ export interface PublicContext {
 }
 
 export interface PaymentGatewayInfo {
+  /** Agency SaaS billing's own primary-gateway toggle — NOT which
+   * gateway a traveler booking uses, see booking_gateway below. */
   primary: "stripe" | "paddle";
   stripe_enabled: boolean;
   paddle_enabled: boolean;
+  /** Which gateway a traveler's real-money flight/hotel "Book now"
+   * payment uses — read this (not `primary`) to decide whether to open
+   * the Paddle.js overlay or redirect to Stripe. */
+  booking_gateway: "stripe" | "paddle";
   /** Safe to expose to the browser — needed to initialize Paddle.js. Null
    * when Paddle isn't configured. */
   paddle_client_side_token: string | null;
@@ -663,6 +976,9 @@ export interface FlightSearchResult {
   options: FlightOfferOption[];
   sample: boolean;
   error: string | null;
+  /** Distinct flights found before the list was trimmed to the best ones. */
+  total_found?: number;
+  nonstop_found?: number;
 }
 
 export interface HotelSearchResult {
@@ -690,6 +1006,29 @@ export interface FlightPassengerInfo {
   passport_expiry?: string | null;
   passport_country?: string | null;
 }
+
+/** A pay-now checkout just started — which gateway, and what the
+ * frontend needs to actually complete it. */
+export interface CheckoutResult {
+  gateway: "paddle" | "stripe";
+  checkout_url: string | null;
+  /** Only present for gateway "paddle" — pass to Paddle.Checkout.open({transactionId}). */
+  transaction_id: string | null;
+}
+
+/** A flight was held (space + price reserved, nothing charged yet) —
+ * returned directly instead of a checkout, since there's no payment step
+ * at all until the hold is paid off. */
+export interface FlightHoldResult {
+  held: true;
+  order_request_id: number;
+  booking_reference: string | null;
+  hold_expires_at: string | null;
+  total_amount: string;
+  currency: string;
+}
+
+export type FlightBookingResult = CheckoutResult | FlightHoldResult;
 
 export interface BookingStatus {
   status: "pending" | "booked" | "failed";
@@ -742,6 +1081,13 @@ export interface PopularSearches {
   flights: PopularFlightRoute[];
   hotels: PopularHotelCity[];
   trips: PopularTripDestination[];
+  /** True when the cards came back without live prices (nothing had been
+   * built yet) — the real prices are being fetched in the background, so
+   * the page re-checks shortly. */
+  pending?: boolean;
+  /** True when this is the last good bundle, being refreshed behind the scenes. */
+  stale?: boolean;
+  generated_at?: string;
 }
 
 // --- session ------------------------------------------------------------------
@@ -803,17 +1149,24 @@ export function agencyWebSocketUrl(): string | null {
 
 async function errorFrom(res: Response): Promise<ApiError> {
   let detail = res.statusText || "Request failed";
+  let data: Record<string, unknown> | undefined;
   try {
     const body = await res.json();
     if (typeof body.detail === "string") detail = body.detail;
     else if (Array.isArray(body.detail) && body.detail[0]?.msg) {
       // FastAPI validation error — surface the first message, minus pydantic's "Value error, " prefix.
       detail = String(body.detail[0].msg).replace(/^Value error, /, "");
+    } else if (body.detail && typeof body.detail === "object") {
+      // A structured detail (e.g. book_flight's 409 price-changed
+      // response) — human-readable message plus extra fields a caller
+      // can act on (see ApiError.data).
+      detail = typeof body.detail.message === "string" ? body.detail.message : detail;
+      data = body.detail;
     }
   } catch {
     // non-JSON error body
   }
-  return new ApiError(detail, res.status);
+  return new ApiError(detail, res.status, data);
 }
 
 async function request(path: string, init: RequestInit = {}, extraHeaders: Record<string, string> = {}): Promise<Response> {
@@ -848,14 +1201,25 @@ async function authRequest(path: string, init: RequestInit = {}): Promise<Respon
   return res;
 }
 
+/** A 204 No Content (every DELETE endpoint) — and, defensively, any other
+ * response with a genuinely empty body — has nothing for `.json()` to
+ * parse; calling it anyway throws "Unexpected end of JSON input" even
+ * though the request itself succeeded, which previously surfaced as a
+ * spurious error toast on an otherwise-successful delete. */
+async function parseJsonBody<T>(res: Response): Promise<T> {
+  if (res.status === 204) return undefined as T;
+  const text = await res.text();
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
 async function authJson<T>(path: string, init: RequestInit = {}): Promise<T> {
-  return (await authRequest(path, init)).json() as Promise<T>;
+  return parseJsonBody<T>(await authRequest(path, init));
 }
 
 async function publicJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await request(path, init, tenantHeaders());
   if (!res.ok) throw await errorFrom(res);
-  return res.json() as Promise<T>;
+  return parseJsonBody<T>(res);
 }
 
 function qs(params: Record<string, string | number | boolean | null | undefined>): string {
@@ -930,6 +1294,22 @@ export const agencyApi = {
       `/api/agency/leads${qs(p)}`
     ),
   lead: (id: number) => authJson<LeadDetail>(`/api/agency/leads/${id}`),
+
+  bookings: {
+    list: (p: { status?: BookingDashboardStatus | null; channel?: BookingChannel | null; q?: string; limit?: number; offset?: number } = {}) =>
+      authJson<{ bookings: Booking[]; total: number }>(`/api/agency/bookings${qs(p)}`),
+    get: (leadId: number) => authJson<Booking>(`/api/agency/bookings/${leadId}`),
+    totals: () => authJson<BookingTotals>("/api/agency/bookings/totals"),
+    /** A PREVIEW only — nothing is cancelled yet. Shows the refund Duffel
+     * would actually give (never assume a full refund — see
+     * CancellationQuote's own fields). */
+    cancelQuote: (leadId: number) =>
+      authJson<CancellationQuote>(`/api/agency/bookings/${leadId}/cancel/quote`, { method: "POST" }),
+    /** Actually cancels the Duffel order and refunds the traveler
+     * proportionally — requires an agency admin. */
+    cancelConfirm: (leadId: number) =>
+      authJson<CancellationResult>(`/api/agency/bookings/${leadId}/cancel/confirm`, { method: "POST" }),
+  },
   updateLead: (
     id: number,
     body: { status?: LeadStatus; notes?: string; phone?: string; booking_value_cents?: number; booking_currency?: string }
@@ -957,6 +1337,21 @@ export const agencyApi = {
       method: "POST",
       body: json({ destination, proposals: proposalList.map((p) => ({ destination, ...p })) }),
     }),
+  /** Same tier, emailed instead — `to_email` omitted falls back to the lead's email on file. */
+  sendLeadProposalEmail: (id: number, destination: string, proposal: TripProposal, to_email?: string) =>
+    authJson<{ sent_to: string; pdf_url: string }>(`/api/agency/leads/${id}/proposals/send-email`, {
+      method: "POST",
+      body: json({ destination, ...proposal, to_email: to_email || undefined }),
+    }),
+  /** Persists a tier drafted from this lead's own stored search as a trip
+   * plan — the lead's trip_request is looked up server-side, so no
+   * destination/dates/adults need to be passed. Returns the created
+   * TripPlan (share_token and all), same as saveProposalTierFromPlanner. */
+  saveLeadProposalTier: (id: number, proposal: TripProposal, is_template = false) =>
+    authJson<TripPlan>(`/api/agency/leads/${id}/proposals/save`, {
+      method: "POST",
+      body: json({ ...proposal, is_template }),
+    }),
   /** Downloads the CSV through an authenticated fetch (a plain link can't carry the bearer token). */
   async exportLeadsCsv(): Promise<void> {
     const res = await authRequest("/api/agency/leads/export.csv");
@@ -969,6 +1364,180 @@ export const agencyApi = {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  },
+
+  feedback: (p: { limit?: number; offset?: number } = {}) =>
+    authJson<{ feedback: FeedbackEntry[]; total: number; rated_count: number; average_rating: number | null }>(
+      `/api/agency/feedback${qs(p)}`
+    ),
+
+  sentProposals: (p: { search?: string; sort?: ListSort; limit?: number; offset?: number } = {}) =>
+    authJson<{ proposals: SentProposal[]; total: number }>(`/api/agency/proposals${qs(p)}`),
+
+  /** Agency-authored custom proposals — built in the dashboard's own
+   * editor rather than generated from a lead's search (contrast with
+   * sentProposals above). */
+  customProposals: {
+    list: (p: { is_template?: boolean; search?: string; sort?: ListSort; limit?: number; offset?: number } = {}) =>
+      authJson<{ proposals: CustomProposalListItem[]; total: number }>(`/api/agency/proposals/custom${qs(p)}`),
+    get: (id: number) => authJson<CustomProposal>(`/api/agency/proposals/custom/${id}`),
+    create: (body: {
+      lead_id?: number | null; title: string; destination?: string; cover_image_url?: string; price?: number | null;
+      currency?: string; valid_until?: string | null; summary?: string; blocks?: ProposalBlock[]; is_template?: boolean;
+    }) => authJson<CustomProposal>("/api/agency/proposals/custom", { method: "POST", body: json(body) }),
+    update: (
+      id: number,
+      body: Partial<{
+        lead_id: number | null; title: string; destination: string; cover_image_url: string; price: number | null;
+        currency: string; valid_until: string | null; summary: string; blocks: ProposalBlock[]; is_template: boolean;
+      }>
+    ) => authJson<CustomProposal>(`/api/agency/proposals/custom/${id}`, { method: "PATCH", body: json(body) }),
+    remove: (id: number) => authJson<void>(`/api/agency/proposals/custom/${id}`, { method: "DELETE" }),
+    duplicate: (id: number) => authJson<CustomProposal>(`/api/agency/proposals/custom/${id}/duplicate`, { method: "POST" }),
+    /** Fetches the PDF through an authenticated request (a plain link can't carry the bearer token) and opens it in a new tab. */
+    async previewPdf(id: number): Promise<void> {
+      const res = await authRequest(`/api/agency/proposals/custom/${id}/pdf`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      window.open(url, "_blank", "noopener,noreferrer");
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    },
+    sendEmail: (id: number, body: { to_email?: string | null } = {}) =>
+      authJson<{ sent_to: string }>(`/api/agency/proposals/custom/${id}/send-email`, { method: "POST", body: json(body) }),
+    sendWhatsApp: (id: number, body: { to_phone?: string | null } = {}) =>
+      authJson<{ sent_to: string }>(`/api/agency/proposals/custom/${id}/send-whatsapp`, { method: "POST", body: json(body) }),
+  },
+
+  /** "Write/improve this text" assist, used by any text field in the
+   * custom-proposal editor (the summary, or any text block). */
+  proposalAiAssist: (body: { brief: string; current_text?: string }) =>
+    authJson<{ text: string }>("/api/agency/proposals/ai-assist", { method: "POST", body: json(body) }),
+
+  /** Structured trip plans — manually built or AI-drafted, shareable the
+   * same way as custom proposals (link/email/WhatsApp). */
+  tripPlans: {
+    list: (
+      p: {
+        is_template?: boolean; source?: "manual" | "ai"; search?: string; sort?: ListSort;
+        limit?: number; offset?: number;
+      } = {}
+    ) => authJson<{ trip_plans: TripPlanListItem[]; total: number }>(`/api/agency/trip-plans${qs(p)}`),
+    get: (id: number) => authJson<TripPlan>(`/api/agency/trip-plans/${id}`),
+    create: (body: {
+      lead_id?: number | null; title: string; origin?: string; destination?: string; start_date?: string | null;
+      end_date?: string | null; adults?: number; budget?: number | null; currency?: string; cover_image_url?: string;
+      summary?: string; itinerary_text?: string; flight?: TripPlanFlightDetail | null; hotel?: TripPlanHotelDetail | null;
+      total_price?: number | null; is_template?: boolean;
+    }) => authJson<TripPlan>("/api/agency/trip-plans", { method: "POST", body: json(body) }),
+    update: (
+      id: number,
+      body: Partial<{
+        lead_id: number | null; title: string; origin: string; destination: string; start_date: string | null;
+        end_date: string | null; adults: number; budget: number | null; currency: string; cover_image_url: string;
+        summary: string; itinerary_text: string; flight: TripPlanFlightDetail | null; hotel: TripPlanHotelDetail | null;
+        total_price: number | null; is_template: boolean;
+      }>
+    ) => authJson<TripPlan>(`/api/agency/trip-plans/${id}`, { method: "PATCH", body: json(body) }),
+    remove: (id: number) => authJson<void>(`/api/agency/trip-plans/${id}`, { method: "DELETE" }),
+    duplicate: (id: number) => authJson<TripPlan>(`/api/agency/trip-plans/${id}/duplicate`, { method: "POST" }),
+    async previewPdf(id: number): Promise<void> {
+      const res = await authRequest(`/api/agency/trip-plans/${id}/pdf`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      window.open(url, "_blank", "noopener,noreferrer");
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    },
+    sendEmail: (id: number, body: { to_email?: string | null } = {}) =>
+      authJson<{ sent_to: string }>(`/api/agency/trip-plans/${id}/send-email`, { method: "POST", body: json(body) }),
+    sendWhatsApp: (id: number, body: { to_phone?: string | null } = {}) =>
+      authJson<{ sent_to: string }>(`/api/agency/trip-plans/${id}/send-whatsapp`, { method: "POST", body: json(body) }),
+    /** One-shot AI draft — reuses the client-side planner's own itinerary
+     * writer, bypassing the conversational graph. Not persisted; review/
+     * edit the returned draft, then create() explicitly to save it. */
+    aiGenerate: (body: {
+      origin?: string; destination: string; start_date?: string | null; end_date?: string | null; adults?: number;
+      budget?: number | null; currency?: string; preferences?: string; wants_flights?: boolean; wants_hotels?: boolean;
+    }) => authJson<TripPlanAiDraft>("/api/agency/trip-plans/ai-generate", { method: "POST", body: json(body) }),
+    /** The free-text version of aiGenerate — "Plan a 7-day trip to Japan
+     * for 2 adults" in, the same TripPlanAiDraft shape out. The backend
+     * parses the sentence into structured fields, then runs the identical
+     * search-and-draft pipeline. */
+    aiGenerateFromText: (body: { request: string; wants_flights?: boolean; wants_hotels?: boolean }) =>
+      authJson<TripPlanAiDraft>("/api/agency/trip-plans/ai-generate-from-text", { method: "POST", body: json(body) }),
+    /** Drafts/revises just the day-by-day itinerary field from whatever
+     * else is already filled in on the form — no flight/hotel search
+     * (contrast with aiGenerate above). Passing the current itinerary
+     * text asks it to revise that draft rather than start fresh. */
+    aiItinerary: (body: {
+      title?: string; origin?: string; destination: string; start_date?: string | null; end_date?: string | null;
+      adults?: number; summary?: string; flight?: TripPlanFlightDetail | null; hotel?: TripPlanHotelDetail | null;
+      brief?: string; current_itinerary?: string;
+    }) => authJson<{ itinerary_text: string }>("/api/agency/trip-plans/ai-itinerary", { method: "POST", body: json(body) }),
+    /** Every trip the AI chat planner has generated for a traveler on this
+     * agency's own widget — across every lead/visitor, distinct from the
+     * agency-authored/AI-drafted plans list() above. */
+    listGenerated: (p: { search?: string; sort?: ListSort; limit?: number; offset?: number } = {}) =>
+      authJson<{ generated_plans: GeneratedTripPlan[]; total: number }>(`/api/agency/trip-plans/generated${qs(p)}`),
+    /** A nudge about a trip a visitor was planning (or finished planning)
+     * on the website widget — falls back to the linked lead's own email/
+     * phone if `to_email`/`to_phone` aren't given. Every send is logged,
+     * reflected in the row's own `followups_*` counts on the next list(). */
+    sendGeneratedFollowUp: (
+      tripSearchId: number,
+      body: { channel: "email" | "whatsapp"; to_email?: string | null; to_phone?: string | null }
+    ) => authJson<{ sent_to: string }>(`/api/agency/trip-plans/generated/${tripSearchId}/follow-up`, { method: "POST", body: json(body) }),
+    /** Saves the result of a conversational agency-ai-planner session
+     * (agencyApi.aiPlanner below) once it reaches its "approval" step —
+     * the interrupt's own trip_request/selected flight/selected hotel/
+     * itinerary, converted into a trip plan server-side. */
+    createFromPlanner: (body: {
+      lead_id?: number | null; is_template?: boolean; trip_request: TripRequestData;
+      selected_flight?: FlightOfferOption | null; selected_hotel?: HotelOfferOption | null; itinerary_text: string;
+    }) => authJson<TripPlan>("/api/agency/trip-plans/from-planner", { method: "POST", body: json(body) }),
+  },
+
+  /** The live "proposal planner" — same conversational chat/search as
+   * aiPlanner below, but once it reaches "approval" it drafts 2-3 priced
+   * tiers (generateProposalsFromPlanner) from the interrupt's own
+   * all_flight_options/all_hotel_options instead of saving a single plan,
+   * then each tier is persisted via saveProposalTierFromPlanner (shows up
+   * in "My trip plans", sent from there like any other). */
+  generateProposalsFromPlanner: (body: { trip_request: TripRequestData; flight_options: FlightOfferOption[]; hotel_options: HotelOfferOption[] }) =>
+    authJson<{ proposals: TripProposal[] }>("/api/agency/proposals/from-planner", { method: "POST", body: json(body) }),
+  saveProposalTierFromPlanner: (body: {
+    lead_id?: number | null; is_template?: boolean; trip_request: TripRequestData;
+    label: string; title: string; pitch?: string; total_price: number; currency: string;
+    flight?: Record<string, unknown> | null; hotel?: Record<string, unknown> | null; itinerary_text?: string;
+  }) => authJson<TripPlan>("/api/agency/proposals/from-planner/save", { method: "POST", body: json(body) }),
+  /** Renders exactly the PDF a tier would be sent as — no save/send side
+   * effect, same blob-fetch pattern as customProposals.previewPdf below
+   * (the route needs the bearer token, so a plain `<a href>` won't work). */
+  async previewProposalPdf(body: {
+    destination: string; label: string; title: string; pitch?: string; total_price: number; currency: string;
+    flight?: Record<string, unknown> | null; hotel?: Record<string, unknown> | null; itinerary_text?: string;
+  }): Promise<void> {
+    const res = await authRequest("/api/agency/proposals/preview-pdf", { method: "POST", body: json(body) });
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    window.open(url, "_blank", "noopener,noreferrer");
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  },
+
+  /** The agency dashboard's own conversational AI trip planner — the
+   * exact same LangGraph engine (clarifying questions, flight/hotel
+   * selection with skip, approval) as the client-facing chat widget
+   * (see lib/chatApi.ts, which this reuses types from), but authenticated
+   * as the signed-in agency user instead of an anonymous website visitor.
+   * A finished plan is saved via tripPlans.createFromPlanner above. */
+  aiPlanner: {
+    createThread: (title?: string) =>
+      authJson<ThreadSummary>("/api/agency/ai-planner/threads", { method: "POST", body: json(title ? { title } : {}) }),
+    listThreads: () => authJson<{ threads: ThreadSummary[] }>("/api/agency/ai-planner/threads").then((r) => r.threads),
+    deleteThread: (threadId: string) => authJson<void>(`/api/agency/ai-planner/threads/${threadId}`, { method: "DELETE" }),
+    getMessages: (threadId: string) =>
+      authJson<{ messages: ChatMessage[] }>(`/api/agency/ai-planner/threads/${threadId}/messages`).then((r) => r.messages),
+    turn: (threadId: string, body: { message?: string; resume?: Record<string, unknown>; language?: string }) =>
+      authJson<TurnResult>(`/api/agency/ai-planner/threads/${threadId}/turn`, { method: "POST", body: json(body) }),
   },
 
   packages: () => authJson<{ packages: TravelPackage[] }>("/api/agency/packages"),
@@ -1094,6 +1663,7 @@ export const adminApi = {
       plan_id: number;
       clear_plan: boolean;
       refund_eligible: boolean;
+      booking_markup_bps: number | null;
     }>
   ) => authJson<Agency>(`/api/admin/agencies/${id}`, { method: "PATCH", body: json(body) }),
   adjustCredits: (id: number, delta: number, reason: string) =>
@@ -1125,6 +1695,14 @@ export const adminApi = {
     authJson<{ leads: AdminLead[]; total: number }>(`/api/admin/leads${qs(p)}`),
   lead: (id: number) => authJson<AdminLeadDetail>(`/api/admin/leads/${id}`),
   leadWhatsApp: (id: number) => authJson<WhatsAppConversation>(`/api/admin/leads/${id}/whatsapp`),
+
+  bookings: {
+    list: (p: {
+      agency_id?: number | null; status?: BookingDashboardStatus | null; channel?: BookingChannel | null;
+      q?: string; limit?: number; offset?: number;
+    } = {}) => authJson<{ bookings: AdminBooking[]; total: number }>(`/api/admin/bookings${qs(p)}`),
+    totals: (agencyId?: number | null) => authJson<BookingTotals>(`/api/admin/bookings/totals${qs({ agency_id: agencyId })}`),
+  },
 
   demoRequests: (p: { status?: DemoRequestStatus | null; limit?: number; offset?: number } = {}) =>
     authJson<{ requests: DemoRequest[]; total: number }>(`/api/admin/demo-requests${qs(p)}`),
@@ -1243,6 +1821,13 @@ export const publicApi = {
   packages: (destination?: string) =>
     publicJson<{ packages: PublicPackage[] }>(`/api/public/packages${qs({ destination })}`),
   package: (id: number) => publicJson<PublicPackage>(`/api/public/packages/${id}`),
+  /** The public, unauthenticated share-link page for an agency-authored
+   * custom proposal — see routers/public.py's public_custom_proposal.
+   * No X-Agency-Key header involved; the share token alone resolves it. */
+  customProposal: (token: string) => publicJson<PublicCustomProposal>(`/api/public/proposals/${encodeURIComponent(token)}`),
+  customProposalPdfUrl: (token: string) => `${API_BASE_URL}/api/public/proposals/${encodeURIComponent(token)}/pdf`,
+  tripPlan: (token: string) => publicJson<PublicTripPlan>(`/api/public/trip-plans/${encodeURIComponent(token)}`),
+  tripPlanPdfUrl: (token: string) => `${API_BASE_URL}/api/public/trip-plans/${encodeURIComponent(token)}/pdf`,
   enquire: (
     id: number,
     body: { name: string; email: string; phone: string; travelers?: number | null; travel_date?: string | null; message?: string | null }
@@ -1264,7 +1849,7 @@ export const publicApi = {
   geolocateOrigin: () => publicJson<{ origin: GeolocatedOrigin | null }>("/api/public/geolocate-origin"),
   searchFlights: (p: {
     origin: string; destination: string; departure_date: string; return_date?: string; adults?: number;
-    children?: number; infants?: number; cabin_class?: string;
+    children?: number; infants?: number; cabin_class?: string; max_stops?: number;
   }) => publicJson<FlightSearchResult>(`/api/public/flights/search${qs(p)}`),
   searchHotels: (p: { city: string; check_in: string; check_out: string; adults?: number }) =>
     publicJson<HotelSearchResult>(`/api/public/hotels/search${qs(p)}`),
@@ -1302,21 +1887,48 @@ export const publicApi = {
     origin: string; destination: string; departure_date: string; return_date?: string | null;
     adults: number; children?: number; infants?: number; itinerary_key: string;
   }) => publicJson<{ fares: FlightOfferOption[] }>(`/api/public/flights/fare-options${qs(p)}`),
-  /** Starts a real Stripe Checkout for one specific flight/hotel offer —
-   * returns a hosted checkout URL to redirect the browser to. For
-   * flights, this is what actually creates the real Duffel order (an
-   * actual PNR) once payment clears — see routers/stripe_webhook.py. */
+  /** Starts a real checkout (Paddle or Stripe — see `gateway` in the
+   * response, settings.booking_payment_gateway decides which) for one
+   * specific flight offer. The backend re-verifies the offer's live
+   * price/eligibility against Duffel first — a 409 means the price moved
+   * (its `detail` carries `new_total_amount`/`new_currency`, see
+   * ApiError.data, for a "price changed, confirm?" prompt), a 410 means
+   * the offer expired. `hold: true` instead reserves the flight (no
+   * payment at all, paid later) and returns a FlightHoldResult directly —
+   * only actually honored when the offer supports it; set `transaction_id`
+   * to open the Paddle.js overlay, or redirect to `checkout_url` for
+   * Stripe (or Paddle's own hosted fallback link). For flights, a
+   * pay-now booking is what actually creates the real Duffel order (an
+   * actual PNR) once payment clears — see routers/stripe_webhook.py/
+   * paddle_webhook.py. */
   bookFlight: (body: BookingContact & {
     origin: string; destination: string; departure_date: string; return_date?: string | null;
     adults: number; total_amount: string; currency: string;
-    offer_id: string; passenger_ids: string[]; passengers: FlightPassengerInfo[];
-  }) => publicJson<{ checkout_url: string }>("/api/public/flights/book", { method: "POST", body: json(body) }),
+    offer_id: string; passenger_ids: string[]; passengers: FlightPassengerInfo[]; hold?: boolean;
+    selected_baggage?: { service_id: string; quantity: number }[];
+  }) => publicJson<FlightBookingResult>("/api/public/flights/book", { method: "POST", body: json(body) }),
+  /** Extra baggage this specific offer supports — fetched on demand at
+   * checkout, not bundled into search/fare-options. */
+  flightOfferExtras: (offerId: string) =>
+    publicJson<{ baggage_services: BaggageService[] }>(`/api/public/flights/offers/${encodeURIComponent(offerId)}/extras`),
+  /** Starts a real checkout to pay off a previously-held flight
+   * (FlightHoldResult.order_request_id) — same CheckoutResult shape as
+   * bookFlight's pay-now path (gateway/checkout_url/transaction_id). */
+  payFlightHold: (orderRequestId: number) =>
+    publicJson<CheckoutResult>(`/api/public/flights/holds/${orderRequestId}/pay`, { method: "POST" }),
   bookHotel: (body: BookingContact & {
     hotel_name: string; city: string; check_in: string; check_out: string;
     adults: number; total_amount: string; currency: string;
-  }) => publicJson<{ checkout_url: string }>("/api/public/hotels/book", { method: "POST", body: json(body) }),
+  }) => publicJson<CheckoutResult>("/api/public/hotels/book", { method: "POST", body: json(body) }),
   bookingStatus: (sessionId: string) =>
     publicJson<BookingStatus>(`/api/public/bookings/status${qs({ session_id: sessionId })}`),
+  /** Best-effort nudge right after Paddle's inline overlay reports
+   * checkout.completed — doesn't depend on a webhook being configured or
+   * this server being publicly reachable, neither guaranteed in local/
+   * sandbox dev. Never throws meaningfully to the caller (the status
+   * poll is the real source of truth); errors are swallowed. */
+  syncPaddleBooking: (transactionId: string) =>
+    publicJson<{ ok: true }>(`/api/public/bookings/sync-paddle${qs({ transaction_id: transactionId })}`, { method: "POST" }).catch(() => undefined),
   requestDemo: (body: {
     name: string;
     email: string;

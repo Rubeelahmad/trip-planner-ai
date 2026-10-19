@@ -239,7 +239,7 @@ export default function ChatInput({
         disabled={disabled}
         rows={1}
         placeholder={placeholder ?? t("chat.placeholder")}
-        className="max-h-40 flex-1 resize-none rounded-xl border border-border bg-background px-4 py-3 text-sm outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:cursor-not-allowed disabled:opacity-60"
+        className="max-h-40 flex-1 resize-none rounded-2xl border border-border bg-background px-4 py-3.5 text-sm shadow-lg shadow-black/10 outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:cursor-not-allowed disabled:opacity-60"
       />
       {voiceSupported && !value.trim() && (
         <button

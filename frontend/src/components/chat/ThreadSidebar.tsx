@@ -110,6 +110,11 @@ export default function ThreadSidebar({
   creating,
   deletingId,
   error,
+  /** Used inside the mobile drawer (ChatPlanner's MobileThreadDrawer) —
+   * that already supplies its own slide-in panel, so this renders as a
+   * plain full-width flex column instead of the desktop rail's
+   * `hidden ... md:flex`. */
+  variant = "rail",
 }: {
   threads: ThreadSummary[];
   activeThreadId: string | null;
@@ -119,6 +124,7 @@ export default function ThreadSidebar({
   creating: boolean;
   deletingId: string | null;
   error?: string | null;
+  variant?: "rail" | "drawer";
 }) {
   const { t } = useLanguage();
   // Defensive: always show the most recently active trip first, regardless
@@ -130,7 +136,13 @@ export default function ThreadSidebar({
   );
 
   return (
-    <aside className="hidden min-h-0 w-72 shrink-0 flex-col border-r border-border bg-surface/60 md:flex">
+    <aside
+      className={
+        variant === "drawer"
+          ? "flex min-h-0 w-full flex-col bg-surface/60"
+          : "hidden min-h-0 w-72 shrink-0 flex-col border-r border-border bg-surface/60 md:flex"
+      }
+    >
       <div className="p-3">
         <button
           onClick={onNewTrip}

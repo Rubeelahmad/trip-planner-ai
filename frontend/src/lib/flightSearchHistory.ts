@@ -11,6 +11,11 @@ export interface FlightSearchHistoryEntry {
   ret: string;
   oneWay: boolean;
   adults: number;
+  // Optional: entries saved before these existed only carry `adults`.
+  children?: number;
+  infants?: number;
+  cabinClass?: string;
+  maxStops?: number;
   /** When this search was run — shown as "2 days ago" and used to keep
    * the list ordered newest-first. */
   searchedAt: string;
@@ -47,10 +52,18 @@ export function getFlightSearchHistory(agencyKey: string | null): FlightSearchHi
 export function addFlightSearchHistoryEntry(agencyKey: string | null, entry: Omit<FlightSearchHistoryEntry, "searchedAt">): void {
   if (typeof window === "undefined") return;
   try {
+    // The search form keeps whatever return date was last typed even
+    // after switching to "one way" (it just stops sending it) — normalize
+    // it away here so a one-way search is never stored carrying a
+    // leftover return date that doesn't actually apply to it. Without
+    // this, re-running the same one-way search after a round-trip one
+    // (same route/dates/passengers, only `oneWay` differs) produced two
+    // entries whose rendered React key was identical.
+    const normalized = { ...entry, ret: entry.oneWay ? "" : entry.ret };
     const signature = (e: Omit<FlightSearchHistoryEntry, "searchedAt">) =>
-      `${e.origin}|${e.destination}|${e.departure}|${e.ret}|${e.oneWay}|${e.adults}`;
-    const existing = getFlightSearchHistory(agencyKey).filter((e) => signature(e) !== signature(entry));
-    const next = [{ ...entry, searchedAt: new Date().toISOString() }, ...existing].slice(0, MAX_HISTORY);
+      `${e.origin}|${e.destination}|${e.departure}|${e.ret}|${e.oneWay}|${e.adults}|${e.children ?? 0}|${e.infants ?? 0}|${e.cabinClass ?? ""}|${e.maxStops ?? 1}`;
+    const existing = getFlightSearchHistory(agencyKey).filter((e) => signature(e) !== signature(normalized));
+    const next = [{ ...normalized, searchedAt: new Date().toISOString() }, ...existing].slice(0, MAX_HISTORY);
     localStorage.setItem(key(agencyKey), JSON.stringify(next));
   } catch {
     // private browsing / storage disabled — just won't persist

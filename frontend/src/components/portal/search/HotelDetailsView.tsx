@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   BedDouble,
@@ -23,6 +23,7 @@ import HotelMapLazy, { type MapPin as HotelMapPin } from "@/components/portal/se
 import BookingModal from "@/components/portal/search/BookingModal";
 import { readSelectedHotel } from "@/components/portal/search/detailStorage";
 import { humanize, plural, toAmount, tripDate } from "@/components/portal/search/utils";
+import { initPaddle } from "@/lib/paddle";
 
 function distanceKm(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }): number {
   const R = 6371;
@@ -64,6 +65,25 @@ export default function HotelDetailsView() {
   const fmtPrice = useFormatPrice();
   const [detail] = useState(() => readSelectedHotel(tenant.agencyKey));
   const [booking, setBooking] = useState(false);
+
+  useEffect(() => {
+    // Primes the Paddle.js overlay ahead of time (same gateway "Book now"
+    // uses for flights — settings.booking_payment_gateway) so BookingModal
+    // can open it inline instead of falling back to a hosted redirect link.
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await publicApi.plans();
+        if (cancelled || res.payment_gateway.booking_gateway !== "paddle" || !res.payment_gateway.paddle_client_side_token) return;
+        await initPaddle(res.payment_gateway.paddle_client_side_token, res.payment_gateway.paddle_environment);
+      } catch {
+        // Non-fatal — BookingModal falls back to Paddle's hosted checkout link.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const similar = useMemo(() => {
     if (!detail) return [];
@@ -238,6 +258,7 @@ export default function HotelDetailsView() {
               : undefined
           }
           onClose={() => setBooking(false)}
+          paddleConfirmationPath="/hotels/booking-confirmation"
           onSubmit={(contact) =>
             publicApi.bookHotel({
               ...contact,

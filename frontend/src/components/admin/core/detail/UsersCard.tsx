@@ -192,7 +192,7 @@ export default function UsersCard({
           description="This agency has no logins yet."
         />
       ) : (
-        <Table className="[&_table]:min-w-180">
+        <Table className="sm:[&_table]:min-w-180">
           <THead>
             <TH>User</TH>
             <TH>Role</TH>

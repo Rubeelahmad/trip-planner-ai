@@ -8,10 +8,12 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import Link from "next/link";
 import clsx from "clsx";
-import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileDown, Package, ScrollText, type LucideIcon } from "lucide-react";
-import { Badge, Button, Tabs, type BadgeTone } from "@/components/ui";
+import {
+  ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileDown, Package, ScrollText, Search, type LucideIcon,
+} from "lucide-react";
+import { Badge, Button, Select, Tabs, type BadgeTone } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
-import { agencyApi, type LeadPlan, type LeadStatus } from "@/lib/b2bApi";
+import { agencyApi, type LeadPlan, type LeadStatus, type ListSort } from "@/lib/b2bApi";
 import type { TripRequestData } from "@/lib/chatApi";
 import { formatNumber, formatTripDate, timeAgo } from "@/lib/format";
 import { ItineraryMarkdown } from "./ItineraryMarkdown";
@@ -181,6 +183,86 @@ export function Pagination({
           </Button>
         </div>
       )}
+    </div>
+  );
+}
+
+// --- list search/sort toolbar -------------------------------------------------------
+
+const SORT_OPTIONS: { value: ListSort; label: string }[] = [
+  { value: "recent", label: "Recently updated" },
+  { value: "oldest", label: "Oldest first" },
+  { value: "price_high", label: "Price: high to low" },
+  { value: "price_low", label: "Price: low to high" },
+  { value: "destination", label: "Destination A–Z" },
+];
+
+/** The search + sort row shared by the proposals and trip-plans list
+ * pages — a debounced search box (title/destination) plus a sort picker,
+ * both backed by repo.py's search/sort query params. Pagination stays a
+ * separate component since it needs the result total, not just input
+ * state. */
+export function ListSearchSortBar({
+  search,
+  onSearchChange,
+  sort,
+  onSortChange,
+  searchPlaceholder = "Search by title or destination…",
+  sortOptions,
+  className,
+}: {
+  search: string;
+  onSearchChange: (value: string) => void;
+  sort: ListSort;
+  onSortChange: (value: ListSort) => void;
+  searchPlaceholder?: string;
+  /** Restricts which sorts are offered — e.g. the "generated via website"
+   * list has no price column to sort by, just recency. Defaults to every
+   * sort the backend supports. */
+  sortOptions?: ListSort[];
+  /** Overrides the default `mb-4` — e.g. "mb-0" when this bar sits beside
+   * a tab switcher in its own flex row instead of stacked above a list. */
+  className?: string;
+}) {
+  const options = sortOptions ? SORT_OPTIONS.filter((o) => sortOptions.includes(o.value)) : SORT_OPTIONS;
+  const [draft, setDraft] = useState(search);
+
+  useEffect(() => {
+    // Keeps the input in sync if the parent resets search externally
+    // (e.g. switching tabs) — an external-state sync, not derived state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setDraft(search);
+  }, [search]);
+
+  useEffect(() => {
+    const id = setTimeout(() => {
+      if (draft !== search) onSearchChange(draft);
+    }, 350);
+    return () => clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the debounce timer should restart on `draft`, not every time the parent's `search`/onSearchChange identity changes
+  }, [draft]);
+
+  return (
+    <div className={clsx("flex flex-col gap-3 sm:flex-row sm:items-center", className ?? "mb-4")}>
+      <div className="relative flex-1">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" aria-hidden />
+        <input
+          type="search"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder={searchPlaceholder}
+          className="h-9 w-full rounded-lg border border-border bg-surface pl-9 pr-3 text-sm placeholder:text-muted focus:border-brand/50 focus:outline-none focus:ring-2 focus:ring-brand/20"
+        />
+      </div>
+      <div className="w-full sm:w-56">
+        <Select value={sort} onChange={(e) => onSortChange(e.target.value as ListSort)}>
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </Select>
+      </div>
     </div>
   );
 }

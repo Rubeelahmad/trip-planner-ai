@@ -150,6 +150,7 @@ export default function PackagesView() {
   return (
     <div className="flex-1">
       <SearchHero
+        scene="ocean"
         icon={Package}
         eyebrow="Packages"
         title={agencyName ? `Travel packages by ${agencyName}` : "Curated travel packages from trusted agencies"}

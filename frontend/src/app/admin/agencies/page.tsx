@@ -184,9 +184,10 @@ export default function AdminAgenciesPage() {
             label: TAB_LABELS[s],
             count: data ? counts[s] : undefined,
           }))}
+          className="min-w-0"
         />
-        <div className="flex w-full flex-col gap-2 sm:flex-row md:w-auto">
-          <div className="w-full sm:w-72">
+        <div className="flex w-full min-w-0 flex-col gap-2 sm:flex-row md:w-auto">
+          <div className="w-full min-w-0 sm:w-72">
             <label htmlFor="agency-search" className="sr-only">
               Search agencies
             </label>
@@ -321,7 +322,7 @@ export default function AdminAgenciesPage() {
           />
         ) : (
           <div className={clsx("transition-opacity", loading && "opacity-70")}>
-            <Table className="[&_table]:min-w-260">
+            <Table className="sm:[&_table]:min-w-260">
               <THead>
                 <TH>Agency</TH>
                 <TH>Contact</TH>

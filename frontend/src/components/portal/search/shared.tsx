@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import clsx from "clsx";
 import { ArrowRight, Info, Loader2, Search, Sparkles, type LucideIcon } from "lucide-react";
+import HeroScene, { type HeroSceneName } from "@/components/portal/HeroScene";
 
 // --- Hero -----------------------------------------------------------------------------
 
@@ -19,39 +20,57 @@ export function SearchHero({
   title,
   subtitle,
   children,
+  scene = "night",
+  compact = false,
+  highlights,
 }: {
   icon: LucideIcon;
   eyebrow: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
   children?: ReactNode;
+  scene?: HeroSceneName;
+  /** A slimmer hero for when results are on screen: same scene, chip and
+   * title, less height, no subtitle — so every tab keeps its hero. */
+  compact?: boolean;
+  /** Short selling points shown as chips under the subtitle (full hero only). */
+  highlights?: { icon: LucideIcon; label: string }[];
 }) {
   return (
-    <section className="relative overflow-hidden border-b border-border">
+    <section className="relative isolate z-10 border-b border-border bg-[#0f0824] text-white">
+      <HeroScene scene={scene} shade="bottom" />
       <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 bg-linear-to-b from-brand/10 via-brand/4 to-transparent"
-      />
-      <div
-        aria-hidden
-        className="pointer-events-none absolute -right-32 -top-40 h-96 w-96 rounded-full bg-accent/15 blur-3xl"
-      />
-      <div
-        aria-hidden
-        className="pointer-events-none absolute -left-40 top-16 h-80 w-80 rounded-full bg-brand/10 blur-3xl"
-      />
-      <div className="relative mx-auto max-w-6xl px-4 pb-10 pt-10 sm:px-6 sm:pb-14 sm:pt-14">
+        className={clsx(
+          "relative mx-auto max-w-6xl px-4 sm:px-6",
+          compact ? "pb-6 pt-6 sm:pb-7 sm:pt-8" : "pb-12 pt-12 sm:pb-16 sm:pt-16"
+        )}
+      >
         <div className="max-w-2xl">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-brand/20 bg-surface/80 px-3 py-1 text-xs font-semibold text-brand shadow-sm backdrop-blur">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3 py-1 text-xs font-semibold text-[#ffd9a0] backdrop-blur">
             <Icon className="h-3.5 w-3.5" />
             {eyebrow}
           </span>
-          <h1 className="mt-4 text-3xl font-bold tracking-tight text-balance sm:text-4xl lg:text-[2.75rem] lg:leading-[1.1]">
+          <h1
+            className={clsx(
+              "font-display font-normal tracking-tight text-balance",
+              compact ? "mt-3 text-3xl sm:text-4xl" : "mt-4 text-4xl sm:text-5xl lg:text-[3.25rem] lg:leading-[1.05]"
+            )}
+          >
             {title}
           </h1>
-          {subtitle && <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted sm:text-base">{subtitle}</p>}
+          {subtitle && !compact && <p className="mt-3 max-w-xl text-sm leading-relaxed text-white/80 sm:text-base">{subtitle}</p>}
+          {highlights && !compact && (
+            <ul className="mt-5 flex flex-wrap gap-2 text-xs font-semibold">
+              {highlights.map((h) => (
+                <li key={h.label} className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 backdrop-blur">
+                  <h.icon className="h-3.5 w-3.5 text-[#ffd9a0]" aria-hidden />
+                  {h.label}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
-        {children && <div className="mt-7 sm:mt-8">{children}</div>}
+        {children && <div className={compact ? "mt-5" : "mt-8 sm:mt-10"}>{children}</div>}
       </div>
     </section>
   );
@@ -62,7 +81,7 @@ export function SearchCard({ children, className }: { children: ReactNode; class
   return (
     <div
       className={clsx(
-        "rounded-3xl border border-border bg-surface p-3 shadow-xl shadow-brand/5 sm:p-4",
+        "rounded-3xl border border-border bg-surface p-3 shadow-2xl shadow-black/30 sm:p-4",
         className
       )}
     >
@@ -101,10 +120,10 @@ export function SearchField({
   children: ReactNode;
 }) {
   return (
-    <div className={clsx("min-w-0", className)}>
+    <div className={clsx("flex min-w-0 flex-col", className)}>
       <div
         className={clsx(
-          "relative rounded-2xl border bg-background px-3.5 pb-1.5 pt-2.5 transition focus-within:ring-2",
+          "relative flex flex-1 flex-col justify-center rounded-2xl border bg-background px-3.5 pb-2 pt-2.5 transition focus-within:ring-2",
           error
             ? "border-danger focus-within:ring-danger/20"
             : "border-border hover:border-brand/40 focus-within:border-brand focus-within:ring-brand/20",

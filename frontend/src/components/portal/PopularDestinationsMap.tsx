@@ -93,7 +93,11 @@ function FitToPins({ pins }: { pins: DestinationPin[] }) {
 
 function FlyToSelected({ pins, selectedId }: { pins: DestinationPin[]; selectedId: string | null }) {
   const map = useMap();
-  useMemo(() => {
+  // An effect, not render-time work: flyTo synchronously fires the map's
+  // move events, whose handlers set state in a sibling/parent component —
+  // doing that while React is still rendering is the "cannot update a
+  // component while rendering a different component" error.
+  useEffect(() => {
     if (!selectedId) return;
     const pin = pins.find((p) => p.id === selectedId);
     if (pin) map.flyTo([pin.latitude, pin.longitude], 9, { duration: 0.6 });
@@ -142,22 +146,30 @@ function ActivePinTracker({
   return null;
 }
 
-/** Where to anchor the floating card relative to the pin's screen point —
- * flips to whichever side keeps it inside the map viewport instead of
- * always rendering above-and-centered (which is what let it get cut off
- * against the container edges). */
-function cardPlacement(pos: ActivePinPosition) {
-  const margin = 190;
-  const vertical: "above" | "below" = pos.y < 170 ? "below" : "above";
-  const horizontal: "left" | "center" | "right" =
-    pos.x < margin ? "left" : pos.x > pos.mapWidth - margin ? "right" : "center";
-  return { vertical, horizontal };
-}
+// Matches PopupContent's own fixed `w-56` below — used to clamp the
+// card's horizontal position so it can't be placed partway off the map's
+// right/left edge, which is exactly what the old fixed-margin "left /
+// center / right" bucket logic let happen on a narrow (phone-width) map:
+// a pin anywhere left of a 190px margin was simply pinned flush to the
+// container's left edge regardless of how little room that actually left
+// for a 224px-wide card, so the card could still overflow past the right
+// edge of a ~320px mobile map container.
+const CARD_WIDTH_PX = 224;
+const CARD_EDGE_MARGIN_PX = 8;
 
-function cardStyle(pos: ActivePinPosition, placement: ReturnType<typeof cardPlacement>): CSSProperties {
-  const translateX = placement.horizontal === "left" ? "0" : placement.horizontal === "right" ? "-100%" : "-50%";
-  const translateY = placement.vertical === "above" ? "calc(-100% - 16px)" : "16px";
-  return { left: pos.x, top: pos.y, transform: `translate(${translateX}, ${translateY})` };
+/** Where to render the floating detail card for the pin at screen
+ * position `pos` — continuously clamped to the map's actual (possibly
+ * phone-narrow) width, not just flipped between a few fixed buckets that
+ * assumed a desktop-width map. */
+function cardStyle(pos: ActivePinPosition): CSSProperties {
+  const maxLeft = Math.max(CARD_EDGE_MARGIN_PX, pos.mapWidth - CARD_WIDTH_PX - CARD_EDGE_MARGIN_PX);
+  const left = Math.min(Math.max(pos.x - CARD_WIDTH_PX / 2, CARD_EDGE_MARGIN_PX), maxLeft);
+  const above = pos.y >= 170;
+  return {
+    left,
+    top: pos.y,
+    transform: `translateY(${above ? "calc(-100% - 16px)" : "16px"})`,
+  };
 }
 
 function PopupContent({ pin }: { pin: DestinationPin }) {
@@ -262,7 +274,7 @@ export default function PopularDestinationsMap({
   const scheduleClose = useCallback(() => {
     cancelClose();
     closeTimer.current = setTimeout(() => setActiveId(null), 250);
-  }, [cancelClose]);
+  }, [cancelClose, setActiveId]);
   useEffect(() => () => cancelClose(), [cancelClose]);
 
   // Leaflet stamps its own internal state onto the container DOM node the
@@ -325,7 +337,7 @@ export default function PopularDestinationsMap({
       {activePin && activePos && (
         <div
           className="absolute z-1000 rounded-xl border border-border bg-surface p-3 shadow-xl"
-          style={cardStyle(activePos, cardPlacement(activePos))}
+          style={cardStyle(activePos)}
           onMouseEnter={cancelClose}
           onMouseLeave={scheduleClose}
         >

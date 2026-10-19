@@ -8,19 +8,22 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
+import HeroScene, { type HeroSceneName } from "@/components/portal/HeroScene";
 import { AlertTriangle, ArrowDownRight, ArrowUpRight, Inbox, Loader2, X, type LucideIcon } from "lucide-react";
 
 // --- Button ----------------------------------------------------------------------
 
-type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "success";
+type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "success" | "glass";
 type ButtonSize = "sm" | "md" | "lg";
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary: "bg-brand text-brand-foreground shadow-sm hover:bg-brand-hover",
-  secondary: "border border-border bg-surface text-foreground hover:border-brand/40 hover:text-brand",
+  primary: "bg-brand text-brand-foreground shadow-md shadow-brand/25 hover:bg-brand-hover hover:shadow-lg hover:shadow-brand/30 active:translate-y-px",
+  secondary: "border border-border bg-surface text-foreground shadow-sm hover:border-brand/40 hover:text-brand active:translate-y-px",
   ghost: "text-muted hover:bg-foreground/5 hover:text-foreground",
   danger: "border border-danger/30 bg-danger/10 text-danger hover:bg-danger hover:text-white",
   success: "bg-success text-white shadow-sm hover:opacity-90",
+  // For use on a dark scenic section (fixed colours, same in both themes).
+  glass: "border-2 border-white/60 bg-white/12 text-white backdrop-blur hover:bg-white hover:text-[#1a1424]",
 };
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {
@@ -50,7 +53,7 @@ export function Button({
       type={type}
       disabled={disabled || loading}
       className={clsx(
-        "inline-flex shrink-0 items-center justify-center font-semibold transition disabled:cursor-not-allowed disabled:opacity-55",
+        "inline-flex shrink-0 items-center justify-center font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-55",
         BUTTON_VARIANTS[variant],
         BUTTON_SIZES[size],
         className
@@ -198,7 +201,7 @@ export function Card({
   return (
     <div
       className={clsx(
-        "rounded-2xl border border-border bg-surface shadow-[0_1px_2px_rgba(20,10,20,0.04)]",
+        "rounded-3xl border border-border bg-surface shadow-[0_1px_2px_rgba(26,20,36,0.04),0_14px_32px_-18px_rgba(26,20,36,0.14)]",
         padded && "p-5",
         className
       )}
@@ -244,18 +247,21 @@ export function PageHeader({
   description,
   actions,
   eyebrow,
+  scene = "dawn",
 }: {
   title: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
   eyebrow?: ReactNode;
+  scene?: HeroSceneName;
 }) {
   return (
-    <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div className="relative isolate mb-6 flex flex-col gap-4 overflow-hidden rounded-3xl bg-[#0f0824] px-6 py-7 text-white sm:flex-row sm:items-end sm:justify-between sm:px-8 sm:py-9">
+      <HeroScene scene={scene} shade="left" />
       <div className="min-w-0">
-        {eyebrow && <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-brand">{eyebrow}</p>}
-        <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
-        {description && <p className="mt-1 max-w-2xl text-sm text-muted">{description}</p>}
+        {eyebrow && <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-[#ffd9a0]">{eyebrow}</p>}
+        <h1 className="font-display text-3xl font-normal tracking-tight sm:text-4xl">{title}</h1>
+        {description && <p className="mt-2 max-w-2xl text-sm text-white/80">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -317,7 +323,7 @@ export function Tabs<T extends string>({
     <div
       role="tablist"
       className={clsx(
-        "inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-border bg-surface p-1",
+        "inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-full border border-border bg-surface p-1 shadow-sm",
         className
       )}
     >
@@ -331,7 +337,7 @@ export function Tabs<T extends string>({
             type="button"
             onClick={() => onChange(opt.value)}
             className={clsx(
-              "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition",
+              "inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition",
               active ? "bg-brand text-brand-foreground shadow-sm" : "text-muted hover:text-foreground"
             )}
           >
@@ -480,7 +486,7 @@ export function StatCard({
           </span>
         )}
       </div>
-      <p className="mt-2 text-2xl font-bold tracking-tight tabular-nums">{value}</p>
+      <p className="font-display mt-2 text-3xl tracking-tight tabular-nums">{value}</p>
       <div className="mt-1.5 flex min-h-[18px] items-center gap-2 text-[11px]">
         {delta !== undefined && delta !== null && (
           <span
@@ -504,8 +510,15 @@ export function StatCard({
 
 export function Table({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={clsx("overflow-x-auto", className)}>
-      <table className="w-full min-w-[640px] border-collapse text-left text-sm">{children}</table>
+    <div className={clsx("scrollbar-brand overflow-x-auto", className)}>
+      {/* `min-w-[640px]` only from `sm` up — below that, a table with few/
+       * narrow columns was being padded out to a 640px floor it didn't
+       * need, leaving dead whitespace to the right AND forcing more
+       * horizontal scroll than the actual content required on a phone.
+       * Without the floor, `whitespace-nowrap` cells already give the
+       * table its own correct natural min-content width per table (a wide
+       * table still scrolls; a narrow one just fits, no scroll needed). */}
+      <table className="w-full border-collapse text-left text-sm sm:min-w-160">{children}</table>
     </div>
   );
 }
@@ -513,7 +526,7 @@ export function Table({ children, className }: { children: ReactNode; className?
 export function THead({ children }: { children: ReactNode }) {
   return (
     <thead>
-      <tr className="border-b border-border text-[11px] font-semibold uppercase tracking-wider text-muted">
+      <tr className="border-b border-border bg-foreground/3 text-[11px] font-semibold uppercase tracking-wider text-muted">
         {children}
       </tr>
     </thead>
@@ -636,7 +649,7 @@ export function Modal({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div className="scrollbar-brand flex-1 overflow-y-auto px-5 py-4">{children}</div>
         {footer && <div className="flex justify-end gap-2 border-t border-border px-5 py-3.5">{footer}</div>}
       </div>
     </div>,
@@ -693,6 +706,85 @@ export function Drawer({
         {footer && <div className="flex justify-end gap-2 border-t border-border px-5 py-3.5">{footer}</div>}
       </aside>
     </div>
+  );
+}
+
+// --- Tooltip ----------------------------------------------------------------------
+
+/** A branded replacement for the browser's native `title=` tooltip (plain
+ * grey OS chrome, unstyled, inconsistent across browsers) — used anywhere
+ * a control is icon-only and needs a label on hover/focus, most notably
+ * the collapsed dashboard sidebar. Rendered through a portal and
+ * positioned from the trigger's live bounding rect (not plain CSS
+ * absolute positioning) specifically so it's never clipped by an
+ * `overflow` ancestor — e.g. the sidebar nav's own `overflow-y-auto`,
+ * which a plain absolutely-positioned child would get cut off by. */
+export function Tooltip({
+  label,
+  side = "end",
+  children,
+}: {
+  label: string;
+  /** "end" (after the trigger, flips with RTL) for a side rail of icons;
+   * "top" for anything else. */
+  side?: "end" | "top";
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  // Resolved "top" can flip to "bottom" at show-time (see below) — e.g. a
+  // button sitting right under a sticky header has no room above it, so a
+  // fixed "top" tooltip would render partly off the top of the viewport.
+  const [resolvedSide, setResolvedSide] = useState<"end" | "top" | "bottom">(side);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    // Portals can't render during SSR (no document.body yet) — same
+    // mount-gate pattern as ThemeToggle/Reveal elsewhere in this app.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setMounted(true);
+  }, []);
+
+  function show() {
+    const el = ref.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const rtl = getComputedStyle(el).direction === "rtl";
+    if (side === "top") {
+      // Not enough room above (e.g. a sticky header pinned to the very
+      // top of the viewport) — flip below instead of clipping off-screen.
+      const flip = rect.top < 48;
+      setResolvedSide(flip ? "bottom" : "top");
+      setPos(flip ? { top: rect.bottom + 8, left: rect.left + rect.width / 2 } : { top: rect.top - 8, left: rect.left + rect.width / 2 });
+    } else {
+      setResolvedSide("end");
+      setPos({ top: rect.top + rect.height / 2, left: rtl ? rect.left - 8 : rect.right + 8 });
+    }
+  }
+  function hide() {
+    setPos(null);
+  }
+
+  return (
+    <span ref={ref} className="inline-flex" onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>
+      {children}
+      {mounted &&
+        pos &&
+        createPortal(
+          <span
+            role="tooltip"
+            style={{ top: pos.top, left: pos.left }}
+            className={clsx(
+              "tooltip-pop pointer-events-none fixed z-1000 whitespace-nowrap rounded-lg border border-brand/20 bg-foreground px-2.5 py-1.5 text-xs font-medium text-background shadow-lg",
+              resolvedSide === "top" && "-translate-x-1/2 -translate-y-full",
+              resolvedSide === "bottom" && "-translate-x-1/2",
+              resolvedSide === "end" && "-translate-y-1/2"
+            )}
+          >
+            {label}
+          </span>,
+          document.body
+        )}
+    </span>
   );
 }
 

@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, CalendarClock, CircleCheck, LogIn, Sparkles } from "lucide-react";
 import PortalShell from "@/components/portal/PortalShell";
+import HeroScene from "@/components/portal/HeroScene";
 import { useTenant } from "@/components/portal/TenantProvider";
 import { LeadStatusBadge, LEAD_STATUSES } from "@/components/dashboard/status";
 import { Button } from "@/components/ui";
@@ -15,10 +16,11 @@ import {
   FinalCta,
   HowItWorksSection,
   InstallSection,
-  PartnersSection,
   ProblemsSection,
+  ProductionSection,
   Section,
   SectionHeading,
+  UseCasesSection,
   WhatsAppAutomationSection,
 } from "@/components/portal/marketing/LandingSections";
 import PricingSection, { creditCost } from "@/components/portal/marketing/PricingSection";
@@ -27,7 +29,6 @@ import Reveal from "@/components/portal/marketing/Reveal";
 import ScrollProgressBar from "@/components/portal/marketing/ScrollProgressBar";
 import SectionNav from "@/components/portal/marketing/SectionNav";
 import StatsSection from "@/components/portal/marketing/StatsSection";
-import TestimonialsSection from "@/components/portal/marketing/TestimonialsSlider";
 import WidgetMock from "@/components/portal/marketing/WidgetMock";
 import { useDocumentTitle } from "@/components/portal/marketing/hooks";
 import { publicApi, type PublicPlans } from "@/lib/b2bApi";
@@ -55,14 +56,14 @@ function ForAgencies() {
       <Hero trialCredits={trialCredits} />
       <StatsSection />
       <SectionNav />
+      <WhatsAppAutomationSection />
+      <UseCasesSection />
       <ProblemsSection />
       <ProductTourSection />
       <HowItWorksSection trialCredits={trialCredits} />
       <FeaturesSection costs={plans.data?.credit_costs ?? null} />
-      <WhatsAppAutomationSection />
-      <TestimonialsSection />
+      <ProductionSection />
       <InstallSection />
-      <PartnersSection />
 
       <Section id="pricing" labelledBy="pricing-heading" className="bg-surface/50">
         <SectionHeading
@@ -117,31 +118,26 @@ function Hero({ trialCredits }: { trialCredits: number | null }) {
   const [demoOpen, setDemoOpen] = useState(false);
   const heroLines = [t("forAgencies.hero.line1"), t("forAgencies.hero.line2"), t("forAgencies.hero.line3")];
   return (
-    <section aria-labelledby="hero-heading" className="relative isolate overflow-hidden px-4 pb-20 pt-12 sm:px-6 sm:pt-20 lg:pb-28">
-      <div aria-hidden className="animate-blob pointer-events-none absolute -top-48 left-1/2 -z-10 h-140 w-[min(1000px,140vw)] -translate-x-1/2 rounded-full bg-brand/10 blur-3xl" />
-      <div aria-hidden className="animate-blob pointer-events-none absolute -right-24 top-56 -z-10 h-80 w-80 rounded-full bg-accent/15 blur-3xl" style={{ animationDelay: "-6s" }} />
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[640px] bg-[radial-gradient(circle_at_1px_1px,currentColor_1px,transparent_0)] bg-size-[26px_26px] text-foreground opacity-5"
-      />
+    <section aria-labelledby="hero-heading" className="relative isolate overflow-hidden bg-[#0f0824] px-4 pb-20 pt-12 text-white sm:px-6 sm:pt-20 lg:pb-28">
+      <HeroScene scene="city" shade="left" />
 
       <div className="mx-auto grid max-w-6xl items-center gap-14 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:gap-10 xl:gap-16">
         <div className="text-center lg:text-left">
-          <Reveal as="div" className="inline-flex items-center gap-2 rounded-full border border-brand/20 bg-brand/5 px-3 py-1 text-xs font-semibold text-brand">
+          <Reveal as="div" className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 px-3 py-1 text-xs font-semibold text-[#ffd9a0] backdrop-blur">
             <Sparkles className="h-3.5 w-3.5" aria-hidden />
             {t("forAgencies.hero.badge")}
           </Reveal>
           <Reveal delay={80}>
             <h1
               id="hero-heading"
-              className="mt-5 text-4xl font-bold leading-[1.06] tracking-tight sm:text-5xl xl:text-6xl"
+              className="font-display mt-5 text-4xl font-normal leading-[1.04] tracking-tight sm:text-5xl xl:text-7xl"
             >
               {t("forAgencies.hero.titlePrefix")}{" "}
-              <span className="bg-linear-to-r from-brand to-accent bg-clip-text text-transparent">{t("forAgencies.hero.titleHighlight")}</span>
+              <span className="italic text-[#ffb3d4]">{t("forAgencies.hero.titleHighlight")}</span>
             </h1>
           </Reveal>
           <Reveal delay={160}>
-            <p className="mx-auto mt-5 max-w-xl text-base leading-relaxed text-muted sm:text-lg lg:mx-0">
+            <p className="mx-auto mt-5 max-w-xl text-base leading-relaxed text-white/85 sm:text-lg lg:mx-0">
               {t("forAgencies.hero.description")}
             </p>
           </Reveal>
@@ -158,7 +154,7 @@ function Hero({ trialCredits }: { trialCredits: number | null }) {
                 t("forAgencies.hero.startFreeTrial")
               )}
             </ButtonLink>
-            <ButtonLink href={tenant.href("/")} size="lg" variant="secondary" icon={Sparkles}>
+            <ButtonLink href={tenant.href("/")} size="lg" variant="glass" icon={Sparkles}>
               {t("forAgencies.hero.tryLivePlanner")}
             </ButtonLink>
           </Reveal>
@@ -166,10 +162,10 @@ function Hero({ trialCredits }: { trialCredits: number | null }) {
           <Reveal delay={280} className="mt-3 flex justify-center lg:justify-start">
             <Button
               size="lg"
-              variant="secondary"
+              variant="glass"
               icon={CalendarClock}
               onClick={() => setDemoOpen(true)}
-              className="pulse-ring border-accent/40 text-accent hover:border-accent/60 hover:bg-accent/5"
+              className="pulse-ring"
             >
               {t("forAgencies.hero.requestDemo")}
             </Button>
@@ -180,11 +176,11 @@ function Hero({ trialCredits }: { trialCredits: number | null }) {
           <Reveal
             as="ul"
             delay={320}
-            className="mt-8 flex flex-wrap justify-center gap-x-6 gap-y-2.5 text-sm text-muted lg:justify-start"
+            className="mt-8 flex flex-wrap justify-center gap-x-6 gap-y-2.5 text-sm text-white/80 lg:justify-start"
           >
             {heroLines.map((line) => (
               <li key={line} className="inline-flex items-center gap-1.5">
-                <CircleCheck className="h-4 w-4 text-success" aria-hidden />
+                <CircleCheck className="h-4 w-4 text-[#7ee0b4]" aria-hidden />
                 {line}
               </li>
             ))}

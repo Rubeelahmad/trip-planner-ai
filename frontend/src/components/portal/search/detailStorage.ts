@@ -8,6 +8,7 @@
  * selection. */
 import type { FlightOfferOption, HotelOfferOption } from "@/lib/api";
 import { readSession, writeSession } from "@/components/portal/search/utils";
+import { emptyPassenger, type PassengerForm } from "@/components/portal/search/passengerForm";
 
 export interface SelectedHotelDetail {
   params: { city: string; check_in: string; check_out: string; adults: number };
@@ -26,6 +27,7 @@ export interface SelectedFlightDetail {
     children: number;
     infants: number;
     cabin_class: string;
+    max_stops?: number;
   };
   flight: FlightOfferOption;
   allFlights: FlightOfferOption[];
@@ -70,4 +72,58 @@ export function stashSelectedFare(agencyKey: string | null, detail: SelectedFare
 
 export function readSelectedFare(agencyKey: string | null): SelectedFareDetail | null {
   return readSession<SelectedFareDetail>(`${FARE_KEY}:${agencyKey ?? "direct"}`);
+}
+
+// --- traveler details draft --------------------------------------------------
+
+/** Contact details and per-passenger info, editable from BOTH the
+ * fare-options sidebar and checkout, kept in sync via this one stashed
+ * draft — so filling it in on fare-options carries straight through, a
+ * page refresh or back/forward navigation never loses it, and editing it
+ * again at checkout doesn't create a second source of truth. Deliberately
+ * NOT the same lifetime as `getStoredLeadInfo` (localStorage, survives
+ * forever across trips): this is per-booking-attempt detail (DOB,
+ * passport numbers) that shouldn't quietly outlive the search it was
+ * entered for, so it's sessionStorage like the rest of this flow's state. */
+export interface TravelerDraft {
+  email: string;
+  phone: string;
+  passengers: PassengerForm[];
+  // The traveler counts this draft's passengers were sized for — without
+  // this, re-entering fare-options after adding a traveler there (or
+  // going back from checkout) would re-derive counts from the ORIGINAL
+  // search's SelectedFlightDetail (never updated once a count changes),
+  // silently reverting to the original count and wiping whatever was
+  // just added. Carrying counts alongside the passengers they belong to
+  // keeps both in sync regardless of which page last touched them.
+  adults: number;
+  children: number;
+  infants: number;
+}
+
+const TRAVELER_KEY = "ptt_flight_travelers_draft";
+
+export function stashTravelerDraft(agencyKey: string | null, draft: TravelerDraft): void {
+  writeSession(`${TRAVELER_KEY}:${agencyKey ?? "direct"}`, draft);
+}
+
+export function readTravelerDraft(agencyKey: string | null): TravelerDraft | null {
+  return readSession<TravelerDraft>(`${TRAVELER_KEY}:${agencyKey ?? "direct"}`);
+}
+
+/** A fresh search can have different traveler counts than the draft left
+ * over from a previous one — and fare-options prefers the draft's counts, so
+ * without this a new search for 3 travelers would still show the old 2.
+ * Keeps whatever contact/passenger details still fit, resizing the rest. */
+export function syncTravelerDraftCounts(
+  agencyKey: string | null,
+  counts: { adults: number; children: number; infants: number },
+): void {
+  const draft = readTravelerDraft(agencyKey);
+  if (!draft) return;
+  if (draft.adults === counts.adults && draft.children === counts.children && draft.infants === counts.infants) return;
+  const total = counts.adults + counts.children + counts.infants;
+  const passengers = draft.passengers.slice(0, total);
+  while (passengers.length < total) passengers.push(emptyPassenger());
+  stashTravelerDraft(agencyKey, { ...draft, ...counts, passengers });
 }

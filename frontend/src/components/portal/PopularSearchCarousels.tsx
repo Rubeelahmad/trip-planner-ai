@@ -21,7 +21,7 @@
  */
 import { useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { Bell, BedDouble, Flame, Map, Plane, Sparkles, Star, TrendingDown, TrendingUp } from "lucide-react";
+import { Bell, BedDouble, Flame, Map, Plane, Sparkles, Star, TrendingDown, TrendingUp, type LucideIcon } from "lucide-react";
 import { useTenant } from "@/components/portal/TenantProvider";
 import { CarrierMark } from "@/components/portal/search/FlightCard";
 import { hotelRating } from "@/components/portal/search/HotelCard";
@@ -49,6 +49,17 @@ const MAX_PREVIEW_CARDS = 10;
  * become a card that links nowhere useful — this is the one gate every
  * preview's route/city fields pass through before being used in a
  * search call or a URL. */
+/** "Dubai (DXB)" -> { code: "DXB", name: "Dubai" }. A bare IATA code or a
+ * free-text place falls back to itself, so a card always has a short headline
+ * and a longer name to show beneath it. */
+function splitPlace(label: string): { code: string; name: string } {
+  const text = label.trim();
+  const m = /^(.*?)\s*\(([A-Za-z]{3})\)\s*$/.exec(text);
+  if (m) return { code: m[2].toUpperCase(), name: m[1] || m[2].toUpperCase() };
+  if (/^[A-Za-z]{3}$/.test(text)) return { code: text.toUpperCase(), name: text.toUpperCase() };
+  return { code: text, name: text };
+}
+
 function cleanLabel(value: unknown, maxLength = 80): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -119,7 +130,7 @@ function AutoCarousel<T>({
       onBlur={() => setPaused(false)}
     >
       <div
-        className="marquee-track flex w-max gap-4"
+        className="marquee-track flex w-max items-stretch gap-4"
         style={{ animationDuration: `${duration}s`, animationPlayState: paused ? "paused" : "running" }}
       >
         {Array.from({ length: copies }, (_, copy) => copy).map((copy) =>
@@ -127,7 +138,7 @@ function AutoCarousel<T>({
             // Only the first copy is "real" to assistive tech/tab order —
             // `inert` removes every later copy from both, not just
             // visually hiding it.
-            <div key={`${copy}-${keyFor(item)}`} className="shrink-0" inert={copy !== 0}>
+            <div key={`${copy}-${keyFor(item)}`} className="flex shrink-0" inert={copy !== 0}>
               {renderItem(item)}
             </div>
           ))
@@ -141,7 +152,7 @@ function CardSkeletonRow() {
   return (
     <div className="flex gap-4 overflow-hidden">
       {[0, 1, 2].map((i) => (
-        <div key={i} className="h-44 w-72 shrink-0 animate-pulse rounded-2xl border border-border bg-foreground/4 sm:w-80" aria-hidden />
+        <div key={i} className="h-60 w-72 shrink-0 animate-pulse rounded-3xl border border-border bg-foreground/4 sm:w-80" aria-hidden />
       ))}
     </div>
   );
@@ -150,22 +161,46 @@ function CardSkeletonRow() {
 /** Search-count + trending + price-trend badges — shared by all three
  * card types so "124 searched · 🔥 Trending · ↓12%" always looks and
  * behaves the same no matter which row it's in. */
-function StatsBadges({ searches, trending, priceChangePct }: { searches: number; trending: boolean; priceChangePct: number | null }) {
+export function PopularSectionTitle({ icon: Icon, title, subtitle }: { icon: LucideIcon; title: string; subtitle?: string }) {
+  return (
+    <div className="mb-5 flex items-center gap-3.5">
+      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-brand/10 text-brand ring-1 ring-brand/15">
+        <Icon className="h-5 w-5" />
+      </span>
+      <div className="min-w-0">
+        <h2 className="font-display text-2xl leading-tight tracking-tight sm:text-3xl">{title}</h2>
+        {subtitle && <p className="mt-0.5 text-sm text-muted">{subtitle}</p>}
+      </div>
+    </div>
+  );
+}
+
+function StatsBadges({ searches, trending, priceChangePct, onDark = false }: { searches: number; trending: boolean; priceChangePct: number | null; onDark?: boolean }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-[10px] font-semibold text-muted tabular-nums">
+      <span
+        className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+          onDark ? "bg-white/15 text-white/85" : "bg-foreground/5 text-muted"
+        }`}
+      >
         {searches} searched
       </span>
       {trending && (
-        <span className="flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-[10px] font-bold text-warning">
+        <span
+          className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+            onDark ? "bg-[#ffb454]/20 text-[#ffd9a0]" : "bg-warning/10 text-warning"
+          }`}
+        >
           <Flame className="h-3 w-3" />
           Trending
         </span>
       )}
       {priceChangePct !== null && Math.abs(priceChangePct) >= 1 && (
         <span
-          className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-            priceChangePct < 0 ? "bg-success/10 text-success" : "bg-danger/10 text-danger"
+          className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+            priceChangePct < 0
+              ? onDark ? "bg-[#4ade80]/20 text-[#86efac]" : "bg-success/10 text-success"
+              : onDark ? "bg-[#f87171]/20 text-[#fca5a5]" : "bg-danger/10 text-danger"
           }`}
         >
           {priceChangePct < 0 ? <TrendingDown className="h-3 w-3" /> : <TrendingUp className="h-3 w-3" />}
@@ -273,7 +308,7 @@ function NotifyButton({ onClick }: { onClick: () => void }) {
       }}
       aria-label="Notify me if this gets cheaper"
       title="Notify me if this gets cheaper"
-      className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-full bg-surface/90 text-muted shadow-sm ring-1 ring-border transition hover:text-brand"
+      className="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-full bg-surface/90 text-muted shadow-sm ring-1 ring-border transition hover:text-brand"
     >
       <Bell className="h-3.5 w-3.5" />
     </button>
@@ -303,37 +338,50 @@ function FlightPreviewCard({ preview, onNotify }: { preview: FlightPreview; onNo
   const stops = cheapest ? Math.max(0, (cheapest.itineraries[0]?.segments.length ?? 1) - 1) : null;
 
   return (
-    <Link
-      href={href}
-      className="group relative block w-72 shrink-0 snap-start rounded-2xl border border-border bg-surface p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-brand/40 hover:shadow-lg sm:w-80"
-    >
-      <NotifyButton onClick={onNotify} />
-      <div className="flex items-center gap-3 pr-7">
-        {first ? (
-          <CarrierMark code={first.carrier} logoUrl={first.carrier_logo_url} name={first.carrier_name} />
-        ) : (
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand/10 text-brand">
-            <Plane className="h-4.5 w-4.5" />
-          </span>
-        )}
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-bold">
-            {route.origin} <span className="text-muted">→</span> {route.destination}
-          </p>
-          <p className="truncate text-xs text-muted">
-            {cheapest ? `${formatMinutes(minutes)} · ${stops === 0 ? "Nonstop" : `${stops} stop${stops === 1 ? "" : "s"}`}` : "Round trip"}
-          </p>
+    <Link href={href} className="group relative flex h-full w-72 shrink-0 snap-start flex-col overflow-hidden rounded-3xl border border-border bg-surface shadow-sm transition duration-300 hover:-translate-y-1 hover:border-brand/40 hover:shadow-xl hover:shadow-brand/15 sm:w-80">
+      <div className="relative isolate overflow-hidden bg-[#140a28] px-5 pb-5 pt-5 text-white">
+        <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 bg-linear-to-br from-[#1f0d44] via-[#5a1a62] to-[#c2316f]" />
+        <div aria-hidden className="pointer-events-none absolute -right-8 -top-10 -z-10 h-32 w-32 rounded-full bg-[#ffc98a]/30 blur-2xl" />
+        <NotifyButton onClick={onNotify} />
+        <div className="flex items-center gap-2.5 pr-10">
+          {first ? (
+            <CarrierMark code={first.carrier} logoUrl={first.carrier_logo_url} name={first.carrier_name} />
+          ) : (
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15 text-[#ffd9a0]">
+              <Plane className="h-4.5 w-4.5" />
+            </span>
+          )}
+          <p className="truncate text-xs font-medium text-white/80">{first?.carrier_name || "Round trip"}</p>
         </div>
+        <p className="font-display mt-4 flex items-center gap-2 text-3xl leading-none">
+          <span>{splitPlace(route.origin).code}</span>
+          <span aria-hidden className="shrink-0 text-[#ffd9a0]">→</span>
+          <span>{splitPlace(route.destination).code}</span>
+        </p>
+        <p className="mt-2 truncate text-xs text-white/85" title={`${route.origin} → ${route.destination}`}>
+          {splitPlace(route.origin).name} → {splitPlace(route.destination).name}
+        </p>
+        <p className="mt-0.5 text-xs text-white/65">
+          {cheapest ? `${formatMinutes(minutes)} · ${stops === 0 ? "Nonstop" : `${stops} stop${stops === 1 ? "" : "s"}`}` : "Round trip"}
+        </p>
       </div>
-      <div className="mt-3">
+      <div className="flex flex-1 flex-col p-5">
         <StatsBadges searches={route.searches} trending={route.trending} priceChangePct={route.price_change_pct} />
-      </div>
-      <div className="mt-3 flex items-end justify-between border-t border-border pt-3">
-        <div>
-          <p className="text-[11px] text-muted">From</p>
-          <p className="text-xl font-bold tabular-nums">{amount !== null ? fmtPrice(amount, cheapest?.currency ?? "USD") : "—"}</p>
+        <div className="mt-auto flex items-end justify-between gap-3 pt-4">
+          <div>
+            {amount !== null ? (
+              <>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">From</p>
+                <p className="font-display text-3xl tabular-nums leading-none">{fmtPrice(amount, cheapest?.currency ?? "USD")}</p>
+              </>
+            ) : (
+              <p className="max-w-[9rem] text-xs leading-snug text-muted">Live fares appear when you search this route</p>
+            )}
+          </div>
+          <span className="inline-flex h-9 shrink-0 items-center rounded-full bg-brand px-4 text-xs font-semibold text-brand-foreground shadow-sm transition group-hover:bg-brand-hover">
+            View flights →
+          </span>
         </div>
-        <span className="text-xs font-semibold text-brand transition group-hover:underline">View flights →</span>
       </div>
     </Link>
   );
@@ -455,12 +503,12 @@ function HotelThumb({ photoUrl, name }: { photoUrl?: string | null; name: string
   if (photoUrl && !failed) {
     return (
       // eslint-disable-next-line @next/next/no-img-element -- external, unpredictable CDN domain
-      <img src={photoUrl} alt={name} className="h-28 w-full object-cover" onError={() => setFailed(true)} />
+      <img src={photoUrl} alt={name} loading="lazy" decoding="async" className="h-40 w-full object-cover transition duration-500 group-hover:scale-105" onError={() => setFailed(true)} />
     );
   }
   return (
-    <div className="flex h-28 w-full items-center justify-center bg-brand/10 text-brand">
-      <BedDouble className="h-6 w-6" />
+    <div className="flex h-40 w-full items-center justify-center bg-linear-to-br from-[#1f0d44] via-[#5a1a62] to-[#c2316f] text-white/80">
+      <BedDouble className="h-8 w-8" />
     </div>
   );
 }
@@ -472,25 +520,31 @@ function HotelPreviewCard({ preview, onNotify }: { preview: HotelPreview; onNoti
   const rating = cheapest ? hotelRating(cheapest.rating) : null;
 
   return (
-    <Link
-      href={href}
-      className="group relative block w-64 shrink-0 snap-start overflow-hidden rounded-2xl border border-border bg-surface shadow-sm transition hover:-translate-y-0.5 hover:border-brand/40 hover:shadow-lg sm:w-72"
-    >
-      <NotifyButton onClick={onNotify} />
-      <HotelThumb photoUrl={cheapest?.photo_url} name={cheapest?.name ?? city.city} />
-      <div className="p-4">
-        <p className="truncate text-sm font-bold">{cheapest?.name ?? city.city}</p>
-        <p className="truncate text-xs text-muted">{city.city}</p>
+    <Link href={href} className="group relative flex h-full w-64 shrink-0 snap-start flex-col overflow-hidden rounded-3xl border border-border bg-surface shadow-sm transition duration-300 hover:-translate-y-1 hover:border-brand/40 hover:shadow-xl hover:shadow-brand/15 sm:w-72">
+      <div className="relative overflow-hidden">
+        <HotelThumb photoUrl={cheapest?.photo_url} name={cheapest?.name ?? city.city} />
+        <div aria-hidden className="pointer-events-none absolute inset-0 bg-linear-to-t from-[#0f0824]/70 via-transparent to-transparent" />
+        <NotifyButton onClick={onNotify} />
+        <span className="absolute bottom-3 left-4 rounded-full bg-white/90 px-3 py-1 text-[11px] font-bold text-[#1a1424] backdrop-blur">{city.city}</span>
+      </div>
+      <div className="flex flex-1 flex-col p-5">
+        <p className="truncate text-sm font-bold" title={cheapest?.name ?? city.city}>{cheapest?.name ?? city.city}</p>
         <div className="mt-2">
           <StatsBadges searches={city.searches} trending={city.trending} priceChangePct={city.price_change_pct} />
         </div>
-        <div className="mt-2 flex items-end justify-between border-t border-border pt-3">
+        <div className="mt-auto flex items-end justify-between pt-4">
           <div>
-            <p className="text-[11px] text-muted">From</p>
-            <p className="text-xl font-bold tabular-nums">{amount !== null ? fmtPrice(amount, cheapest?.currency ?? "USD") : "—"}</p>
+            {amount !== null ? (
+              <>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">From</p>
+                <p className="font-display text-3xl tabular-nums leading-none">{fmtPrice(amount, cheapest?.currency ?? "USD")}</p>
+              </>
+            ) : (
+              <p className="max-w-[9rem] text-xs leading-snug text-muted">Live rates appear when you search this city</p>
+            )}
           </div>
           {rating !== null && (
-            <span className="flex items-center gap-1 text-xs font-semibold text-muted">
+            <span className="flex items-center gap-1 rounded-full bg-foreground/5 px-2.5 py-1 text-xs font-semibold">
               <Star className="h-3.5 w-3.5 fill-warning text-warning" />
               {rating.toFixed(1)}
             </span>
@@ -577,7 +631,7 @@ function DestinationListRow({ pin, selected, onHover, onSelect }: { pin: Destina
       <span className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-brand/10">
         {pin.photoUrl ? (
           // eslint-disable-next-line @next/next/no-img-element -- external, unpredictable CDN domain
-          <img src={pin.photoUrl} alt={pin.city} className="h-full w-full object-cover" />
+          <img src={pin.photoUrl} alt={pin.city} loading="lazy" decoding="async" className="h-full w-full object-cover" />
         ) : null}
       </span>
       <span className="min-w-0 flex-1">
@@ -664,14 +718,11 @@ export function PopularDestinationsMapSection({ cities }: { cities: PopularHotel
 
   return (
     <div>
-      <h2 className="mb-4 flex items-center gap-1.5 text-sm font-bold">
-        <Map className="h-4 w-4 text-brand" />
-        Popular destinations
-      </h2>
+      <PopularSectionTitle icon={Map} title="Popular destinations" subtitle="Where travelers are heading, on the map" />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-      <div className="h-72 rounded-2xl border border-border sm:h-96">
+      <div className="h-72 overflow-hidden rounded-3xl border border-border shadow-sm sm:h-96">
         {pins === null ? (
-          <div className="h-full w-full animate-pulse rounded-2xl bg-foreground/4" />
+          <div className="h-full w-full animate-pulse bg-foreground/4" />
         ) : (
           <PopularDestinationsMapLazy
             pins={pins}
@@ -688,7 +739,7 @@ export function PopularDestinationsMapSection({ cities }: { cities: PopularHotel
           />
         )}
       </div>
-      <div className="max-h-72 space-y-1 overflow-y-auto rounded-2xl border border-border bg-surface p-2 sm:max-h-96">
+      <div className="max-h-72 space-y-1 overflow-y-auto rounded-3xl border border-border bg-surface p-2.5 shadow-sm sm:max-h-96">
         {orderedPins === null
           ? [0, 1, 2].map((i) => <div key={i} className="h-16 animate-pulse rounded-xl bg-foreground/4" />)
           : orderedPins.map((pin) => (
@@ -733,30 +784,37 @@ function TripPreviewCard({ preview }: { preview: TripPreview }) {
   return (
     <Link
       href={href}
-      className="group block w-72 shrink-0 snap-start rounded-2xl border border-brand/20 bg-linear-to-br from-brand/5 to-accent/5 p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-brand/40 hover:shadow-lg sm:w-80"
+      className="group relative isolate flex h-full w-72 shrink-0 snap-start flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#140a28] p-5 text-white shadow-sm transition duration-300 hover:-translate-y-1 hover:shadow-xl hover:shadow-brand/25 sm:w-80"
     >
+      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 bg-linear-to-br from-[#1f0d44] via-[#4a1658] to-[#a8286a]" />
+      <div aria-hidden className="pointer-events-none absolute -bottom-12 -right-10 -z-10 h-40 w-40 rounded-full bg-[#ffc98a]/25 blur-3xl" />
       <div className="flex items-center gap-3">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand text-brand-foreground shadow-md shadow-brand/25">
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/15 text-[#ffd9a0] ring-1 ring-white/20">
           <Sparkles className="h-5 w-5" />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-bold">
-            {origin} <span className="text-muted">→</span> {destination}
+          <p className="font-display flex items-center gap-1.5 text-2xl leading-none">
+            <span>{splitPlace(origin).code}</span>
+            <span aria-hidden className="text-[#ffd9a0]">→</span>
+            <span>{splitPlace(destination).code}</span>
           </p>
-          <p className="truncate text-xs text-muted">
+          <p className="mt-1.5 truncate text-xs text-white/85" title={`${origin} → ${destination}`}>
+            {splitPlace(origin).name} → {splitPlace(destination).name}
+          </p>
+          <p className="truncate text-[11px] text-white/65">
             {flight ? `${formatMinutes(minutes)} · ${stops === 0 ? "Nonstop" : `${stops} stop${stops === 1 ? "" : "s"}`}` : "Flight + hotel"}
           </p>
         </div>
       </div>
       <div className="mt-3">
-        <StatsBadges searches={meta.searches} trending={meta.trending} priceChangePct={meta.price_change_pct} />
+        <StatsBadges searches={meta.searches} trending={meta.trending} priceChangePct={meta.price_change_pct} onDark />
       </div>
 
       {(flight || hotel) && (
-        <div className="mt-3 space-y-1.5 border-t border-border pt-3 text-xs">
+        <div className="mt-4 mb-4 space-y-2 border-t border-white/15 pt-3 text-xs">
           {flight && (
             <div className="flex items-center justify-between gap-2">
-              <span className="flex min-w-0 items-center gap-1.5 text-muted">
+              <span className="flex min-w-0 items-center gap-1.5 text-white/80">
                 <CarrierMark code={first?.carrier ?? ""} logoUrl={first?.carrier_logo_url} name={first?.carrier_name} />
                 <span className="truncate">{first?.carrier_name || "Flight"}</span>
               </span>
@@ -767,7 +825,7 @@ function TripPreviewCard({ preview }: { preview: TripPreview }) {
           )}
           {hotel && (
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate text-muted">
+              <span className="truncate text-white/80">
                 {hotel.name} · {nights} night{nights === 1 ? "" : "s"}
               </span>
               <span className="shrink-0 font-semibold tabular-nums">
@@ -778,12 +836,20 @@ function TripPreviewCard({ preview }: { preview: TripPreview }) {
         </div>
       )}
 
-      <div className="mt-3 flex items-end justify-between border-t border-border pt-3">
+      <div className="mt-auto flex items-end justify-between gap-3 border-t border-white/15 pt-4">
         <div>
-          <p className="text-[11px] text-muted">Combined from</p>
-          <p className="text-xl font-bold tabular-nums">{amount !== null ? fmtPrice(amount, combo?.currency ?? "USD") : "—"}</p>
+          {amount !== null ? (
+            <>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-white/70">Combined from</p>
+              <p className="font-display text-3xl tabular-nums leading-none">{fmtPrice(amount, combo?.currency ?? "USD")}</p>
+            </>
+          ) : (
+            <p className="max-w-[9rem] text-xs leading-snug text-white/75">Flight and hotel prices appear in the planner</p>
+          )}
         </div>
-        <span className="text-xs font-semibold text-brand transition group-hover:underline">Plan with AI →</span>
+        <span className="inline-flex h-9 shrink-0 items-center rounded-full bg-white px-4 text-xs font-semibold text-[#1a1424] transition group-hover:bg-[#ffd9a0]">
+          Plan with AI →
+        </span>
       </div>
     </Link>
   );

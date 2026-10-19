@@ -183,7 +183,7 @@ export default function WhatsAppFloatingButton() {
               type="button"
               onClick={handleDismiss}
               aria-label={t("common.dismiss")}
-              className="ms-auto flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-brand-foreground/80 transition hover:bg-brand-foreground/15 hover:text-brand-foreground"
+              className="ms-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-brand-foreground/80 transition hover:bg-brand-foreground/15 hover:text-brand-foreground"
             >
               ×
             </button>
@@ -235,7 +235,7 @@ export default function WhatsAppFloatingButton() {
               setShowAttention(false);
             }}
             aria-label={t("common.dismiss")}
-            className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-foreground/10 text-[10px] font-bold text-muted transition hover:bg-foreground/20 hover:text-foreground"
+            className="absolute -right-1.5 -top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-foreground/10 text-xs font-bold text-muted transition hover:bg-foreground/20 hover:text-foreground"
           >
             ×
           </button>

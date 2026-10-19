@@ -7,6 +7,7 @@ import PhoneInput from "@/components/ui/PhoneInput";
 import { toast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api";
 import { adminApi, type Agency } from "@/lib/b2bApi";
+import { getSiteUrl } from "@/lib/siteUrl";
 import { CopyIconButton, CopyRow, PasswordField } from "./shared";
 import { emailError, lengthError, normalizeUrl, passwordError, phoneError, urlError } from "./utils";
 
@@ -130,7 +131,7 @@ export default function CreateAgencyModal({
         agency,
         email,
         password: form.owner_password,
-        signInUrl: `${window.location.origin}/login`,
+        signInUrl: `${getSiteUrl()}/login`,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not create the agency.";

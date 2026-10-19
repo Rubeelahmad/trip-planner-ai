@@ -10,7 +10,7 @@ import type { LucideIcon } from "lucide-react";
  * a <button>, and navigation CTAs on the marketing/auth pages must be real
  * links (middle-click, open in new tab, crawlable).
  */
-type Variant = "primary" | "secondary" | "ghost" | "inverse" | "outline-inverse";
+type Variant = "primary" | "secondary" | "ghost" | "inverse" | "outline-inverse" | "light" | "glass";
 type Size = "md" | "lg";
 
 const VARIANTS: Record<Variant, string> = {
@@ -20,6 +20,9 @@ const VARIANTS: Record<Variant, string> = {
   // For use on a solid brand background (CTA band, auth brand panel).
   inverse: "bg-brand-foreground text-brand shadow-sm hover:opacity-90",
   "outline-inverse": "border border-brand-foreground/40 text-brand-foreground hover:bg-brand-foreground/10",
+  // For use on a dark scenic section — fixed colours, so they read the same in light and dark themes.
+  light: "bg-white font-bold text-[#1a1424] shadow-lg shadow-black/30 hover:-translate-y-0.5 hover:bg-[#ffd9a0]",
+  glass: "border-2 border-white/70 bg-white/12 text-white backdrop-blur hover:-translate-y-0.5 hover:bg-white hover:text-[#1a1424]",
 };
 
 const SIZES: Record<Size, string> = {

@@ -206,9 +206,9 @@ export default function LeadsPage() {
 
       <Card padded={false} className="overflow-hidden">
         <div className="flex flex-col gap-3 border-b border-border px-4 py-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
-          <Tabs<StatusFilter> value={status} onChange={changeStatus} options={tabOptions} />
-          <div className="flex items-center gap-2 lg:w-80">
-            <div className="relative flex-1">
+          <Tabs<StatusFilter> value={status} onChange={changeStatus} options={tabOptions} className="min-w-0" />
+          <div className="flex min-w-0 items-center gap-2 lg:w-80">
+            <div className="relative min-w-0 flex-1">
               <label htmlFor="lead-search" className="sr-only">
                 {t("leads.searchLabel")}
               </label>

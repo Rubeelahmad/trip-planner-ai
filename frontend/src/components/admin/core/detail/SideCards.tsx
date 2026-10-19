@@ -6,6 +6,7 @@ import { Card, CardHeader, CopyField, EmptyState } from "@/components/ui";
 import { PackageStatusBadge } from "@/components/dashboard/status";
 import type { Agency, TravelPackage } from "@/lib/b2bApi";
 import { formatDate, formatPrice } from "@/lib/format";
+import { getSiteUrl } from "@/lib/siteUrl";
 
 function promotionWindow(p: TravelPackage): string {
   if (p.status === "pending") return "Awaiting review";
@@ -79,7 +80,7 @@ export function PublicKeyCard({ agency }: { agency: Agency }) {
   // use (identifying this agency in support requests, embeds predating
   // the slug-based URL change, etc.), per the product decision that only
   // the admin side still deals in keys directly.
-  const directLink = `${window.location.origin}/?agy=${encodeURIComponent(agency.slug)}`;
+  const directLink = `${getSiteUrl()}/?agy=${encodeURIComponent(agency.slug)}`;
   return (
     <Card>
       <CardHeader

@@ -223,7 +223,11 @@ function OverviewBody({ overview, isAgencyAdmin }: { overview: AgencyOverview; i
         ))}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      {/* `items-start` — without it, CSS Grid's default `stretch` makes
+         both cells match whichever card is taller, leaving dead blank
+         space inside the shorter one instead of each card being exactly
+         as tall as its own content (see the matching fix on /admin). */}
+      <div className="grid items-start gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader
             title={t("overview.trafficTitle")}
@@ -268,7 +272,7 @@ function OverviewBody({ overview, isAgencyAdmin }: { overview: AgencyOverview; i
         </Card>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid items-start gap-4 lg:grid-cols-3">
         <Card>
           <CardHeader
             title={t("overview.topDestinations")}

@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import clsx from "clsx";
-import { BedDouble, Briefcase, LogIn, Package, Plane, Sparkles, Zap, type LucideIcon } from "lucide-react";
+import { BedDouble, Briefcase, Flame, LogIn, Package, Plane, type LucideIcon } from "lucide-react";
+import PlannerMark from "@/components/chat/PlannerMark";
 import Logo from "@/components/Logo";
 import LanguageToggle from "@/components/LanguageToggle";
 import ThemeToggle from "@/components/ThemeToggle";
@@ -14,7 +15,10 @@ import type { AgencyFeatureKey } from "@/lib/b2bApi";
 interface NavItem {
   href: string;
   labelKey: string;
-  icon: LucideIcon;
+  /** Null = the planner's own mark instead of a glyph tile. */
+  icon: LucideIcon | null;
+  /** Gradient behind the glyph — each tab gets its own colour. */
+  tone: string;
   /** Super-admin-controlled entitlement (agency.enabled_features) this
    * item is gated behind — hidden whenever the current agency has turned
    * it off. Backend-enforced too (deps.require_feature), so hiding the
@@ -30,12 +34,25 @@ interface NavItem {
 // brand-new agency with no traffic yet (repo.py's _fallback_*_rows). So
 // it belongs in every tenant's nav, not just the platform's own site.
 const NAV: NavItem[] = [
-  { href: "/", labelKey: "nav.planWithAi", icon: Sparkles, feature: "plan_with_ai" },
-  { href: "/flights", labelKey: "nav.flights", icon: Plane, feature: "flights" },
-  { href: "/hotels", labelKey: "nav.hotels", icon: BedDouble, feature: "hotels" },
-  { href: "/packages", labelKey: "nav.packages", icon: Package, feature: "packages" },
-  { href: "/popular-searches", labelKey: "nav.popularSearches", icon: Zap, feature: "popular_searches" },
+  { href: "/", labelKey: "nav.planWithAi", icon: null, tone: "", feature: "plan_with_ai" },
+  { href: "/flights", labelKey: "nav.flights", icon: Plane, tone: "from-[#5eb0ff] to-[#3a56d4]", feature: "flights" },
+  { href: "/hotels", labelKey: "nav.hotels", icon: BedDouble, tone: "from-[#ffb454] to-[#e0457b]", feature: "hotels" },
+  { href: "/packages", labelKey: "nav.packages", icon: Package, tone: "from-[#4fd1a5] to-[#119a78]", feature: "packages" },
+  { href: "/popular-searches", labelKey: "nav.popularSearches", icon: Flame, tone: "from-[#ff9a56] to-[#e8412f]", feature: "popular_searches" },
 ];
+
+/** A small premium icon tile for a nav tab: gradient chip + white glyph
+ * (or the planner mark for "Plan with AI"). */
+function NavGlyph({ item, small = false }: { item: NavItem; small?: boolean }) {
+  const box = small ? "h-5 w-5 rounded-md" : "h-6 w-6 rounded-lg";
+  const glyph = small ? "h-3 w-3" : "h-3.5 w-3.5";
+  if (!item.icon) return <PlannerMark className={small ? "h-5 w-5" : "h-6 w-6"} />;
+  return (
+    <span aria-hidden className={`flex shrink-0 items-center justify-center bg-linear-to-br ${item.tone} text-white shadow-sm ring-1 ring-white/25 ${box}`}>
+      <item.icon className={glyph} />
+    </span>
+  );
+}
 
 function AgencyMark({ name, logoUrl }: { name: string; logoUrl: string | null }) {
   return (
@@ -71,7 +88,7 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
   const items = NAV.filter((item) => tenant.agency?.enabled_features[item.feature] ?? true);
 
   return (
-    <header className="sticky top-0 z-30 border-b border-border/80 bg-surface/85 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-border/70 bg-surface/80 backdrop-blur-xl">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
         <Link href={tenant.href("/")} className="min-w-0 shrink-0">
           {tenant.agency ? (
@@ -89,11 +106,11 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
                 key={item.href}
                 href={tenant.href(item.href)}
                 className={clsx(
-                  "inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-[13px] font-semibold transition",
-                  active ? "bg-brand/10 text-brand" : "text-muted hover:bg-foreground/4 hover:text-foreground"
+                  "inline-flex items-center gap-2 rounded-full py-1.5 pe-3.5 ps-2 text-[13px] font-semibold transition",
+                  active ? "bg-foreground text-background shadow-sm" : "text-muted hover:bg-foreground/5 hover:text-foreground"
                 )}
               >
-                <item.icon className="h-4 w-4" />
+                <NavGlyph item={item} />
                 {t(item.labelKey)}
               </Link>
             );
@@ -118,10 +135,15 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
               </Link>
               <Link
                 href="/login"
-                className="hidden items-center gap-1.5 rounded-xl border border-border px-3 py-1.5 text-[13px] font-semibold transition hover:border-brand/50 hover:text-brand sm:inline-flex"
+                aria-label={t("nav.signIn")}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border px-2.5 py-1.5 text-[13px] font-semibold transition hover:border-brand/50 hover:text-brand sm:px-3"
               >
                 <LogIn className="h-4 w-4" />
-                {t("nav.signIn")}
+                {/* Was hidden entirely below `sm` with no mobile equivalent
+                   anywhere else — a phone visitor had no way at all to sign
+                   in. The link itself now always shows (icon-only on the
+                   narrowest screens so it doesn't crowd the logo/toggles). */}
+                <span className="hidden sm:inline">{t("nav.signIn")}</span>
               </Link>
             </>
           )}
@@ -143,7 +165,7 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
                 active ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground"
               )}
             >
-              <item.icon className="h-3.5 w-3.5" />
+              <NavGlyph item={item} small />
               {t(item.labelKey)}
             </Link>
           );

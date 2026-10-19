@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Bot, Download, User } from "lucide-react";
+import { Download, User } from "lucide-react";
+import PlannerMark from "@/components/chat/PlannerMark";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ChatMessage, RecommendationContext } from "@/lib/chatApi";
@@ -125,9 +126,7 @@ export default function MessageBubble({
 
     return (
       <div className="flex gap-3">
-        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent">
-          <Bot className="h-4 w-4" />
-        </div>
+        <PlannerMark className="mt-0.5 h-7 w-7 shrink-0" />
         <div className="min-w-0 flex-1 space-y-2.5">
           <ItineraryView
             markdown={message.content}
@@ -162,13 +161,13 @@ export default function MessageBubble({
 
   return (
     <div className={`flex gap-3 ${isUser ? "flex-row-reverse" : ""}`}>
-      <div
-        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
-          isUser ? "bg-brand text-brand-foreground" : "bg-accent/10 text-accent"
-        }`}
-      >
-        {isUser ? <User className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
-      </div>
+      {isUser ? (
+        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand text-brand-foreground">
+          <User className="h-4 w-4" />
+        </div>
+      ) : (
+        <PlannerMark className="mt-0.5 h-8 w-8 shrink-0" />
+      )}
       <div
         className={`max-w-[85%] rounded-2xl px-4 py-3 text-[13.5px] leading-relaxed shadow-sm sm:max-w-[75%] ${
           isUser

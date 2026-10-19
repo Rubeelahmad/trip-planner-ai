@@ -107,8 +107,15 @@ export default function AdminLeadsPage() {
 
       <Card padded={false} className="overflow-hidden">
         <div className="flex flex-col gap-3 border-b border-border px-4 py-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
-          <Tabs<SourceFilter> value={source} onChange={changeSource} options={SOURCE_TABS} />
-          <div className="flex items-center gap-2">
+          {/* `min-w-0` on both flex children below — without it, each
+             defaults to never shrinking below its own content's natural
+             width (the standard flexbox "automatic minimum size" gotcha),
+             so on a narrower `lg:` window the two groups' combined natural
+             width could exceed the row and get silently clipped by the
+             Card's `overflow-hidden` instead of shrinking/wrapping — which
+             is exactly what hid the search field. */}
+          <Tabs<SourceFilter> value={source} onChange={changeSource} options={SOURCE_TABS} className="min-w-0" />
+          <div className="flex min-w-0 items-center gap-2">
             <label htmlFor="admin-lead-status" className="sr-only">
               Filter by status
             </label>
@@ -128,7 +135,7 @@ export default function AdminLeadsPage() {
                 </option>
               ))}
             </Select>
-            <div className="relative flex-1 lg:w-64">
+            <div className="relative min-w-0 flex-1 lg:w-64">
               <label htmlFor="admin-lead-search" className="sr-only">
                 Search inquiries
               </label>

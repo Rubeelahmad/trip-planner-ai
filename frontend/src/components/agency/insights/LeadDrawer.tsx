@@ -4,12 +4,11 @@ import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from
 import clsx from "clsx";
 import {
   Award,
+  Bookmark,
   Bot,
   DollarSign,
-  Eye,
   ExternalLink,
   FileText,
-  Hotel,
   Link as LinkIcon,
   Mail,
   MapPin,
@@ -17,10 +16,8 @@ import {
   NotebookPen,
   Pencil,
   Phone,
-  Plane,
   RotateCcw,
   Save,
-  ScrollText,
   Send,
   Sparkles,
   UserRound,
@@ -35,7 +32,7 @@ import { agencyApi, type Lead, type LeadDetail, type LeadPlan, type LeadStatus, 
 import { useApi, useMutation } from "@/lib/useApi";
 import { formatDate, formatMoney, formatPrice } from "@/lib/format";
 import { useWhatsAppRealtime } from "@/lib/whatsappRealtime";
-import { ItineraryMarkdown } from "./ItineraryMarkdown";
+import { ProposalTierCard } from "@/components/agency/proposals/ProposalTierCard";
 import {
   ButtonLink,
   ItineraryPreview,
@@ -421,7 +418,9 @@ function WhatsAppConversationSection({
   const links = useMemo(() => extractConversationLinks(data?.messages ?? []), [data?.messages]);
   const [proposals, setProposals] = useState<TripProposal[] | null>(null);
   const [sendingProposal, setSendingProposal] = useState<number | null>(null);
-  const [previewProposal, setPreviewProposal] = useState<TripProposal | null>(null);
+  const [expandedProposal, setExpandedProposal] = useState<number | null>(null);
+  const [savingProposal, setSavingProposal] = useState<number | null>(null);
+  const [savedProposalShareTokens, setSavedProposalShareTokens] = useState<Record<number, string>>({});
 
   // Live-updates this one conversation the instant a new WhatsApp message
   // (in either direction) arrives — see ws_manager.py / whatsappRealtime.ts.
@@ -470,6 +469,7 @@ function WhatsAppConversationSection({
       return;
     }
     setProposals(res.proposals);
+    setSavedProposalShareTokens({});
   }
 
   async function sendProposal(index: number) {
@@ -484,9 +484,23 @@ function WhatsAppConversationSection({
       }
       setData({ ...data, human_takeover: true, messages: [...data.messages, message] });
       toast.success(`Sent "${proposal.title}" as a link to the traveller.`);
-      setPreviewProposal(null);
     } finally {
       setSendingProposal(null);
+    }
+  }
+
+  async function saveProposalAsTripPlan(index: number) {
+    const proposal = proposals?.[index];
+    if (!proposal) return;
+    setSavingProposal(index);
+    try {
+      const plan = await agencyApi.saveLeadProposalTier(leadId, proposal);
+      toast.success("Proposal saved to Trip Plans.");
+      setSavedProposalShareTokens((prev) => ({ ...prev, [index]: plan.share_token }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not save this proposal — please try again.");
+    } finally {
+      setSavingProposal(null);
     }
   }
 
@@ -665,40 +679,27 @@ function WhatsAppConversationSection({
             {proposals && (
               <ul className="mt-3 space-y-2.5">
                 {proposals.map((p, i) => (
-                  <li key={i} className="overflow-hidden rounded-xl border border-border bg-background">
-                    <div className={clsx("h-1", TIER_ACCENT[p.label] ?? "bg-brand")} aria-hidden />
-                    <div className="p-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <p className="text-xs font-semibold uppercase tracking-wide text-brand">{p.label}</p>
-                          <p className="text-sm font-semibold">{p.title}</p>
-                        </div>
-                        <p className="whitespace-nowrap text-sm font-semibold tabular-nums">
-                          {formatMoney(Math.round(p.total_price * 100), p.currency)}
-                        </p>
-                      </div>
-                      <p className="mt-1.5 text-xs leading-relaxed text-foreground/80">{p.pitch}</p>
-                      <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px] text-muted">
-                        {p.flight && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-foreground/6 px-2 py-0.5">
-                            <Plane className="h-3 w-3" aria-hidden /> Flight included
-                          </span>
+                  <ProposalTierCard
+                    key={i}
+                    proposal={p}
+                    destination={destination || ""}
+                    expanded={expandedProposal === i}
+                    onToggleExpand={() => setExpandedProposal(expandedProposal === i ? null : i)}
+                    savedShareToken={savedProposalShareTokens[i]}
+                    actions={
+                      <>
+                        {!savedProposalShareTokens[i] && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            icon={Bookmark}
+                            loading={savingProposal === i}
+                            disabled={savingProposal !== null}
+                            onClick={() => saveProposalAsTripPlan(i)}
+                          >
+                            Save as trip plan
+                          </Button>
                         )}
-                        {p.hotel && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-foreground/6 px-2 py-0.5">
-                            <Hotel className="h-3 w-3" aria-hidden /> Hotel included
-                          </span>
-                        )}
-                        {p.itinerary_text && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-foreground/6 px-2 py-0.5">
-                            <ScrollText className="h-3 w-3" aria-hidden /> Day-by-day plan
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-2.5 flex gap-2">
-                        <Button size="sm" variant="secondary" icon={Eye} onClick={() => setPreviewProposal(p)}>
-                          Preview
-                        </Button>
                         <Button
                           size="sm"
                           icon={Send}
@@ -708,129 +709,16 @@ function WhatsAppConversationSection({
                         >
                           Send as link
                         </Button>
-                      </div>
-                    </div>
-                  </li>
+                      </>
+                    }
+                  />
                 ))}
               </ul>
             )}
           </div>
         </>
       )}
-
-      <ProposalPreviewModal
-        proposal={previewProposal}
-        destination={destination}
-        busy={sendingProposal !== null}
-        onClose={() => setPreviewProposal(null)}
-        onSend={() => {
-          if (!proposals || !previewProposal) return;
-          const index = proposals.indexOf(previewProposal);
-          if (index !== -1) void sendProposal(index);
-        }}
-      />
     </section>
-  );
-}
-
-const TIER_ACCENT: Record<TripProposal["label"], string> = {
-  Budget: "bg-success",
-  Comfort: "bg-brand",
-  Premium: "bg-accent",
-};
-
-/** Full detail view of one AI-drafted proposal tier — flight, hotel and
- * the day-by-day plan — opened from the "Preview" button so an agent can
- * check it over before sending the PDF link to the traveller. */
-function ProposalPreviewModal({
-  proposal,
-  destination,
-  busy,
-  onClose,
-  onSend,
-}: {
-  proposal: TripProposal | null;
-  destination: string | null;
-  busy: boolean;
-  onClose: () => void;
-  onSend: () => void;
-}) {
-  if (!proposal) return null;
-  const flight = proposal.flight as Record<string, unknown> | null;
-  const hotel = proposal.hotel as Record<string, unknown> | null;
-
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title={`${proposal.title} — ${destination || "Trip"}`}
-      description={proposal.pitch}
-      size="lg"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Close
-          </Button>
-          <Button icon={Send} loading={busy} onClick={onSend}>
-            Send as link
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-5">
-        <div className="flex items-center justify-between rounded-xl border border-brand/20 bg-brand/6 px-4 py-3">
-          <span className="text-xs font-semibold uppercase tracking-wide text-brand">{proposal.label} tier</span>
-          <span className="text-lg font-bold tabular-nums text-brand">
-            {formatMoney(Math.round(proposal.total_price * 100), proposal.currency)}
-          </span>
-        </div>
-
-        {flight && (
-          <div>
-            <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
-              <Plane className="h-3.5 w-3.5" aria-hidden /> Flight
-            </h4>
-            <div className="mt-1.5 rounded-xl border border-border bg-background p-3 text-xs">
-              <p className="font-medium">{String(flight.airline ?? flight.carrier ?? "Flight")}</p>
-              <p className="mt-0.5 text-muted">
-                {String(flight.currency ?? "")} {String(flight.price ?? "?")}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {hotel && (
-          <div>
-            <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
-              <Hotel className="h-3.5 w-3.5" aria-hidden /> Hotel
-            </h4>
-            <div className="mt-1.5 rounded-xl border border-border bg-background p-3 text-xs">
-              <p className="font-medium">{String(hotel.name ?? "Hotel")}</p>
-              <p className="mt-0.5 text-muted">
-                {String(hotel.currency ?? "")} {String(hotel.price ?? "?")}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {proposal.itinerary_text ? (
-          <div>
-            <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
-              <ScrollText className="h-3.5 w-3.5" aria-hidden /> Day-by-day plan
-            </h4>
-            <div className="mt-1.5 max-h-96 overflow-y-auto rounded-xl border border-border bg-background px-3 py-2">
-              <ItineraryMarkdown markdown={proposal.itinerary_text} />
-            </div>
-          </div>
-        ) : (
-          <p className="text-xs text-muted">No day-by-day plan was drafted for this tier.</p>
-        )}
-
-        <p className="text-[11px] text-muted">
-          Sending renders this as a PDF and shares a link over WhatsApp — the full text is never dumped into the chat.
-        </p>
-      </div>
-    </Modal>
   );
 }
 
