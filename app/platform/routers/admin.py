@@ -112,11 +112,19 @@ async def create_agency(req: AdminAgencyCreate, admin: CurrentUser = Depends(req
         raise HTTPException(status_code=409, detail=str(e))
     if req.activate:
         agency = await repo.approve_agency(agency["id"], settings.trial_credits)
+        await _notify_agency_approved(agency)
     await repo.record_admin_action(
         admin_user_id=admin.id, admin_email=admin.email, agency_id=agency["id"],
         action="agency.create", details={"name": req.name.strip(), "owner_email": req.owner_email, "activated": req.activate},
     )
     return agency
+
+
+async def _notify_agency_approved(agency: dict) -> None:
+    try:
+        await notifications.notify_agency_approved(agency)
+    except Exception:  # noqa: BLE001 — the approval already committed; an email failure must not fail it
+        logger.exception("agency approval email failed for agency_id=%s", agency.get("id"))
 
 
 async def _require_agency(agency_id: int) -> dict:
@@ -147,7 +155,7 @@ async def agency_detail(agency_id: int):
 
 @router.patch("/agencies/{agency_id}")
 async def update_agency(agency_id: int, req: AdminAgencyUpdate, admin: CurrentUser = Depends(require_super_admin)):
-    await _require_agency(agency_id)
+    previous = await _require_agency(agency_id)
     fields = req.model_dump(exclude_unset=True)
     audit_details = dict(fields)
     clear_plan = fields.pop("clear_plan", False)
@@ -165,6 +173,8 @@ async def update_agency(agency_id: int, req: AdminAgencyUpdate, admin: CurrentUs
     agency = await repo.update_agency(agency_id, **fields)
     if new_status == "active":
         agency = await repo.approve_agency(agency_id, settings.trial_credits)
+        if previous.get("status") != "active":
+            await _notify_agency_approved(agency)
     elif new_status is not None:
         agency = await repo.update_agency(agency_id, status=new_status)
     if audit_details:

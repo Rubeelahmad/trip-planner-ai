@@ -9,7 +9,7 @@ heads-up/receipt, and the real thing (the demo request, the subscription)
 is still there either way."""
 import logging
 import re
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
@@ -587,3 +587,41 @@ async def notify_refund_status(request: dict, agency: dict, *, status: str) -> N
         await email_gateway.send_email(to_email, subjects[status], bodies[status], html=html)
     except email_gateway.EmailSendError:
         logger.warning("refund status (%s) email failed for request_id=%s", status, request.get("id"), exc_info=True)
+
+
+async def notify_agency_signup_received(agency: dict) -> None:
+    """To the NEW AGENCY'S OWNER — acknowledges a self-service signup while
+    it waits for approval (the team's own alert is notify_agency_signup)."""
+    if not settings.smtp_enabled or not agency.get("contact_email"):
+        return
+    text = f"Thanks for signing up, {agency['name']}. Your account is pending approval — we'll email you as soon as it's active."
+    try:
+        html = email_templates.agency_signup_received_html(agency)
+        await email_gateway.send_email(agency["contact_email"], "We've received your Plan To Travel application", text, html=html)
+    except email_gateway.EmailSendError:
+        logger.warning("agency signup acknowledgement failed for agency_id=%s", agency.get("id"), exc_info=True)
+
+
+async def notify_agency_approved(agency: dict) -> None:
+    """To the agency's owner — the account was approved and is live."""
+    if not settings.smtp_enabled or not agency.get("contact_email"):
+        return
+    text = f"{agency['name']} has been approved on Plan To Travel. Sign in to your dashboard to get started."
+    try:
+        html = email_templates.agency_approved_html(agency, trial_credits=settings.trial_credits)
+        await email_gateway.send_email(agency["contact_email"], f"{agency['name']} is approved — welcome to Plan To Travel", text, html=html)
+    except email_gateway.EmailSendError:
+        logger.warning("agency approval email failed for agency_id=%s", agency.get("id"), exc_info=True)
+
+
+async def notify_password_changed(email: str, name: str) -> None:
+    """Security notice to a user whose password was just changed."""
+    if not settings.smtp_enabled or not email:
+        return
+    when = datetime.now(timezone.utc).strftime("%d %b %Y at %H:%M UTC")
+    text = f"Hi {name}, your Plan To Travel password was changed on {when}. If this wasn't you, reply to this email right away."
+    try:
+        html = email_templates.password_changed_html(name, when=when)
+        await email_gateway.send_email(email, "Your Plan To Travel password was changed", text, html=html)
+    except email_gateway.EmailSendError:
+        logger.warning("password change notice failed", exc_info=True)

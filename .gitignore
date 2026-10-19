@@ -34,3 +34,6 @@ scratch_previews/
 
 # Runtime uploads (agency photos, generated PDFs) — never source
 uploads/
+
+# Rendered email previews (scripts/preview_emails.py)
+email_previews/

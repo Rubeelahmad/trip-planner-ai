@@ -99,6 +99,10 @@ async def signup(req: SignupRequest, request: Request):
         await notifications.notify_agency_signup(agency)
     except Exception:  # noqa: BLE001 — the agency is already saved; a notification failure must not fail this call
         logger.exception("agency signup admin notification failed for agency=%s", req.agency_name)
+    try:
+        await notifications.notify_agency_signup_received(agency)
+    except Exception:  # noqa: BLE001
+        logger.exception("agency signup acknowledgement failed for agency=%s", req.agency_name)
     return await _session_payload(user)
 
 
@@ -160,4 +164,8 @@ async def change_own_password(req: ChangePasswordRequest, current: CurrentUser =
     if user is None or not await verify_password(req.current_password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Current password is incorrect.")
     await repo.set_user_password(current.id, await hash_password(req.new_password))
+    try:
+        await notifications.notify_password_changed(current.email, current.full_name)
+    except Exception:  # noqa: BLE001 — the password is already changed; a notice failure must not fail the call
+        logger.exception("password change notice failed for user_id=%s", current.id)
     return {"ok": True}

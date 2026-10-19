@@ -1,23 +1,45 @@
-"""HTML email templates for demo-request notifications (see
-notifications.py) — table-based layout with inline styles throughout
-(no <style> block, no external stylesheet/image) since that's the only
-markup subset that renders consistently across Gmail, Outlook desktop and
-mobile mail clients. No hosted logo image: there's no production domain
-yet for a URL that would reliably load in every client, and the app's
-real logo (components/Logo.tsx) is an inline SVG styled with CSS custom
-properties that don't resolve outside a browser anyway — so the "logo" is
-a plain color badge + wordmark built from the platform's own fixed brand
-color instead, which renders identically everywhere with zero network
-dependency."""
+"""HTML email templates (see notifications.py).
+
+Layout rules, because mail clients are hostile: table-based, every style
+inline (Outlook ignores most of <style>), with one small <style> block
+only for the mobile padding/stacking tweaks that Gmail, Apple Mail and
+most phone clients honour and Outlook harmlessly ignores. No external CSS
+or web fonts: headings use Georgia, which every client has, to give the
+premium serif feel without a network dependency.
+
+Branding: platform emails (to agencies and the Plan To Travel team) use
+the Plan To Travel header and footer. Emails a TRAVELER receives on an
+agency's behalf (enquiry confirmation, proposals, receipts, follow-ups)
+pass `agency=` to `_wrap`, which swaps in that agency's name, logo and
+contact details and relegates ours to a small "Powered by" line.
+
+Logo: email clients block SVG and the app's real logo is an inline SVG
+using CSS variables, so by default the mark is a brand-coloured badge
+built from table cells. Set EMAIL_LOGO_URL to a hosted PNG (recommended
+once the production domain exists) and it replaces the badge everywhere.
+"""
 import html as _html
+
+from app.config import settings
 
 _BRAND = "#d6136c"
 _BRAND_DARK = "#b00e58"
 _ACCENT = "#ff8a3d"
 _INK = "#1a1523"
 _MUTED = "#6b7280"
-_BORDER = "#ececec"
-_BG = "#f6f4f7"
+_SOFT = "#9ca3af"
+_BORDER = "#ece8ef"
+_BG = "#f4f1f6"
+_TINT = "#fdf2f7"  # brand-tinted panel background
+_SANS = "Arial,Helvetica,sans-serif"
+_SERIF = "Georgia,'Times New Roman',serif"
+
+_TONES = {
+    "info": (_TINT, _BRAND, _INK),
+    "success": ("#ecfdf5", "#059669", "#065f46"),
+    "warn": ("#fff7ed", "#ea580c", "#9a3412"),
+    "danger": ("#fef2f2", "#dc2626", "#991b1b"),
+}
 
 
 def _esc(value: object) -> str:
@@ -28,23 +50,179 @@ def _money(cents: int, currency: str) -> str:
     return f"{currency.upper()} {cents / 100:,.2f}"
 
 
-def _header() -> str:
+def _base_url() -> str:
+    return settings.frontend_base_url.rstrip("/")
+
+
+# --- building blocks ------------------------------------------------------------
+
+def _logo_badge(name_initials: str = "", *, size: int = 44, image_url: str | None = None) -> str:
+    """Square mark: a hosted image if one is configured, else a white tile
+    with the brand-coloured glyph/initials (renders identically everywhere)."""
+    if image_url:
+        return (
+            f'<img src="{_esc(image_url)}" width="{size}" height="{size}" alt="" '
+            f'style="display:block;width:{size}px;height:{size}px;border-radius:12px;border:0;background:#ffffff;object-fit:contain;">'
+        )
+    glyph = _esc(name_initials) if name_initials else "&#9992;&#xFE0E;"
+    return (
+        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>'
+        f'<td width="{size}" height="{size}" align="center" valign="middle" bgcolor="#ffffff" '
+        f'style="width:{size}px;height:{size}px;border-radius:12px;background:#ffffff;font:700 {int(size * 0.42)}px {_SANS};color:{_BRAND};text-align:center;">'
+        f'{glyph}</td></tr></table>'
+    )
+
+
+def _initials(name: str) -> str:
+    return "".join(p[0].upper() for p in name.split()[:2] if p)
+
+
+def _header(agency: dict | None, tag: str) -> str:
+    """Gradient brand band. Platform emails show our wordmark; traveler-
+    facing ones show the agency's own name and logo."""
+    if agency:
+        name = agency["name"]
+        mark = _logo_badge(_initials(name), image_url=agency.get("logo_url"))
+        wordmark = f'<div style="font:700 21px {_SERIF};color:#ffffff;letter-spacing:-0.2px;">{_esc(name)}</div>'
+        sub = "Your trip, planned with care"
+    else:
+        mark = _logo_badge(image_url=settings.email_logo_url or None)
+        wordmark = (
+            f'<div style="font:700 21px {_SERIF};color:#ffffff;letter-spacing:-0.2px;">Plan To <span style="font-style:italic;font-weight:400;">Travel</span></div>'
+        )
+        sub = "AI travel platform"
+    tag_cell = (
+        f'<td align="right" valign="middle" class="hide-sm"><span style="display:inline-block;padding:5px 12px;border-radius:999px;'
+        f'background:rgba(255,255,255,0.18);font:700 10px {_SANS};letter-spacing:1.2px;text-transform:uppercase;color:#ffffff;">{_esc(tag)}</span></td>'
+        if tag else ""
+    )
     return f"""
     <tr>
-      <td style="padding:32px 32px 24px 32px;">
-        <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+      <td class="px" bgcolor="{_BRAND}" style="padding:26px 36px;background:{_BRAND};background-image:linear-gradient(120deg,{_BRAND} 0%,#e0457b 55%,{_ACCENT} 100%);">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
           <tr>
-            <td style="width:52px;height:52px;border-radius:14px;background:{_BRAND};text-align:center;vertical-align:middle;font:400 24px Arial,Helvetica,sans-serif;color:#ffffff;" align="center">&#9992;&#65039;</td>
-            <td style="padding-left:14px;" valign="middle">
-              <div style="font:700 19px Arial,Helvetica,sans-serif;color:{_INK};letter-spacing:-0.3px;">Plan To <span style="color:{_BRAND};">Travel</span></div>
-              <div style="font:400 12px Arial,Helvetica,sans-serif;color:{_MUTED};margin-top:2px;">AI-powered trip planning platform for travel agencies</div>
+            <td valign="middle" width="56">{mark}</td>
+            <td valign="middle" style="padding-left:14px;">
+              {wordmark}
+              <div style="font:400 12px {_SANS};color:#ffe3ef;margin-top:3px;">{sub}</div>
             </td>
+            {tag_cell}
           </tr>
         </table>
       </td>
     </tr>
-    <tr><td style="height:3px;line-height:3px;background:linear-gradient(90deg,{_BRAND},{_ACCENT});font-size:0;">&nbsp;</td></tr>
     """
+
+
+def _hero(eyebrow: str, headline: str, lead: str = "") -> str:
+    """Title block at the top of every body: small caps label, serif
+    headline, one-paragraph lead. `headline`/`lead` are HTML (callers escape)."""
+    lead_html = f'<p style="margin:12px 0 0 0;font:400 15px/1.65 {_SANS};color:{_MUTED};">{lead}</p>' if lead else ""
+    return f"""
+    <div style="font:700 11px {_SANS};letter-spacing:1.6px;text-transform:uppercase;color:{_BRAND};">{_esc(eyebrow)}</div>
+    <h1 style="margin:8px 0 0 0;font:400 28px/1.25 {_SERIF};color:{_INK};letter-spacing:-0.3px;">{headline}</h1>
+    {lead_html}
+    <div style="height:1px;line-height:1px;background:{_BORDER};margin:22px 0 22px 0;font-size:0;">&nbsp;</div>
+    """
+
+
+def _p(text: str, *, muted: bool = False, small: bool = False) -> str:
+    size = "13px" if small else "15px"
+    color = _MUTED if muted else _INK
+    return f'<p style="margin:0 0 14px 0;font:400 {size}/1.65 {_SANS};color:{color};">{text}</p>'
+
+
+def _button(label: str, url: str, *, variant: str = "primary") -> str:
+    """Bulletproof button: the colour sits on the <td> (so it survives
+    clients that strip link backgrounds) and the link carries the padding."""
+    if variant == "secondary":
+        bg, fg, border = "#ffffff", _BRAND, f"2px solid {_BRAND}"
+    else:
+        bg, fg, border = _BRAND, "#ffffff", f"2px solid {_BRAND}"
+    return f"""
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:6px 12px 6px 0;display:inline-table;">
+      <tr>
+        <td bgcolor="{bg}" style="border-radius:12px;background:{bg};border:{border};" align="center">
+          <a href="{_esc(url)}" target="_blank" style="display:inline-block;padding:13px 26px;font:700 14px {_SANS};color:{fg};text-decoration:none;border-radius:10px;">{label} &rarr;</a>
+        </td>
+      </tr>
+    </table>
+    """
+
+
+def _buttons(*items: str) -> str:
+    return f'<div style="margin:20px 0 6px 0;">{"".join(items)}</div>'
+
+
+def _detail_row(label: str, value: str) -> str:
+    return f"""
+    <tr>
+      <td class="stack" style="padding:9px 0;border-bottom:1px solid {_BORDER};font:700 12px {_SANS};letter-spacing:0.4px;text-transform:uppercase;color:{_SOFT};width:132px;vertical-align:top;">{_esc(label)}</td>
+      <td class="stack" style="padding:9px 0;border-bottom:1px solid {_BORDER};font:400 14px/1.55 {_SANS};color:{_INK};vertical-align:top;">{value}</td>
+    </tr>
+    """
+
+
+def _card(rows: list[str]) -> str:
+    """A bordered details panel from `_detail_row` strings."""
+    if rows:  # no divider under the final row
+        rows = [*rows[:-1], rows[-1].replace(f"border-bottom:1px solid {_BORDER};", "border-bottom:0;")]
+    return f"""
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:6px 0 16px 0;background:#ffffff;border:1px solid {_BORDER};border-left:4px solid {_BRAND};border-radius:12px;">
+      <tr><td style="padding:6px 20px 6px 20px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">{"".join(rows)}</table>
+      </td></tr>
+    </table>
+    """
+
+
+def _kpi(label: str, value: str, sub: str = "") -> str:
+    """One big figure (an amount paid, a total) — the thing a receipt is about."""
+    sub_html = f'<div style="font:400 12px {_SANS};color:{_MUTED};margin-top:4px;">{sub}</div>' if sub else ""
+    return f"""
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:6px 0 16px 0;background:{_TINT};border-radius:14px;">
+      <tr><td align="center" style="padding:22px 16px;">
+        <div style="font:700 11px {_SANS};letter-spacing:1.4px;text-transform:uppercase;color:{_BRAND};">{_esc(label)}</div>
+        <div style="font:400 34px/1.2 {_SERIF};color:{_INK};margin-top:6px;">{value}</div>
+        {sub_html}
+      </td></tr>
+    </table>
+    """
+
+
+def _callout(html: str, tone: str = "info") -> str:
+    bg, bar, fg = _TONES[tone]
+    return f"""
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:6px 0 16px 0;background:{bg};border-left:4px solid {bar};border-radius:10px;">
+      <tr><td style="padding:14px 18px;font:400 14px/1.6 {_SANS};color:{fg};">{html}</td></tr>
+    </table>
+    """
+
+
+def _steps(title: str, items: list[tuple[str, str]]) -> str:
+    """Numbered "what happens next" list."""
+    rows = []
+    for i, (head, desc) in enumerate(items, start=1):
+        rows.append(f"""
+        <tr>
+          <td valign="top" width="40" style="padding:8px 0;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+              <td width="28" height="28" align="center" bgcolor="{_BRAND}" style="width:28px;height:28px;border-radius:14px;background:{_BRAND};font:700 13px {_SANS};color:#ffffff;">{i}</td>
+            </tr></table>
+          </td>
+          <td valign="top" style="padding:8px 0;">
+            <div style="font:700 14px {_SANS};color:{_INK};">{head}</div>
+            <div style="font:400 13px/1.55 {_SANS};color:{_MUTED};margin-top:2px;">{desc}</div>
+          </td>
+        </tr>""")
+    return f"""
+    <div style="margin:22px 0 4px 0;font:700 11px {_SANS};letter-spacing:1.4px;text-transform:uppercase;color:{_SOFT};">{_esc(title)}</div>
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">{"".join(rows)}</table>
+    """
+
+
+def _signoff(name: str) -> str:
+    return f'<p style="margin:26px 0 0 0;font:400 14px/1.6 {_SANS};color:{_INK};">Warm regards,<br><strong>{_esc(name)}</strong></p>'
 
 
 # Six core capabilities, each shown as an icon + title + one-line
@@ -64,63 +242,135 @@ def _feature_grid() -> str:
     cards = []
     for icon, title, desc in _FEATURES:
         cards.append(f"""
-        <td width="50%" valign="top" style="padding:0 8px 16px 0;">
-          <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background:{_BG};border-radius:10px;">
+        <td width="50%" valign="top" class="stack" style="padding:0 8px 12px 0;">
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background:{_BG};border-radius:12px;">
             <tr>
               <td style="padding:14px 16px;">
-                <div style="font:400 20px Arial,Helvetica,sans-serif;line-height:1;">{icon}</div>
-                <div style="font:700 13px Arial,Helvetica,sans-serif;color:{_INK};margin-top:8px;">{title}</div>
-                <div style="font:400 12px/1.5 Arial,Helvetica,sans-serif;color:{_MUTED};margin-top:4px;">{desc}</div>
+                <div style="font:400 20px {_SANS};line-height:1;">{icon}</div>
+                <div style="font:700 13px {_SANS};color:{_INK};margin-top:8px;">{title}</div>
+                <div style="font:400 12px/1.5 {_SANS};color:{_MUTED};margin-top:4px;">{desc}</div>
               </td>
             </tr>
           </table>
         </td>
         """)
-    # Two cards per row, three rows — plain <table> markup (no flex/grid,
-    # which Outlook's Word rendering engine ignores) so columns line up
-    # consistently across clients.
+    # Two cards per row — plain <table> markup (no flex/grid, which
+    # Outlook's Word rendering engine ignores).
     rows = "".join(f"<tr>{cards[i]}{cards[i + 1]}</tr>" for i in range(0, len(cards), 2))
-    return f"""
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-top:14px;">
-      {rows}
-    </table>
-    """
+    return f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-top:10px;">{rows}</table>'
 
 
-def _footer() -> str:
+# --- footer + shell -------------------------------------------------------------
+
+def _footer(agency: dict | None, reason: str) -> str:
+    base = _base_url()
+    link = f"font:400 12px {_SANS};color:{_MUTED};text-decoration:none;"
+    if agency:
+        contact = []
+        if agency.get("contact_email"):
+            contact.append(f'<a href="mailto:{_esc(agency["contact_email"])}" style="color:{_BRAND};text-decoration:none;">{_esc(agency["contact_email"])}</a>')
+        if agency.get("contact_phone"):
+            contact.append(_esc(agency["contact_phone"]))
+        if agency.get("website"):
+            site = str(agency["website"])
+            contact.append(f'<a href="{_esc(site)}" style="color:{_BRAND};text-decoration:none;">{_esc(site.replace("https://", "").replace("http://", "").rstrip("/"))}</a>')
+        contact_html = (
+            f'<div style="font:400 13px/1.8 {_SANS};color:{_MUTED};margin-top:6px;">{" &nbsp;&middot;&nbsp; ".join(contact)}</div>' if contact else ""
+        )
+        return f"""
+        <tr>
+          <td class="px" style="padding:28px 36px 12px 36px;border-top:1px solid {_BORDER};background:#faf8fb;">
+            <div style="font:700 15px {_SERIF};color:{_INK};">{_esc(agency["name"])}</div>
+            {contact_html}
+            <div style="font:400 12px/1.6 {_SANS};color:{_SOFT};margin-top:14px;">{_esc(reason)}</div>
+          </td>
+        </tr>
+        <tr>
+          <td class="px" style="padding:12px 36px 26px 36px;background:#faf8fb;">
+            <div style="font:400 11px {_SANS};color:{_SOFT};">Powered by <a href="{base}/for-agencies" style="color:{_MUTED};text-decoration:none;font-weight:700;">Plan To Travel</a></div>
+          </td>
+        </tr>
+        """
+
+    support = settings.email_support_email or settings.smtp_from_email
+    support_html = (
+        f'<a href="mailto:{_esc(support)}" style="color:{_BRAND};text-decoration:none;">{_esc(support)}</a>' if support else ""
+    )
     return f"""
     <tr>
-      <td style="padding:24px 32px 30px 32px;border-top:1px solid {_BORDER};">
-        <div style="font:400 12px Arial,Helvetica,sans-serif;color:{_MUTED};line-height:1.6;">
-          Plan To Travel &mdash; an AI trip planner your travel agency can put on its own website in minutes.<br>
-          Questions? Just reply to this email.
+      <td class="px" style="padding:28px 36px 8px 36px;border-top:1px solid {_BORDER};background:#faf8fb;">
+        <div style="font:700 15px {_SERIF};color:{_INK};">Plan To <span style="font-style:italic;font-weight:400;color:{_BRAND};">Travel</span></div>
+        <div style="font:400 12px/1.6 {_SANS};color:{_MUTED};margin-top:4px;">The AI travel platform for travellers and agencies.</div>
+        <div style="margin-top:14px;font:400 12px {_SANS};">
+          <a href="{base}" style="{link}">Home</a> &nbsp;&middot;&nbsp;
+          <a href="{base}/for-agencies" style="{link}">For agencies</a> &nbsp;&middot;&nbsp;
+          <a href="{base}/privacy" style="{link}">Privacy</a> &nbsp;&middot;&nbsp;
+          <a href="{base}/refund-policy" style="{link}">Refund policy</a>
         </div>
+        {f'<div style="font:400 12px {_SANS};color:{_MUTED};margin-top:10px;">Need help? {support_html}</div>' if support_html else ""}
+      </td>
+    </tr>
+    <tr>
+      <td class="px" style="padding:10px 36px 26px 36px;background:#faf8fb;">
+        <div style="font:400 11px/1.6 {_SANS};color:{_SOFT};">{_esc(reason)}</div>
+        <div style="font:400 11px/1.6 {_SANS};color:{_SOFT};margin-top:6px;">{_esc(settings.email_company_address)}</div>
       </td>
     </tr>
     """
 
 
-def _wrap(title: str, body_html: str) -> str:
+_RESPONSIVE_CSS = """
+@media only screen and (max-width:620px){
+  .px{padding-left:20px !important;padding-right:20px !important;}
+  .stack{display:block !important;width:100% !important;box-sizing:border-box;}
+  .hide-sm{display:none !important;}
+}
+"""
+
+
+def _wrap(
+    title: str,
+    body_html: str,
+    *,
+    agency: dict | None = None,
+    preheader: str = "",
+    tag: str = "",
+    reason: str = "You're receiving this email because of activity on your Plan To Travel account.",
+) -> str:
+    """The full email document. `agency` switches to traveler-facing
+    branding (that agency's header/footer); `preheader` is the grey
+    preview line shown next to the subject in inboxes."""
+    pre = (
+        f'<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;font-size:1px;line-height:1px;">{_esc(preheader)}'
+        + "&zwnj;&nbsp;" * 30 + "</div>"
+        if preheader else ""
+    )
     return f"""<!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light only">
+    <meta name="supported-color-schemes" content="light only">
     <title>{_esc(title)}</title>
+    <style>{_RESPONSIVE_CSS}</style>
   </head>
-  <body style="margin:0;padding:0;background:{_BG};">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{_BG};padding:32px 16px;">
+  <body style="margin:0;padding:0;background:{_BG};-webkit-text-size-adjust:100%;">
+    {pre}
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{_BG};padding:28px 12px;">
       <tr>
         <td align="center">
-          <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:100%;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid {_BORDER};">
-            {_header()}
+          <!--[if mso]><table role="presentation" width="600" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:18px;overflow:hidden;border:1px solid {_BORDER};box-shadow:0 6px 24px rgba(26,21,35,0.06);">
+            {_header(agency, tag)}
             <tr>
-              <td style="padding:8px 32px 28px 32px;font:400 14px/1.65 Arial,Helvetica,sans-serif;color:{_INK};">
+              <td class="px" style="padding:34px 36px 30px 36px;font:400 15px/1.65 {_SANS};color:{_INK};word-wrap:break-word;overflow-wrap:break-word;">
                 {body_html}
               </td>
             </tr>
-            {_footer()}
+            {_footer(agency, reason)}
           </table>
+          <!--[if mso]></td></tr></table><![endif]-->
         </td>
       </tr>
     </table>
@@ -128,22 +378,14 @@ def _wrap(title: str, body_html: str) -> str:
 </html>"""
 
 
+# --- shared helpers used by several templates -----------------------------------
+
 def _meet_button(meet_link: str) -> str:
-    return f"""
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0;">
-      <tr>
-        <td style="border-radius:10px;background:{_BRAND};" align="center">
-          <a href="{_esc(meet_link)}" target="_blank" style="display:inline-block;padding:12px 24px;font:700 14px Arial,Helvetica,sans-serif;color:#ffffff;text-decoration:none;border-radius:10px;">
-            Join on Google Meet &rarr;
-          </a>
-        </td>
-      </tr>
-    </table>
-    <div style="font:400 12px Arial,Helvetica,sans-serif;color:{_MUTED};word-break:break-all;">
-      Or paste this link in your browser:<br>
-      <a href="{_esc(meet_link)}" style="color:{_BRAND};">{_esc(meet_link)}</a>
-    </div>
-    """
+    return (
+        _buttons(_button("Join on Google Meet", meet_link))
+        + f'<div style="font:400 12px {_SANS};color:{_MUTED};word-break:break-all;">Or paste this link in your browser:<br>'
+        f'<a href="{_esc(meet_link)}" style="color:{_BRAND};">{_esc(meet_link)}</a></div>'
+    )
 
 
 def _pct(part_cents: int, whole_cents: int) -> str:
@@ -173,16 +415,21 @@ def _refund_breakdown_table(request: dict) -> str:
     net = request["net_refund_cents"]
     tax_in_net = request.get("tax_in_net_cents")
     currency = request["invoice_currency"]
-    row = lambda label, amount, bold=False: f"""
+
+    def row(label: str, amount: str, bold: bool = False) -> str:
+        top = f"border-top:2px solid {_INK};padding-top:12px;" if bold else f"border-bottom:1px solid {_BORDER};"
+        weight = "700" if bold else "400"
+        size = "16px" if bold else "13px"
+        color = _INK if bold else _MUTED
+        return f"""
       <tr>
-        <td style="padding:6px 0;font:{'700' if bold else '400'} 13px Arial,Helvetica,sans-serif;color:{_INK if bold else _MUTED};{'border-top:1px solid ' + _BORDER + ';padding-top:10px;' if bold else ''}">{label}</td>
-        <td style="padding:6px 0;text-align:right;font:{'700' if bold else '400'} 13px Arial,Helvetica,sans-serif;color:{_INK};{'border-top:1px solid ' + _BORDER + ';padding-top:10px;' if bold else ''}">{amount}</td>
-      </tr>
-    """
+        <td style="padding:9px 0;{top}font:{weight} {size} {_SANS};color:{color};">{label}</td>
+        <td align="right" style="padding:9px 0;{top}font:{weight} {size} {_SANS};color:{_INK};white-space:nowrap;">{amount}</td>
+      </tr>"""
+
     tax_note = (
-        f"""<p style="margin:2px 0 0 0;text-align:right;font:400 11px Arial,Helvetica,sans-serif;color:{_MUTED};">
-          (includes {_money(tax_in_net, currency)} tax &mdash; not an extra deduction, just part of the amount above)
-        </p>"""
+        f'<p style="margin:2px 0 0 0;text-align:right;font:400 11px {_SANS};color:{_MUTED};">'
+        f"(includes {_money(tax_in_net, currency)} tax &mdash; not an extra deduction, just part of the amount above)</p>"
         if tax_in_net is not None else ""
     )
     return f"""
@@ -193,7 +440,7 @@ def _refund_breakdown_table(request: dict) -> str:
       {row("You'll receive", _money(net, currency), bold=True)}
     </table>
     {tax_note}
-    <p style="margin:0 0 12px 0;font:400 11px Arial,Helvetica,sans-serif;color:{_MUTED};">
+    <p style="margin:6px 0 12px 0;font:400 11px/1.6 {_SANS};color:{_MUTED};">
       All amounts above are tax-inclusive &mdash; any sales tax/VAT is already accounted for within these figures, never added or deducted separately. This amount was locked in the moment the request was made &mdash; it's exactly what you'll receive, not subject to change before it's paid out.
     </p>
     """
@@ -219,23 +466,34 @@ def _gateway_confirmation_note(request: dict) -> str:
     currency = request["invoice_currency"]
     reference = request.get("gateway_refund_id")
     ref_line = f" (reference: {_esc(reference)})" if reference else ""
-    return f"""
-    <p style="margin:10px 0 0 0;padding:10px 12px;background:{_BG};border-radius:8px;font:400 12px/1.6 Arial,Helvetica,sans-serif;color:{_MUTED};">
-      For full transparency: our payment provider has confirmed it retained {_money(fee_cents, currency)} of its own
-      processing fee on this specific refund{ref_line}. This is shown for your records only &mdash; it doesn't change
-      the amount above, which was already calculated and sent.
-    </p>
-    """
+    return _callout(
+        f"For full transparency: our payment provider has confirmed it retained {_money(fee_cents, currency)} of its own "
+        f"processing fee on this specific refund{ref_line}. This is shown for your records only &mdash; it doesn't change "
+        f"the amount above, which was already calculated and sent.",
+        "info",
+    )
 
 
-def _detail_row(label: str, value: str) -> str:
-    return f"""
-    <tr>
-      <td style="padding:6px 0;font:700 13px Arial,Helvetica,sans-serif;color:{_MUTED};width:120px;vertical-align:top;">{_esc(label)}</td>
-      <td style="padding:6px 0;font:400 14px Arial,Helvetica,sans-serif;color:{_INK};vertical-align:top;">{value}</td>
-    </tr>
-    """
+def _mailto(email: str) -> str:
+    return f'<a href="mailto:{_esc(email)}" style="color:{_BRAND};text-decoration:none;">{_esc(email)}</a>'
 
+
+def _wa_link(phone: str) -> str | None:
+    digits = "".join(ch for ch in str(phone) if ch.isdigit())
+    return f"https://wa.me/{digits}" if len(digits) >= 8 else None
+
+
+def _reply_note(agency: dict | None = None) -> str:
+    who = _esc(agency["name"]) if agency else "our team"
+    return _p(f"Questions? Just reply to this email and {who} will get back to you.", muted=True, small=True)
+
+
+_TRAVELER_REASON = "You're receiving this email because you made a request through this travel agency's trip planner."
+_AGENCY_REASON = "You're receiving this email because you have an agency account on Plan To Travel."
+_TEAM_REASON = "You're receiving this internal notification as a Plan To Travel administrator."
+
+
+# --- demo requests --------------------------------------------------------------
 
 def admin_notification_html(request: dict, preferred_label: str | None, meet_link: str | None, event_link: str | None) -> str:
     """To the platform team (settings.resolved_demo_notify_email) — the
@@ -243,7 +501,7 @@ def admin_notification_html(request: dict, preferred_label: str | None, meet_lin
     the ready-made Meet link (no manual calendar click needed)."""
     rows = [
         _detail_row("Name", _esc(request["name"])),
-        _detail_row("Email", f'<a href="mailto:{_esc(request["email"])}" style="color:{_BRAND};">{_esc(request["email"])}</a>'),
+        _detail_row("Email", _mailto(request["email"])),
         _detail_row("Phone", _esc(request["phone"])),
     ]
     if request.get("agency_name"):
@@ -254,37 +512,30 @@ def admin_notification_html(request: dict, preferred_label: str | None, meet_lin
         slots = ", ".join(request.get("preferred_slots") or []) or "Not specified"
         rows.append(_detail_row("Preferred slots", _esc(slots)))
     if request.get("notes"):
-        rows.append(_detail_row("Notes", _esc(request["notes"])))
+        rows.append(_detail_row("Notes", _esc(request["notes"]).replace("\n", "<br>")))
 
     meet_section = ""
     if meet_link:
-        meet_section = f"""
-        <p style="margin:18px 0 6px 0;font:700 14px Arial,Helvetica,sans-serif;color:{_INK};">
-          A Google Calendar event was created automatically and {_esc(request["name"])} has already been invited.
-        </p>
-        {_meet_button(meet_link)}
-        """
+        meet_section = _callout(
+            f"A Google Calendar event was created automatically and {_esc(request['name'])} has already been invited.", "success"
+        ) + _meet_button(meet_link)
         if event_link:
-            meet_section += f'<div style="margin-top:4px;"><a href="{_esc(event_link)}" style="font:400 12px Arial,Helvetica,sans-serif;color:{_MUTED};">View event in Google Calendar &rarr;</a></div>'
+            meet_section += f'<div style="margin-top:8px;"><a href="{_esc(event_link)}" style="font:400 12px {_SANS};color:{_MUTED};">View event in Google Calendar &rarr;</a></div>'
     elif preferred_label:
-        meet_section = f"""
-        <p style="margin:18px 0 0 0;font:400 13px Arial,Helvetica,sans-serif;color:{_MUTED};">
-          Google Calendar automation isn't configured yet, so no Meet link was generated automatically &mdash;
-          create the call manually for {_esc(preferred_label)} and invite {_esc(request["email"])}.
-        </p>
-        """
+        meet_section = _callout(
+            f"Google Calendar automation isn't configured yet, so no Meet link was generated automatically &mdash; "
+            f"create the call manually for {_esc(preferred_label)} and invite {_esc(request['email'])}.",
+            "warn",
+        )
 
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">New demo request</h1>
-    <p style="margin:0 0 18px 0;color:{_MUTED};">Someone asked for a walkthrough of Plan To Travel.</p>
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
-      {"".join(rows)}
-    </table>
-    {meet_section}
-    <p style="margin:26px 0 0 0;font:700 13px Arial,Helvetica,sans-serif;color:{_MUTED};text-transform:uppercase;letter-spacing:0.4px;">What they'll see on the call</p>
-    {_feature_grid()}
-    """
-    return _wrap("New demo request", body)
+    body = (
+        _hero("Demo request", "New demo request", "Someone asked for a walkthrough of Plan To Travel.")
+        + _card(rows)
+        + meet_section
+        + f'<div style="margin:26px 0 0 0;font:700 11px {_SANS};letter-spacing:1.4px;text-transform:uppercase;color:{_SOFT};">What they\'ll see on the call</div>'
+        + _feature_grid()
+    )
+    return _wrap("New demo request", body, tag="Internal", preheader=f"{request['name']} requested a Plan To Travel demo", reason=_TEAM_REASON)
 
 
 def requester_confirmation_html(request: dict, preferred_label: str | None, meet_link: str | None) -> str:
@@ -294,36 +545,38 @@ def requester_confirmation_html(request: dict, preferred_label: str | None, meet
     first_name = _esc(str(request["name"]).split()[0]) if request.get("name") else "there"
 
     if meet_link and preferred_label:
-        middle = f"""
-        <p style="margin:0 0 4px 0;">You're all set for <strong>{_esc(preferred_label)}</strong> &mdash; your Google Meet link is ready below, and you'll also get a separate calendar invite from Google.</p>
-        {_meet_button(meet_link)}
-        """
+        middle = (
+            _callout(f"You're booked for <strong>{_esc(preferred_label)}</strong>. Your Google Meet link is below, and Google will also send a calendar invite.", "success")
+            + _meet_button(meet_link)
+        )
     elif preferred_label:
-        middle = f"""
-        <p style="margin:0 0 4px 0;">You asked for <strong>{_esc(preferred_label)}</strong> &mdash; we'll confirm shortly with a Google Meet calendar invite for that time.</p>
-        """
+        middle = _callout(
+            f"You asked for <strong>{_esc(preferred_label)}</strong> &mdash; we'll confirm shortly with a Google Meet calendar invite for that time.", "info"
+        )
     else:
-        middle = """
-        <p style="margin:0 0 4px 0;">Our team will reach out shortly to find a time that works for you.</p>
-        """
+        middle = _callout("Our team will reach out shortly to find a time that works for you.", "info")
 
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">Thanks, {first_name}! 🎉</h1>
-    <p style="margin:0 0 18px 0;color:{_MUTED};">We've got your demo request for Plan To Travel.</p>
-    {middle}
-    <p style="margin:26px 0 0 0;font:700 15px Arial,Helvetica,sans-serif;color:{_INK};">What is Plan To Travel?</p>
-    <p style="margin:6px 0 0 0;color:{_INK};">
-      Plan To Travel is an AI-powered platform that travel agencies embed directly on their own
-      website and WhatsApp number. Instead of a static contact form, your customers chat with an
-      AI assistant that searches real flights and hotels, builds a complete day-by-day itinerary,
-      and hands qualified, ready-to-book leads straight to your team &mdash; all under your own
-      agency's branding.
-    </p>
-    <p style="margin:18px 0 0 0;font:700 13px Arial,Helvetica,sans-serif;color:{_MUTED};text-transform:uppercase;letter-spacing:0.4px;">What's included</p>
-    {_feature_grid()}
-    <p style="margin:24px 0 0 0;">Talk soon,<br><strong>The Plan To Travel team</strong></p>
-    """
-    return _wrap("We've got your demo request", body)
+    body = (
+        _hero("Demo request received", f"Thanks, {first_name}!", "We've got your demo request for Plan To Travel.")
+        + middle
+        + _steps("What happens next", [
+            ("We confirm your time", "You'll get a calendar invite with the video link."),
+            ("A 30-minute walkthrough", "We show the planner, WhatsApp automation and the agency dashboard on your own use case."),
+            ("Try it with your brand", "Set up your agency, embed the planner and start with free trial credits."),
+        ])
+        + f'<p style="margin:26px 0 6px 0;font:700 15px {_SANS};color:{_INK};">What is Plan To Travel?</p>'
+        + _p(
+            "An AI-powered platform that travel agencies embed on their own website and WhatsApp number. Instead of a static contact form, "
+            "your customers chat with an assistant that searches real flights and hotels, builds a complete day-by-day itinerary, "
+            "and hands qualified, ready-to-book leads straight to your team &mdash; all under your own branding."
+        )
+        + _feature_grid()
+        + _signoff("The Plan To Travel team")
+    )
+    return _wrap(
+        "We've got your demo request", body, tag="Demo", preheader="Your demo request is in — here's what happens next.",
+        reason="You're receiving this email because you requested a Plan To Travel demo.",
+    )
 
 
 _LEAD_SOURCE_LABELS = {
@@ -335,38 +588,47 @@ _LEAD_SOURCE_LABELS = {
 }
 
 
+# --- traveler-facing (sent on an agency's behalf) -------------------------------
+
 def enquiry_confirmation_html(lead: dict, agency: dict, *, package_title: str) -> str:
     """To the traveler — confirms their package enquiry went through (see
     notifications.notify_enquiry_confirmation)."""
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">Thanks, {_esc(lead['name'])}! 🎉</h1>
-    <p style="margin:0 0 4px 0;color:{_INK};">We've got your enquiry about <strong>{_esc(package_title)}</strong>.</p>
-    <p style="margin:0 0 18px 0;color:{_MUTED};">{_esc(agency["name"])} will be in touch shortly &mdash; just reply to this email if you have any questions in the meantime.</p>
-    """
-    return _wrap(f"We've got your enquiry — {agency['name']}", body)
+    name = _esc(str(lead.get("name") or "there").split()[0])
+    body = (
+        _hero("Enquiry received", f"Thanks, {name}!", f"We've got your enquiry about <strong>{_esc(package_title)}</strong>.")
+        + _card([_detail_row("Package", _esc(package_title)), _detail_row("Handled by", _esc(agency["name"]))])
+        + _steps("What happens next", [
+            ("We review your request", f"{_esc(agency['name'])} checks availability and prices for your dates."),
+            ("A travel specialist gets in touch", "Usually by email, phone or WhatsApp, with options tailored to you."),
+            ("You decide", "No obligation — ask for changes until it's exactly right."),
+        ])
+        + _reply_note(agency)
+    )
+    return _wrap(
+        f"We've got your enquiry — {agency['name']}", body, agency=agency, tag="Enquiry",
+        preheader=f"{agency['name']} has your enquiry about {package_title}.", reason=_TRAVELER_REASON,
+    )
 
 
 def booking_payment_confirmation_html(lead: dict, agency: dict, *, booking_reference: str | None, amount: str | None) -> str:
     """To the traveler — a payment receipt for a flight/hotel booking (see
     notifications.notify_booking_payment_confirmation)."""
     rows = []
-    if amount:
-        rows.append(_detail_row("Amount paid", _esc(amount)))
     if booking_reference:
-        rows.append(_detail_row("Booking reference", _esc(booking_reference)))
-    table = (
-        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;margin:14px 0;">{"".join(rows)}</table>'
-        if rows else ""
+        rows.append(_detail_row("Booking reference", f'<strong style="letter-spacing:1px;">{_esc(booking_reference)}</strong>'))
+    rows.append(_detail_row("Booked with", _esc(agency["name"])))
+    name = _esc(str(lead.get("name") or "").split()[0]) if lead.get("name") else ""
+    body = (
+        _hero("Payment receipt", "Payment received", f"{('Thank you, ' + name + '. ') if name else ''}Your booking with <strong>{_esc(agency['name'])}</strong> is confirmed.")
+        + (_kpi("Amount paid", _esc(amount)) if amount else "")
+        + _card(rows)
+        + _callout("Keep your booking reference handy &mdash; you'll need it for check-in, changes or any questions about your trip.", "info")
+        + _reply_note(agency)
     )
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">Payment received ✅</h1>
-    <p style="margin:0 0 4px 0;color:{_INK};">Your booking with <strong>{_esc(agency["name"])}</strong> is confirmed.</p>
-    {table}
-    <p style="margin:18px 0 0 0;font:400 12px Arial,Helvetica,sans-serif;color:{_MUTED};">
-      Questions about your booking? Just reply to this email.
-    </p>
-    """
-    return _wrap(f"Payment received — {agency['name']}", body)
+    return _wrap(
+        f"Payment received — {agency['name']}", body, agency=agency, tag="Receipt",
+        preheader=f"Payment confirmed{(' — ref ' + booking_reference) if booking_reference else ''}.", reason=_TRAVELER_REASON,
+    )
 
 
 def proposal_sent_html(lead: dict, agency: dict, *, proposals: list[dict]) -> str:
@@ -375,47 +637,43 @@ def proposal_sent_html(lead: dict, agency: dict, *, proposals: list[dict]) -> st
     cards = ""
     for p in proposals:
         cards += f"""
-        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;margin:0 0 12px 0;border:1px solid {_BORDER};border-radius:10px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 14px 0;border:1px solid {_BORDER};border-radius:14px;">
           <tr>
-            <td style="padding:14px 16px;">
-              <div style="font:700 13px Arial,Helvetica,sans-serif;color:{_BRAND};text-transform:uppercase;letter-spacing:0.4px;">{_esc(p['label'])}</div>
-              <div style="margin-top:2px;font:700 15px Arial,Helvetica,sans-serif;color:{_INK};">{_esc(p['title'])}</div>
-              <div style="margin-top:4px;font:400 14px Arial,Helvetica,sans-serif;color:{_MUTED};">{_esc(p['currency'])} {p['total_price']:,.2f}</div>
-              <div style="margin-top:10px;">
-                <a href="{_esc(p['pdf_url'])}" target="_blank" style="display:inline-block;padding:9px 18px;font:700 13px Arial,Helvetica,sans-serif;color:#ffffff;background:{_BRAND};text-decoration:none;border-radius:8px;">
-                  View proposal &rarr;
-                </a>
-              </div>
+            <td style="padding:18px 20px;">
+              <div style="font:700 11px {_SANS};letter-spacing:1.4px;text-transform:uppercase;color:{_BRAND};">{_esc(p['label'])}</div>
+              <div style="margin-top:4px;font:400 20px/1.3 {_SERIF};color:{_INK};">{_esc(p['title'])}</div>
+              <div style="margin-top:6px;font:700 16px {_SANS};color:{_INK};">{_esc(p['currency'])} {p['total_price']:,.2f}</div>
+              {_buttons(_button("View proposal", p["pdf_url"]))}
             </td>
           </tr>
         </table>
         """
-    title = "Your trip proposal" if len(proposals) == 1 else "Your trip proposals"
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">{title}</h1>
-    <p style="margin:0 0 18px 0;color:{_MUTED};">{_esc(agency["name"])} put together {"this option" if len(proposals) == 1 else "these options"} for you &mdash; just reply to this email if you have questions.</p>
-    {cards}
-    """
-    return _wrap(f"{title} from {agency['name']}", body)
+    many = len(proposals) != 1
+    title = "Your trip proposals" if many else "Your trip proposal"
+    body = (
+        _hero("Trip proposal", title, f"{_esc(agency['name'])} put together {'these options' if many else 'this option'} for you.")
+        + cards
+        + _reply_note(agency)
+    )
+    return _wrap(
+        f"{title} from {agency['name']}", body, agency=agency, tag="Proposal",
+        preheader=f"{agency['name']} sent you {'trip options' if many else 'a trip option'} to review.", reason=_TRAVELER_REASON,
+    )
 
 
 def itinerary_ready_html(lead: dict, agency: dict, *, pdf_url: str) -> str:
     """To the traveler — a durable link to their itinerary PDF (see
     notifications.notify_itinerary_ready)."""
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">Your itinerary is ready</h1>
-    <p style="margin:0 0 18px 0;color:{_MUTED};">{_esc(agency["name"])} planned this trip for you &mdash; here's a link to keep for your records.</p>
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px 0;">
-      <tr>
-        <td style="border-radius:10px;background:{_BRAND};" align="center">
-          <a href="{_esc(pdf_url)}" target="_blank" style="display:inline-block;padding:11px 22px;font:700 13px Arial,Helvetica,sans-serif;color:#ffffff;text-decoration:none;border-radius:10px;">
-            View your itinerary &rarr;
-          </a>
-        </td>
-      </tr>
-    </table>
-    """
-    return _wrap(f"Your itinerary from {agency['name']}", body)
+    body = (
+        _hero("Your itinerary", "Your itinerary is ready", f"{_esc(agency['name'])} planned this trip for you &mdash; keep this link for your records.")
+        + _buttons(_button("View your itinerary", pdf_url))
+        + _callout("Tip: save the PDF to your phone so you can open it offline while travelling.", "info")
+        + _reply_note(agency)
+    )
+    return _wrap(
+        f"Your itinerary from {agency['name']}", body, agency=agency, tag="Itinerary",
+        preheader="Your day-by-day itinerary is ready to view.", reason=_TRAVELER_REASON,
+    )
 
 
 def custom_proposal_shared_html(proposal: dict, agency: dict, *, share_url: str) -> str:
@@ -425,48 +683,38 @@ def custom_proposal_shared_html(proposal: dict, agency: dict, *, share_url: str)
     the public share page rather than attaching/linking a PDF directly,
     since that page also offers the PDF download alongside the live
     content."""
-    price_line = ""
-    if proposal.get("price") is not None:
-        price_line = f'<p style="margin:0 0 18px 0;font:700 15px Arial,Helvetica,sans-serif;color:{_INK};">{_esc(proposal["currency"])} {float(proposal["price"]):,.2f}</p>'
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">{_esc(proposal["title"])}</h1>
-    <p style="margin:0 0 10px 0;color:{_MUTED};">{_esc(agency["name"])} put together a trip proposal for you{f' — {_esc(proposal["destination"])}' if proposal.get("destination") else ""}.</p>
-    {price_line}
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px 0;">
-      <tr>
-        <td style="border-radius:10px;background:{_BRAND};" align="center">
-          <a href="{_esc(share_url)}" target="_blank" style="display:inline-block;padding:11px 22px;font:700 13px Arial,Helvetica,sans-serif;color:#ffffff;text-decoration:none;border-radius:10px;">
-            View your proposal &rarr;
-          </a>
-        </td>
-      </tr>
-    </table>
-    """
-    return _wrap(f"Your trip proposal from {agency['name']}", body)
+    dest = f" &mdash; {_esc(proposal['destination'])}" if proposal.get("destination") else ""
+    price = _kpi("Proposal total", f"{_esc(proposal['currency'])} {float(proposal['price']):,.2f}") if proposal.get("price") is not None else ""
+    body = (
+        _hero("Trip proposal", _esc(proposal["title"]), f"{_esc(agency['name'])} put together a trip proposal for you{dest}.")
+        + price
+        + _buttons(_button("View your proposal", share_url))
+        + _reply_note(agency)
+    )
+    return _wrap(
+        f"Your trip proposal from {agency['name']}", body, agency=agency, tag="Proposal",
+        preheader=f"{agency['name']} sent you a proposal: {proposal['title']}", reason=_TRAVELER_REASON,
+    )
 
 
 def trip_plan_shared_html(plan: dict, agency: dict, *, share_url: str) -> str:
     """To the traveler — an agency-authored or AI-drafted trip plan (see
     routers/agency.py's send_trip_plan_email), mirroring
     custom_proposal_shared_html above."""
-    price_line = ""
-    if plan.get("total_price") is not None:
-        price_line = f'<p style="margin:0 0 18px 0;font:700 15px Arial,Helvetica,sans-serif;color:{_INK};">{_esc(plan["currency"])} {float(plan["total_price"]):,.2f} estimated total</p>'
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">{_esc(plan["title"])}</h1>
-    <p style="margin:0 0 10px 0;color:{_MUTED};">{_esc(agency["name"])} put together a trip plan for you{f' — {_esc(plan["destination"])}' if plan.get("destination") else ""}.</p>
-    {price_line}
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px 0;">
-      <tr>
-        <td style="border-radius:10px;background:{_BRAND};" align="center">
-          <a href="{_esc(share_url)}" target="_blank" style="display:inline-block;padding:11px 22px;font:700 13px Arial,Helvetica,sans-serif;color:#ffffff;text-decoration:none;border-radius:10px;">
-            View your trip plan &rarr;
-          </a>
-        </td>
-      </tr>
-    </table>
-    """
-    return _wrap(f"Your trip plan from {agency['name']}", body)
+    dest = f" &mdash; {_esc(plan['destination'])}" if plan.get("destination") else ""
+    price = (
+        _kpi("Estimated total", f"{_esc(plan['currency'])} {float(plan['total_price']):,.2f}") if plan.get("total_price") is not None else ""
+    )
+    body = (
+        _hero("Trip plan", _esc(plan["title"]), f"{_esc(agency['name'])} put together a trip plan for you{dest}.")
+        + price
+        + _buttons(_button("View your trip plan", share_url))
+        + _reply_note(agency)
+    )
+    return _wrap(
+        f"Your trip plan from {agency['name']}", body, agency=agency, tag="Trip plan",
+        preheader=f"{agency['name']} sent you a trip plan: {plan['title']}", reason=_TRAVELER_REASON,
+    )
 
 
 def trip_search_followup_html(trip_search: dict, agency: dict, *, continue_url: str) -> str:
@@ -479,21 +727,19 @@ def trip_search_followup_html(trip_search: dict, agency: dict, *, continue_url: 
     up — there's no PDF/share link for an in-progress search the way a
     finished trip plan or custom proposal has one."""
     destination = (trip_search.get("trip_request") or {}).get("destination")
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">Still thinking about your trip{f' to {_esc(destination)}' if destination else ""}?</h1>
-    <p style="margin:0 0 18px 0;color:{_MUTED};">{_esc(agency["name"])} noticed you were planning a trip and wanted to check in — pick up right where you left off, or ask us anything.</p>
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px 0;">
-      <tr>
-        <td style="border-radius:10px;background:{_BRAND};" align="center">
-          <a href="{_esc(continue_url)}" target="_blank" style="display:inline-block;padding:11px 22px;font:700 13px Arial,Helvetica,sans-serif;color:#ffffff;text-decoration:none;border-radius:10px;">
-            Continue planning &rarr;
-          </a>
-        </td>
-      </tr>
-    </table>
-    """
-    return _wrap(f"Still planning your trip? — {agency['name']}", body)
+    headline = f"Still thinking about {_esc(destination)}?" if destination else "Still planning your trip?"
+    body = (
+        _hero("Pick up where you left off", headline, f"{_esc(agency['name'])} noticed you were planning a trip &mdash; your plan is saved, so you can continue in a click.")
+        + _buttons(_button("Continue planning", continue_url))
+        + _reply_note(agency)
+    )
+    return _wrap(
+        f"Still planning your trip? — {agency['name']}", body, agency=agency, tag="Your trip",
+        preheader="Your trip plan is saved — continue anytime.", reason=_TRAVELER_REASON,
+    )
 
+
+# --- agency-facing (platform -> agency) -----------------------------------------
 
 def new_lead_notification_html(lead: dict, agency: dict, *, dashboard_url: str | None) -> str:
     """To the agency itself (lead_notification_email, falling back to
@@ -502,39 +748,29 @@ def new_lead_notification_html(lead: dict, agency: dict, *, dashboard_url: str |
     WhatsApp or the dashboard still finds out right away."""
     rows = [_detail_row("Name", _esc(lead["name"]))]
     if lead.get("email"):
-        rows.append(_detail_row("Email", f'<a href="mailto:{_esc(lead["email"])}" style="color:{_BRAND};">{_esc(lead["email"])}</a>'))
+        rows.append(_detail_row("Email", _mailto(lead["email"])))
     if lead.get("phone"):
         rows.append(_detail_row("Phone", _esc(lead["phone"])))
     rows.append(_detail_row("Source", _esc(_LEAD_SOURCE_LABELS.get(lead.get("source"), lead.get("source") or "Unknown"))))
     if lead.get("notes"):
         rows.append(_detail_row("Details", _esc(lead["notes"]).replace("\n", "<br>")))
 
-    dashboard_section = ""
+    actions = []
     if dashboard_url:
-        dashboard_section = f"""
-        <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0 0 0;">
-          <tr>
-            <td style="border-radius:10px;background:{_BRAND};" align="center">
-              <a href="{_esc(dashboard_url)}" target="_blank" style="display:inline-block;padding:11px 22px;font:700 13px Arial,Helvetica,sans-serif;color:#ffffff;text-decoration:none;border-radius:10px;">
-                View in your dashboard &rarr;
-              </a>
-            </td>
-          </tr>
-        </table>
-        """
+        actions.append(_button("Open in dashboard", dashboard_url))
+    if lead.get("email"):
+        actions.append(_button("Reply by email", f"mailto:{lead['email']}", variant="secondary"))
+    wa = _wa_link(lead["phone"]) if lead.get("phone") else None
+    if wa:
+        actions.append(_button("WhatsApp", wa, variant="secondary"))
 
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">New lead for {_esc(agency["name"])} &#127881;</h1>
-    <p style="margin:0 0 18px 0;color:{_MUTED};">Someone just reached out through your Plan To Travel planner.</p>
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
-      {"".join(rows)}
-    </table>
-    {dashboard_section}
-    <p style="margin:22px 0 0 0;font:400 12px Arial,Helvetica,sans-serif;color:{_MUTED};">
-      You're receiving this because lead email notifications are turned on in your dashboard's Settings page &mdash; you can turn them off or change where they're sent any time.
-    </p>
-    """
-    return _wrap(f"New lead for {agency['name']}", body)
+    body = (
+        _hero("New lead", f"New lead for {_esc(agency['name'])}", "Someone just reached out through your Plan To Travel planner &mdash; the sooner you reply, the better the chance of winning the booking.")
+        + _card(rows)
+        + (_buttons(*actions) if actions else "")
+        + _p("You're receiving this because lead email notifications are turned on in your dashboard's Settings page &mdash; you can turn them off or change where they're sent any time.", muted=True, small=True)
+    )
+    return _wrap(f"New lead for {agency['name']}", body, tag="New lead", preheader=f"{lead['name']} just reached out.", reason=_AGENCY_REASON)
 
 
 def price_alert_lead_html(alert: dict, agency: dict, *, what: str) -> str:
@@ -542,51 +778,89 @@ def price_alert_lead_html(alert: dict, agency: dict, *, what: str) -> str:
     gets cheaper; a prospect-interest signal worth a direct follow-up,
     same spirit as new_lead_notification_html but for a different capture
     point (see notifications.notify_price_alert_lead)."""
-    rows = [
-        _detail_row("Looking for", _esc(what)),
-        _detail_row("Email", f'<a href="mailto:{_esc(alert["email"])}" style="color:{_BRAND};">{_esc(alert["email"])}</a>'),
-    ]
+    rows = [_detail_row("Looking for", _esc(what)), _detail_row("Email", _mailto(alert["email"]))]
     if alert.get("phone"):
         rows.append(_detail_row("Phone", _esc(alert["phone"])))
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">New price-alert lead for {_esc(agency["name"])}</h1>
-    <p style="margin:0 0 18px 0;color:{_MUTED};">A traveler on your planner asked to be notified if their trip gets cheaper &mdash; worth a direct follow-up.</p>
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
-      {"".join(rows)}
-    </table>
-    <p style="margin:22px 0 0 0;font:400 12px Arial,Helvetica,sans-serif;color:{_MUTED};">
-      You're receiving this because lead email notifications are turned on in your dashboard's Settings page &mdash; you can turn them off or change where they're sent any time.
-    </p>
-    """
-    return _wrap(f"New price-alert lead for {agency['name']}", body)
+    actions = [_button("Reply by email", f"mailto:{alert['email']}")]
+    wa = _wa_link(alert["phone"]) if alert.get("phone") else None
+    if wa:
+        actions.append(_button("WhatsApp", wa, variant="secondary"))
+    body = (
+        _hero("Price alert", f"New price-alert lead for {_esc(agency['name'])}", "A traveler on your planner asked to be notified if their trip gets cheaper &mdash; a warm prospect worth a direct follow-up.")
+        + _card(rows)
+        + _buttons(*actions)
+        + _p("You're receiving this because lead email notifications are turned on in your dashboard's Settings page &mdash; you can turn them off or change where they're sent any time.", muted=True, small=True)
+    )
+    return _wrap(f"New price-alert lead for {agency['name']}", body, tag="Price alert", preheader=f"A traveler is watching: {what}", reason=_AGENCY_REASON)
 
 
 def invoice_paid_html(invoice: dict, agency: dict) -> str:
     """To the agency — a receipt confirming their own plan/credit-pack
     payment went through (see notifications.notify_invoice_paid). Not a
     lead notification — always sent, never gated by notify_new_leads."""
-    rows = [
-        _detail_row("Invoice", f'#{invoice["id"]} &mdash; {_esc(invoice["description"])}'),
-        _detail_row("Amount", _money(invoice["amount_cents"], invoice["currency"])),
-    ]
+    rows = [_detail_row("Invoice", f'#{invoice["id"]} &mdash; {_esc(invoice["description"])}')]
     if invoice.get("plan_name"):
         rows.append(_detail_row("Plan", _esc(invoice["plan_name"])))
     if invoice.get("credits"):
-        rows.append(_detail_row("Credits added", str(invoice["credits"])))
+        rows.append(_detail_row("Credits added", f'<strong>+{_esc(invoice["credits"])}</strong>'))
     if invoice.get("payment_gateway"):
-        rows.append(_detail_row("Paid via", _esc(invoice["payment_gateway"].capitalize())))
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">Payment received</h1>
-    <p style="margin:0 0 18px 0;color:{_MUTED};">Thanks &mdash; we've received your payment and your account has been updated.</p>
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
-      {"".join(rows)}
-    </table>
-    <p style="margin:18px 0 0 0;font:400 12px Arial,Helvetica,sans-serif;color:{_MUTED};">
-      Questions about this? Just reply to this email.
-    </p>
-    """
-    return _wrap("Payment received", body)
+        rows.append(_detail_row("Paid via", _esc(str(invoice["payment_gateway"]).capitalize())))
+    body = (
+        _hero("Payment receipt", "Payment received", f"Thank you &mdash; we've received your payment and updated {_esc(agency['name'])}'s account.")
+        + _kpi("Amount paid", _money(invoice["amount_cents"], invoice["currency"]))
+        + _card(rows)
+        + _buttons(_button("View billing", f"{_base_url()}/agency/billing"))
+        + _p("Questions about this? Just reply to this email.", muted=True, small=True)
+    )
+    return _wrap("Payment received", body, tag="Receipt", preheader=f"We received {_money(invoice['amount_cents'], invoice['currency'])}.", reason=_AGENCY_REASON)
 
+
+def agency_signup_received_html(agency: dict) -> str:
+    """To the new agency's owner — acknowledges the signup while it waits
+    for approval, so they aren't left wondering whether it worked."""
+    body = (
+        _hero("Application received", f"Welcome, {_esc(agency['name'])}", "Thanks for signing up for Plan To Travel. Your account is waiting for a quick review by our team.")
+        + _callout("Your account is <strong>pending approval</strong>. You'll get another email as soon as it's active &mdash; usually within one business day.", "info")
+        + _steps("What happens next", [
+            ("We review your agency", "A quick check that everything looks right."),
+            ("Your account goes live", "You'll receive trial credits to try the AI planner."),
+            ("Embed it on your site", "Copy one snippet, add your branding and start capturing leads."),
+        ])
+        + _p("Need to change something on your application? Just reply to this email.", muted=True, small=True)
+        + _signoff("The Plan To Travel team")
+    )
+    return _wrap("We've received your application", body, tag="Welcome", preheader="Your agency application is in review.", reason=_AGENCY_REASON)
+
+
+def agency_approved_html(agency: dict, *, trial_credits: int | None = None) -> str:
+    """To the agency owner — the account was approved and is live."""
+    credits_line = f" We've added <strong>{trial_credits} free trial credits</strong> so you can start straight away." if trial_credits else ""
+    body = (
+        _hero("You're approved", f"{_esc(agency['name'])} is live", f"Your Plan To Travel account has been approved.{credits_line}")
+        + _buttons(_button("Open your dashboard", f"{_base_url()}/agency"))
+        + _steps("Get set up in minutes", [
+            ("Add your branding", "Logo, colours and contact details under Embed &amp; branding."),
+            ("Embed the planner", "Paste one snippet on your website, or share your planner link."),
+            ("Connect WhatsApp (optional)", "Capture and qualify leads around the clock."),
+        ])
+        + _p("We're here if you need a hand &mdash; just reply to this email.", muted=True, small=True)
+        + _signoff("The Plan To Travel team")
+    )
+    return _wrap("Your agency account is approved", body, tag="Approved", preheader="Your agency is live on Plan To Travel.", reason=_AGENCY_REASON)
+
+
+def password_changed_html(name: str, *, when: str) -> str:
+    """Security notice after a password change — if it wasn't them, they
+    need to know immediately."""
+    body = (
+        _hero("Security notice", "Your password was changed", f"Hi {_esc(name)}, the password on your Plan To Travel account was changed on {_esc(when)}.")
+        + _callout("If this was you, there's nothing more to do.", "success")
+        + _callout("<strong>If it wasn't you</strong>, reply to this email right away so we can secure your account.", "danger")
+    )
+    return _wrap("Your password was changed", body, tag="Security", preheader="Your Plan To Travel password was changed.", reason=_AGENCY_REASON)
+
+
+# --- platform-team notifications ------------------------------------------------
 
 def refund_requested_admin_html(request: dict, agency: dict, *, large: bool = False) -> str:
     """To the platform team — a new refund request needs a decision.
@@ -595,26 +869,18 @@ def refund_requested_admin_html(request: dict, agency: dict, *, large: bool = Fa
     rows = [
         _detail_row("Agency", _esc(agency["name"])),
         _detail_row("Invoice", f'#{request["invoice_id"]} &mdash; {_esc(request["invoice_description"])}'),
-        _detail_row("Requested net refund", _money(request["net_refund_cents"], request["invoice_currency"])),
-        _detail_row("Credits clawback", str(request["credits_clawback"])),
+        _detail_row("Net refund", _money(request["net_refund_cents"], request["invoice_currency"])),
+        _detail_row("Credits clawback", _esc(request["credits_clawback"])),
         _detail_row("Reason", _esc(request["reason"]).replace("\n", "<br>")),
     ]
-    flag = (
-        f'<p style="margin:0 0 14px 0;padding:8px 12px;background:#fff4e5;border-radius:8px;font:700 13px Arial,Helvetica,sans-serif;color:#92400e;">⚠️ Large refund — review promptly</p>'
-        if large else ""
+    flag = _callout("<strong>Large refund</strong> &mdash; review promptly.", "warn") if large else ""
+    body = (
+        _hero("Refund request", "New refund request", f"{_esc(agency['name'])} is asking to refund invoice #{request['invoice_id']}.")
+        + flag
+        + _card(rows)
+        + _buttons(_button("Review in Refunds", f"{_base_url()}/admin/refunds"))
     )
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">New refund request</h1>
-    <p style="margin:0 0 14px 0;color:{_MUTED};">{_esc(agency["name"])} is asking to refund invoice #{request["invoice_id"]}.</p>
-    {flag}
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
-      {"".join(rows)}
-    </table>
-    <p style="margin:18px 0 0 0;font:400 13px Arial,Helvetica,sans-serif;color:{_MUTED};">
-      Review and approve or reject it from Refunds in your Super Admin dashboard.
-    </p>
-    """
-    return _wrap("New refund request", body)
+    return _wrap("New refund request", body, tag="Internal", preheader=f"{agency['name']} requested a refund.", reason=_TEAM_REASON)
 
 
 def whatsapp_setup_requested_admin_html(request: dict) -> str:
@@ -623,41 +889,28 @@ def whatsapp_setup_requested_admin_html(request: dict) -> str:
     rows = [_detail_row("Agency", _esc(request["agency_name"]))]
     if request.get("note"):
         rows.append(_detail_row("Note", _esc(request["note"]).replace("\n", "<br>")))
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">WhatsApp setup requested</h1>
-    <p style="margin:0 0 18px 0;color:{_MUTED};">{_esc(request["agency_name"])} asked to have their WhatsApp number connected.</p>
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
-      {"".join(rows)}
-    </table>
-    <p style="margin:18px 0 0 0;font:400 13px Arial,Helvetica,sans-serif;color:{_MUTED};">
-      Connect it from Agencies &rarr; this agency &rarr; WhatsApp in your Super Admin dashboard.
-    </p>
-    """
-    return _wrap("WhatsApp setup requested", body)
+    body = (
+        _hero("WhatsApp", "WhatsApp setup requested", f"{_esc(request['agency_name'])} asked to have their WhatsApp number connected.")
+        + _card(rows)
+        + _buttons(_button("Open agencies", f"{_base_url()}/admin/agencies"))
+    )
+    return _wrap("WhatsApp setup requested", body, tag="Internal", preheader=f"{request['agency_name']} wants WhatsApp connected.", reason=_TEAM_REASON)
 
 
 def agency_signup_admin_html(agency: dict) -> str:
     """To the platform team — a brand-new agency self-registered and is
     awaiting approval (see notifications.notify_agency_signup)."""
-    rows = [
-        _detail_row("Agency", _esc(agency["name"])),
-        _detail_row("Contact", f'<a href="mailto:{_esc(agency["contact_email"])}" style="color:{_BRAND};">{_esc(agency["contact_email"])}</a>'),
-    ]
+    rows = [_detail_row("Agency", _esc(agency["name"])), _detail_row("Contact", _mailto(agency["contact_email"]))]
     if agency.get("contact_phone"):
         rows.append(_detail_row("Phone", _esc(agency["contact_phone"])))
     if agency.get("website"):
         rows.append(_detail_row("Website", _esc(agency["website"])))
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">New agency signup</h1>
-    <p style="margin:0 0 18px 0;color:{_MUTED};">{_esc(agency["name"])} just signed up and is sitting in &ldquo;pending&rdquo; status, awaiting approval.</p>
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
-      {"".join(rows)}
-    </table>
-    <p style="margin:18px 0 0 0;font:400 13px Arial,Helvetica,sans-serif;color:{_MUTED};">
-      Review and approve it from Agencies in your Super Admin dashboard.
-    </p>
-    """
-    return _wrap("New agency signup", body)
+    body = (
+        _hero("New signup", "New agency signup", f"{_esc(agency['name'])} just signed up and is waiting in &ldquo;pending&rdquo; for approval.")
+        + _card(rows)
+        + _buttons(_button("Review agencies", f"{_base_url()}/admin/agencies"))
+    )
+    return _wrap("New agency signup", body, tag="Internal", preheader=f"{agency['name']} is awaiting approval.", reason=_TEAM_REASON)
 
 
 def package_submitted_admin_html(package: dict, agency: dict) -> str:
@@ -668,18 +921,13 @@ def package_submitted_admin_html(package: dict, agency: dict) -> str:
         _detail_row("Package", f'{_esc(package["title"])} &mdash; {_esc(package["destination"])}'),
     ]
     if package.get("duration_days"):
-        rows.append(_detail_row("Duration", f'{package["duration_days"]} days'))
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">Package awaiting review</h1>
-    <p style="margin:0 0 18px 0;color:{_MUTED};">{_esc(agency["name"])} submitted a package for review.</p>
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
-      {"".join(rows)}
-    </table>
-    <p style="margin:18px 0 0 0;font:400 13px Arial,Helvetica,sans-serif;color:{_MUTED};">
-      Review, approve, or reject it from Packages in your Super Admin dashboard.
-    </p>
-    """
-    return _wrap("Package awaiting review", body)
+        rows.append(_detail_row("Duration", f'{_esc(package["duration_days"])} days'))
+    body = (
+        _hero("Package review", "Package awaiting review", f"{_esc(agency['name'])} submitted a package for review.")
+        + _card(rows)
+        + _buttons(_button("Review packages", f"{_base_url()}/admin/packages"))
+    )
+    return _wrap("Package awaiting review", body, tag="Internal", preheader=f"{agency['name']} submitted a package.", reason=_TEAM_REASON)
 
 
 def booking_fulfillment_failed_admin_html(order_request: dict, agency_name: str, *, error: str) -> str:
@@ -692,14 +940,17 @@ def booking_fulfillment_failed_admin_html(order_request: dict, agency_name: str,
         _detail_row("Amount charged", _money(int(round(float(order_request["total_amount"]) * 100)), order_request["currency"])),
         _detail_row("Error", _esc(error)),
     ]
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:#b91c1c;">⚠️ Booking failed after payment</h1>
-    <p style="margin:0 0 14px 0;color:{_INK};">A traveler's card was charged, but the real flight order could not be created. This needs manual follow-up right away — either retry the booking or refund the traveler.</p>
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;">
-      {"".join(rows)}
-    </table>
-    """
-    return _wrap("Booking failed after payment", body)
+    body = (
+        _hero("Urgent", "Booking failed after payment")
+        + _callout(
+            "A traveler's card was charged, but the real flight order could not be created. "
+            "This needs manual follow-up right away &mdash; either retry the booking or refund the traveler.",
+            "danger",
+        )
+        + _card(rows)
+        + _buttons(_button("Open bookings", f"{_base_url()}/admin/bookings"))
+    )
+    return _wrap("Booking failed after payment", body, tag="Urgent", preheader="A paid booking could not be fulfilled.", reason=_TEAM_REASON)
 
 
 def refund_status_html(request: dict, agency: dict, *, status: str) -> str:
@@ -733,40 +984,38 @@ def refund_status_html(request: dict, agency: dict, *, status: str) -> str:
     if status in copy:
         title, intro, outro = copy[status]
         gateway_note = _gateway_confirmation_note(request) if status == "refunded" else ""
-        body = f"""
-        <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">{title}</h1>
-        <p style="margin:0 0 4px 0;color:{_INK};">{intro}</p>
-        {_refund_breakdown_table(request)}
-        <p style="margin:12px 0 0 0;color:{_INK};">{outro}</p>
-        {gateway_note}
-        <p style="margin:18px 0 0 0;font:400 12px Arial,Helvetica,sans-serif;color:{_MUTED};">
-          Questions about this? Just reply to this email.
-        </p>
-        """
-        return _wrap(title, body)
+        body = (
+            _hero("Refund", title, intro)
+            + _refund_breakdown_table(request)
+            + _p(outro)
+            + gateway_note
+            + _p("Questions about this? Just reply to this email.", muted=True, small=True)
+        )
+        return _wrap(title, body, tag="Refund", preheader=title, reason=_AGENCY_REASON)
 
     terminal_copy = {
         "rejected": (
             f"Your refund request for invoice #{request['invoice_id']} was declined",
             _esc(request["review_note"]) if request.get("review_note") else "Our team reviewed your request and wasn't able to approve it this time.",
+            "warn",
         ),
         "failed": (
             f"We couldn't process your refund for invoice #{request['invoice_id']}",
             "Your payment provider didn't complete this refund. Nothing has changed on your account "
             "&mdash; no credits were removed and your invoice is still marked paid. Our team will follow up shortly.",
+            "danger",
         ),
         "cancelled": (
             f"Your refund request for invoice #{request['invoice_id']} was cancelled",
             "Our team has cancelled this refund request. Nothing has changed on your account "
             "&mdash; no credits were removed and your invoice is still marked paid. Contact us if you have questions.",
+            "info",
         ),
     }
-    title, extra = terminal_copy[status]
-    body = f"""
-    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">{title}</h1>
-    <p style="margin:0 0 18px 0;color:{_INK};">{extra}</p>
-    <p style="margin:18px 0 0 0;font:400 12px Arial,Helvetica,sans-serif;color:{_MUTED};">
-      Questions about this? Just reply to this email.
-    </p>
-    """
-    return _wrap(title, body)
+    title, extra, tone = terminal_copy[status]
+    body = (
+        _hero("Refund", title)
+        + _callout(extra, tone)
+        + _p("Questions about this? Just reply to this email.", muted=True, small=True)
+    )
+    return _wrap(title, body, tag="Refund", preheader=title, reason=_AGENCY_REASON)

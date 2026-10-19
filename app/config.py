@@ -303,6 +303,13 @@ class Settings(BaseSettings):
     smtp_username: str = ""
     smtp_password: str = ""
     smtp_from_email: str = ""
+    # Email branding. EMAIL_LOGO_URL: a hosted PNG/JPG (email clients block
+    # SVG) shown in every email header instead of the built-in badge — set it
+    # once the production domain serves the logo. EMAIL_SUPPORT_EMAIL is the
+    # "need help?" address in platform emails (falls back to smtp_from_email).
+    email_logo_url: str = ""
+    email_support_email: str = ""
+    email_company_address: str = "Plan To Travel · Dubai, United Arab Emirates"
     # Defaults to super_admin_email if left blank (see resolved_demo_notify_email).
     demo_request_notify_email: str = ""
     # E.164, e.g. +971501234567 — the admin's own WhatsApp number to notify.
