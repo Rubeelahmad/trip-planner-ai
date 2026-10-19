@@ -44,7 +44,9 @@ How the traveller portal, agency dashboards and marketing pages stay visually co
 | `TripBanner` | `components/portal/search/bookingFlowShared.tsx` | route + date + traveller + class chips |
 
 ## Navigation icons
-Each header tab has a gradient tile (`NavGlyph` in `components/Header.tsx`): planner mark for "Plan with AI", blue plane, amber→rose bed, green box, orange flame. Unicode emoji are deliberately not used — they render differently per OS.
+On desktop the header is one segmented pill bar: quiet muted text and a thin line icon per tab, with the active tab shown as a soft brand-tinted pill (not a solid block). Below `lg` there is no horizontal strip: a menu button opens a full-height sheet (`MobileMenu` in `components/Header.tsx`, portalled to `<body>`) with a gradient glyph tile per destination — planner mark for "Plan with AI", blue plane, amber→rose bed, green box, orange flame — plus For agencies, Sign in, language and theme. The sheet closes on navigation, Escape or backdrop tap. Unicode emoji are deliberately not used — they render differently per OS.
+
+Scrollbars are global: 5px, brand-coloured thumb, transparent track (see `globals.css`).
 
 ## Accessibility
 Decorative art is `aria-hidden`; icon-only buttons have labels; popovers close on Escape/outside click; reduced-motion disables auto-scrolling marquees and tours. Contrast of hero text relies on the `shade` overlay — check it when adding a scene.

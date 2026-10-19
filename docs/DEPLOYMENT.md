@@ -101,6 +101,14 @@ Which gateway handles new agency plan checkouts is a live admin toggle (Super Ad
 | `S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`, `S3_PUBLIC_BASE_URL` | empty | If s3 | All five are needed (`storage_enabled`). Otherwise storage falls back to local disk. |
 | `S3_REGION` | `auto` | No | |
 | `MAX_UPLOAD_MB` | `15` | No | |
+| `LEGACY_TOOLS_ENABLED` | unset | No | `/plan-trip`, `/tools/*`, `/mcp`. Unset = on in development, off in production. |
+| `TRUST_PROXY_HEADERS` | `false` | Behind a proxy | Honour `X-Forwarded-For` (last entry) for rate limiting. Only behind a proxy that overwrites it. |
+| `TRUSTED_HOSTS` | empty | **Prod** | Accepted `Host` headers; production start-up fails if empty. |
+| `MAX_REQUEST_BODY_MB` | `20` | No | Requests above this get 413 before being buffered. |
+| `RATE_LIMIT_ENABLED` / `RATE_LIMIT_MULTIPLIER` / `RATE_LIMIT_BAN_SECONDS` | `true` / `1.0` / `600` | No | Global per-IP API limiter ([app/platform/ratelimit.py](../app/platform/ratelimit.py)); Redis-backed when `REDIS_URL` is set. |
+| `MAX_BOOKING_AMOUNT` | `100000` | No | Ceiling on one online booking charge. |
+| `DB_POOL_MIN_SIZE` / `DB_POOL_MAX_SIZE` | `2` / `10` | No | Postgres pool size. |
+| `DB_STATEMENT_TIMEOUT_MS` | `60000` | No | Per-statement ceiling (schema bootstrap and the popular-counts backfill are exempt). |
 
 ### WhatsApp
 
@@ -220,7 +228,7 @@ docker compose exec -T db pg_restore -U trip_planner_app -d trip_planner --clean
 | Per-thread chat locks | `_thread_locks` in [app/agents/runner.py](../app/agents/runner.py) | Postgres advisory lock or Redis lock. |
 | WebSocket fan-out | [app/platform/ws_manager.py](../app/platform/ws_manager.py) | Redis pub/sub (or LISTEN/NOTIFY). |
 | Lead upsert lock | `_lead_upsert_lock` in [app/db/repository.py](../app/db/repository.py) | Advisory lock. |
-| Rate limiters | `SlidingWindowLimiter` in [app/platform/deps.py](../app/platform/deps.py) | Redis-backed counters. Each instance otherwise keeps its own counts. |
+| Rate limiters | [app/platform/ratelimit.py](../app/platform/ratelimit.py) (global) and the per-endpoint `SlidingWindowLimiter`s | The global limiter shares counters through Redis when `REDIS_URL` is set; set it for 2+ instances. The per-endpoint limiters are still per process. |
 | Local file storage | `uploads/` | `STORAGE_PROVIDER=s3`. |
 | Background loops | `app/main.py` lifespan | The warm path takes a Redis lock (`acquire_lock`); the WhatsApp sweep has no cross-process guard found in code. |
 
@@ -234,6 +242,7 @@ Redis itself is optional but strongly advised: without it every Popular Searches
 - [ ] Postgres password changed from the compose default; 5432 and 6379 not exposed publicly.
 - [ ] `CORS_ALLOW_ORIGINS`, `FRONTEND_BASE_URL`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SITE_URL` all use https domains; frontend rebuilt after changing them.
 - [ ] `STORAGE_PROVIDER=s3` (or a persistent volume) and `S3_*` set.
+- [ ] **Rate limiting behind the proxy (do this at go-live):** set `TRUST_PROXY_HEADERS=true` so limits are per visitor, not one shared limit for the proxy's IP, and make sure the backend port is reachable only through the proxy (otherwise clients can spoof `X-Forwarded-For` and bypass limits). The proxy must append the real client IP to `X-Forwarded-For` (nginx `proxy_add_x_forwarded_for`; Caddy does this by default). Behind Cloudflare, add `CF-Connecting-IP` support first. Check: from two different networks, `X-RateLimit-Remaining` should count down independently.
 - [ ] `REDIS_URL` set and "Redis cache connected" seen in the startup log.
 - [ ] LLM key set (`GROQ_API_KEY` and/or `OPENAI_API_KEY`).
 - [ ] `DUFFEL_API_KEY` is a live key, or mock data is accepted. Duffel Stays returns 403 until access is approved, so hotels use the mock fallback with no code change needed once granted.

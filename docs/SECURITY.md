@@ -150,6 +150,27 @@ I grepped `logger.*` calls in `app/`. No call logs passwords, JWTs or API keys. 
 
 ## Known gaps and recommendations
 
+### Status after the hardening pass (2026-10-19)
+
+| Gap | Status |
+|---|---|
+| G1 | Fixed — legacy routes are 404 in production unless `LEGACY_TOOLS_ENABLED=true`, always rate limited, and `/mcp` is only mounted when they are on. |
+| G2 | Fixed — in production a channel without a stored app secret drops unsigned messages; webhook logs no longer include payloads. |
+| G3 | Fixed — passport number/expiry/country and date of birth are Fernet-encrypted at rest and purged once the Duffel order exists. |
+| G4 | Fixed — a global limiter ([ratelimit.py](../app/platform/ratelimit.py)) covers every HTTP route by class (login and signup 10/min, password change/reset 10/min, AI chat turns 30/min, bookings and hold payments 15/min, billing checkout 15/min, public writes 40/min, public reads 500/min, dashboards 300/min, WhatsApp webhook 500/min, Stripe/Paddle webhooks 120/min, all routes combined 1000/min), shares counters through Redis when configured, returns 429 with `Retry-After`, and bans clients that keep hitting limits for 10 minutes. `TRUST_PROXY_HEADERS` makes it use the proxy-appended client IP. Without Redis it is per process. |
+| G5 | Partly fixed — security headers and `frame-ancestors 'none'` on dashboard routes ship in `next.config.ts`. No strict script CSP; tokens still in `localStorage`. |
+| G6 | Fixed — external fetches resolve and block non-public addresses, don't follow redirects, and cap at 10 MB. |
+| G7 | Fixed — uploads are validated by magic bytes, `uploads/` is gitignored and untracked. Body size is capped by middleware. |
+| G8 | Fixed — 5-minute timestamp tolerance, decode errors handled. |
+| G9 | Fixed — production start-up fails on localhost CORS/frontend URL, missing encryption key, webhook secrets or `TRUSTED_HOSTS`. |
+| G11 | Fixed — a redaction filter masks emails, phone numbers and credentials in all log lines. |
+| G12 | Partly fixed — minimum 10 characters, common and low-variety passwords rejected. No MFA or reset flow yet. |
+| G14 | Fixed — explicit CORS methods/headers, `TrustedHostMiddleware`, response security headers. |
+
+New controls: [payment_guards.py](../app/platform/payment_guards.py) (amount bounds, currency allowlist, underpayment check before ticketing, per-IP and per-email checkout limits), [hardening.py](../app/platform/hardening.py), AI guardrails (Unicode-normalised injection checks, secret redaction, third-party tool data sanitised, output stripped of markdown images, raw HTML, non-https links and credentials). Remaining open: G10, G13, G15, MFA, a strict script CSP. Set `REDIS_URL` in production so limits are shared across instances.
+
+The table below is the original audit, kept for the evidence trail.
+
 Severity is my judgement from the code only.
 
 | # | Severity | Gap | Evidence | Suggested fix |
@@ -177,11 +198,11 @@ Severity is my judgement from the code only.
 - [ ] `WHATSAPP_TOKEN_ENCRYPTION_KEY` generated and backed up. Every WhatsApp channel has an app secret stored (G2).
 - [ ] Stripe and Paddle webhook secrets set and endpoints reachable over HTTPS. Switch `PADDLE_ENVIRONMENT` to production deliberately.
 - [ ] Change or unset `SUPER_ADMIN_PASSWORD` after the first boot. Confirm `.env` is not committed.
-- [ ] Decide on `/plan-trip`, `/tools/*` and `/mcp` (G1).
-- [ ] Decide passport-data encryption or retention (G3).
+- [x] `/plan-trip`, `/tools/*` and `/mcp` are off in production by default (G1); leave `LEGACY_TOOLS_ENABLED` unset.
+- [x] Passenger identity data is encrypted and purged after ticketing (G3) — needs `WHATSAPP_TOKEN_ENCRYPTION_KEY`.
 - [ ] Run behind TLS with proxy headers configured. Rate limiter backed by Redis if more than one instance (G4).
 - [ ] Switch `STORAGE_PROVIDER` to `s3`. Remove `uploads/` from git (G7).
-- [ ] Add CSP, HSTS and the other security headers at the proxy or in `next.config.ts` (G5, G14).
+- [x] Security headers ship in the API and `next.config.ts`; add a strict script CSP at the proxy if wanted (G5).
 - [ ] Postgres and Redis not publicly exposed. Backups taken. `activity_events` retention agreed.
 - [ ] Dependency audit (`pip-audit`, `npm audit`) run. Not found in code: no automated check exists today.
 - [ ] Log shipping reviewed for PII (G11).

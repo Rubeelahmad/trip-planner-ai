@@ -6,6 +6,66 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-10-19 (cont. 11) — Premium header + mobile menu, WhatsApp trip styles, agency use cases
+
+**Header.** Desktop tabs are now a quiet segmented bar with a soft brand-tinted active pill
+(the old solid white/black active block and gradient tiles made it look congested); labels
+are smaller and medium weight. Phones and tablets lose the horizontal tab strip: a menu
+button opens a full-height sheet with gradient glyph tiles, For agencies / Sign in and the
+language and theme toggles.
+
+**WhatsApp.** Greeting now says what the planner does. "Plan a new trip" with no trip
+details sends the same eight trip-style cards as the web planner as a list menu, asks for
+destination/dates/travellers (or "surprise me"), and tailors the AI turn to the style
+(`whatsapp_conversations.style_stage`). Verified with a simulated conversation against the
+real handler and database (Meta senders stubbed): greeting menu, styles menu, style choice,
+email question, then real Duffel flight options.
+
+**Agency planner.** The empty state of the agency AI planner (Trip plans and Proposals) now
+offers eight agency use cases — honeymoon, family, corporate and MICE, group tours, Umrah
+and pilgrimage, student and educational, luxury and VIP, city breaks — each with a ready
+client brief, EN and AR.
+
+---
+
+## 2026-10-19 (cont. 10) — Security hardening, AI/payment guardrails, query indexes, modal redesign
+
+**Why.** The documentation audit (docs/SECURITY.md) listed unauthenticated paid endpoints,
+plaintext passport data, an optional webhook signature and no payment amount check. Fixed
+them rather than leave a known-gap list.
+
+**Security.** Response security headers, request-body cap, explicit CORS and `TRUSTED_HOSTS`,
+log redaction, production start-up gate (`hardening.production_config_problems`), legacy
+`/plan-trip`, `/tools/*`, `/mcp` off in production and rate limited, Paddle replay window,
+WhatsApp unsigned messages dropped in production, SSRF guard + size cap on server-side
+fetches, upload magic-byte checks, `uploads/` untracked, passenger identity fields encrypted
+at rest and purged after ticketing, password policy (10+, common list), passenger field
+validation, `X-Forwarded-For` only when `TRUST_PROXY_HEADERS`.
+
+**Payment guardrails.** `payment_guards.py`: currency allowlist and amount bounds on every
+checkout, webhook underpayment/currency-mismatch blocks ticketing and alerts the team,
+per-IP/per-email checkout attempt limits.
+
+**AI guardrails.** Input normalised (NFKC, invisible characters) before injection checks,
+broader patterns, pasted secrets redacted; third-party tool data sanitised before it reaches
+the model; itinerary output stripped of markdown images, raw HTML, non-https links and
+credential-shaped strings.
+
+**Database.** Indexes for `flight_order_requests` (lead, agency+status, holds), ledger by
+order, WhatsApp conversation by lead/thread, leads by agency+status; pool size and
+statement timeout configurable (bootstrap/backfill exempt).
+
+**UI.** Shared `Modal` redesigned (icon tile, brand accent line, blurred backdrop, entrance
+animation, tinted footer, full-width mobile buttons), form fields taller with focus rings,
+lead-capture modal rebuilt with icon fields and a privacy line.
+
+**Rate limiting.** Global per-client limiter middleware (`app/platform/ratelimit.py`) on every HTTP route, by route class, Redis-backed with in-process fallback, 429 + `Retry-After`, flood cap, and a 10-minute ban for repeat offenders. Sits inside CORS so browsers can read the 429. Tunable with `RATE_LIMIT_MULTIPLIER`. Limits (per client per minute): login/signup 10, password 10, AI turns 30, bookings 15, billing checkout 15, public writes 40, public reads 500, dashboards 300, WhatsApp webhook 500, Stripe/Paddle webhooks 120, all routes 1000. Scrollbars are now thin brand-coloured with a transparent track app-wide.
+
+**Deploy note.** Production now refuses to start without `TRUSTED_HOSTS`, an https
+`FRONTEND_BASE_URL`, real CORS origins and `WHATSAPP_TOKEN_ENCRYPTION_KEY`.
+
+---
+
 ## 2026-10-19 (cont. 9) — Documentation set, AGENTS.md, link checker
 
 **Docs.** Full evidence-based documentation under `docs/` (index, quick start, setup,
