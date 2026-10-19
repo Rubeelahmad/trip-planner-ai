@@ -37,9 +37,17 @@ _OUT_OF_CREDITS_REPLY = {
 }
 
 
-async def _record_event_best_effort(event_type: str, **kwargs) -> None:
+async def _record_event_best_effort(event_type: str, *, internal: bool = False, **kwargs) -> None:
     # Analytics must never break a traveler's turn — credit *charges* are
     # not routed through here (those are awaited and checked directly).
+    # `internal=True` (an agency admin's own AI chat planner, see
+    # routers/agency_planner.py) no-ops entirely — this is the ONLY gate
+    # keeping an agency's own internal usage out of their Visitors tab/
+    # funnel counts, which otherwise read purely from activity_events with
+    # no way to tell a synthetic "agencyuser-<id>" apart from a real
+    # visitor once it's hashed into visitor_ref.
+    if internal:
+        return
     try:
         await platform_repo.record_billable_event(event_type, cost=0, **kwargs)
     except Exception:  # noqa: BLE001
@@ -103,13 +111,14 @@ async def astream_turn(
     client_ip: str | None = None,
     language: str | None = None,
     skip_user_message_record: bool = False,
+    internal: bool = False,
 ) -> AsyncIterator[dict]:
     lock = await _get_thread_lock(thread_id)
     async with lock:
         async for event in _astream_turn_locked(
             thread_id, message=message, resume_value=resume_value,
             agency_id=agency_id, visitor_id=visitor_id, client_ip=client_ip, language=language,
-            skip_user_message_record=skip_user_message_record,
+            skip_user_message_record=skip_user_message_record, internal=internal,
         ):
             yield event
 
@@ -124,6 +133,7 @@ async def _astream_turn_locked(
     client_ip: str | None = None,
     language: str | None = None,
     skip_user_message_record: bool = False,
+    internal: bool = False,
 ) -> AsyncIterator[dict]:
     """Yields `{"type": "step", ...}` progress events followed by exactly one
     `{"type": "final", ...}` event describing the turn's outcome.
@@ -137,7 +147,13 @@ async def _astream_turn_locked(
     `agency_id` is the tenant whose widget this thread lives on (None for
     the platform's own site): each new trip message that passes the
     guardrails costs that agency `credit_cost_trip_search` credits,
-    refunded if the graph run then fails."""
+    refunded if the graph run then fails.
+
+    `internal` marks an agency admin's own AI chat planner session (see
+    routers/agency_planner.py) — credits still charge the same real cost,
+    but no `activity_events` row is recorded for it (see
+    `_record_event_best_effort`), so it never shows up as a phantom
+    visitor in that agency's own Visitors tab or funnel counts."""
     graph = get_graph()
     credits_charged = 0
     config = {"configurable": {"thread_id": thread_id}}
@@ -191,7 +207,7 @@ async def _astream_turn_locked(
                     if balance is None:
                         await repository.add_message(thread_id, "assistant", _OUT_OF_CREDITS_REPLY[lang])
                         await _record_event_best_effort(
-                            "search_blocked_no_credits", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id,
+                            "search_blocked_no_credits", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id, internal=internal,
                         )
                         yield {
                             "type": "final",
@@ -209,7 +225,7 @@ async def _astream_turn_locked(
                 # the graph test suite) that resumes without it.
                 resume_value = {**resume_value, "_new_trip_search_id": search_id}
                 await _record_event_best_effort(
-                    "trip_search", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id,
+                    "trip_search", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id, internal=internal,
                     metadata={"search_id": search_id, "query": safe_text[:200], "credits_charged": credits_charged, "revise": True},
                 )
         else:
@@ -254,7 +270,7 @@ async def _astream_turn_locked(
             if balance is None:
                 await repository.add_message(thread_id, "assistant", _OUT_OF_CREDITS_REPLY[lang])
                 await _record_event_best_effort(
-                    "search_blocked_no_credits", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id,
+                    "search_blocked_no_credits", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id, internal=internal,
                 )
                 yield {
                     "type": "final",
@@ -267,7 +283,7 @@ async def _astream_turn_locked(
 
         search_id = await repository.create_trip_search(thread_id, safe_text)
         await _record_event_best_effort(
-            "trip_search", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id,
+            "trip_search", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id, internal=internal,
             metadata={"search_id": search_id, "query": safe_text[:200], "credits_charged": credits_charged},
         )
 
@@ -338,7 +354,7 @@ async def _astream_turn_locked(
             "أحتاج إلى مزيد من المعلومات للمتابعة." if lang == "ar" else "I need a bit more input to continue."
         )
         await repository.add_message(
-            thread_id, "assistant", reply_text, metadata={"interrupt": payload}
+            thread_id, "assistant", reply_text, metadata={"interrupt": payload, "trip_search_id": search_id}
         )
         if search_id is not None:
             await repository.update_trip_search(
@@ -353,7 +369,7 @@ async def _astream_turn_locked(
         if payload.get("type") == "approval" and search_id is not None:
             trip = values.get("trip_request") or {}
             await _record_event_best_effort(
-                "plan_generated", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id,
+                "plan_generated", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id, internal=internal,
                 dedupe_key=f"search:{search_id}",
                 metadata={"search_id": search_id, "destination": trip.get("destination"),
                           "start_date": trip.get("start_date"), "end_date": trip.get("end_date")},
@@ -365,6 +381,7 @@ async def _astream_turn_locked(
             "interrupt": payload,
             "trip_request": values.get("trip_request"),
             "agent_trace": values.get("agent_trace", []),
+            "trip_search_id": search_id,
         }
         return
 
@@ -416,6 +433,7 @@ async def run_turn(
     client_ip: str | None = None,
     language: str | None = None,
     skip_user_message_record: bool = False,
+    internal: bool = False,
 ) -> dict:
     """Non-streaming convenience wrapper — drains `astream_turn` and returns
     only the terminal event."""
@@ -423,7 +441,7 @@ async def run_turn(
     async for event in astream_turn(
         thread_id, message=message, resume_value=resume_value,
         agency_id=agency_id, visitor_id=visitor_id, client_ip=client_ip, language=language,
-        skip_user_message_record=skip_user_message_record,
+        skip_user_message_record=skip_user_message_record, internal=internal,
     ):
         if event["type"] == "final":
             result = {k: v for k, v in event.items() if k != "type"}

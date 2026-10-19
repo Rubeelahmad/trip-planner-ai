@@ -3,6 +3,7 @@ import logging
 from datetime import date, timedelta
 
 import httpx
+from app.tools.http import new_client
 
 logger = logging.getLogger("trip_planner.tools.weather")
 
@@ -56,7 +57,7 @@ async def _fetch_range(lat: float, lon: float, start_date: str, end_date: str) -
         "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,weathercode",
         "timezone": "auto",
     }
-    async with httpx.AsyncClient(timeout=15) as client:
+    async with new_client(timeout=15) as client:
         resp = await client.get(FORECAST_URL, params=params)
         try:
             resp.raise_for_status()

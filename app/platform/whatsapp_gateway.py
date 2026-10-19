@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 import httpx
+from app.tools.http import new_client
 
 from app.config import settings
 
@@ -42,7 +43,7 @@ async def send_text_message(*, phone_number_id: str, access_token: str, to: str,
         "text": {"body": text[:4096], "preview_url": False},
     }
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with new_client(timeout=10.0) as client:
             resp = await client.post(
                 url, json=body, headers={"Authorization": f"Bearer {access_token}"}
             )
@@ -92,7 +93,7 @@ async def send_button_menu(
         },
     }
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with new_client(timeout=10.0) as client:
             resp = await client.post(url, json=body, headers={"Authorization": f"Bearer {access_token}"})
         if resp.status_code >= 400:
             logger.error("WhatsApp button send failed (%s): %s", resp.status_code, resp.text[:500])
@@ -138,7 +139,7 @@ async def send_list_menu(
         },
     }
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with new_client(timeout=10.0) as client:
             resp = await client.post(url, json=body, headers={"Authorization": f"Bearer {access_token}"})
         if resp.status_code >= 400:
             logger.error("WhatsApp list send failed (%s): %s", resp.status_code, resp.text[:500])
@@ -178,7 +179,7 @@ async def download_whatsapp_media(*, media_id: str, access_token: str) -> tuple[
     lookup_url = f"{_GRAPH_BASE}/{settings.whatsapp_api_version}/{media_id}"
     headers = {"Authorization": f"Bearer {access_token}"}
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        async with new_client(timeout=20.0) as client:
             resp = await client.get(lookup_url, headers=headers)
             if resp.status_code >= 400:
                 logger.error("WhatsApp media lookup failed (%s): %s", resp.status_code, resp.text[:500])
@@ -210,7 +211,7 @@ async def transcribe_voice_note(*, audio_bytes: bytes, mime_type: str) -> str | 
         return None
     ext = (mime_type.split("/")[-1].split(";")[0] or "ogg").strip() or "ogg"
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with new_client(timeout=30.0) as client:
             resp = await client.post(
                 "https://api.groq.com/openai/v1/audio/transcriptions",
                 headers={"Authorization": f"Bearer {settings.groq_api_key}"},
@@ -300,6 +301,12 @@ _AFFIRMATIVE_RE = re.compile(
     re.IGNORECASE,
 )
 _NUMBER_RE = re.compile(r"\d+")
+# A traveler declining to pick a flight/hotel at all (e.g. already booked
+# their own) — matched against free text; the interactive list menu's own
+# "skip" row (see selection_list_rows/SKIP_ROW_ID) is handled separately
+# in routers/whatsapp.py via raw_option_id, never through this regex.
+_SKIP_RE = re.compile(r"\b(skip|no thanks|none|not now|i'?ll (?:sort|book|handle) (?:my own|it myself))\b", re.IGNORECASE)
+SKIP_ROW_ID = "skip"
 _SELECTION_LABEL_KEYWORDS = {
     "cheapest": "Cheapest", "cheap": "Cheapest", "budget": "Cheapest", "lowest": "Cheapest",
     "fastest": "Fastest", "fast": "Fastest", "quick": "Fastest", "quickest": "Fastest",
@@ -324,6 +331,8 @@ def parse_resume_value(payload: dict[str, Any], text: str) -> dict[str, Any]:
     text_lower = text_stripped.lower()
 
     if kind in ("flight_selection", "hotel_selection"):
+        if _SKIP_RE.search(text_lower):
+            return {"skip": True}
         options = payload.get("options") or []
         m = _NUMBER_RE.search(text_stripped)
         if m:
@@ -397,6 +406,13 @@ def selection_list_rows(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
             price = f"{opt.get('currency', '')} {opt.get('price', '?')}".strip()
             desc = f"{price} · {', '.join(labels)}" if labels else price
         rows.append((str(option_id), title or "Option", desc or "Option"))
+    # Always offered — a traveler may want to decline this step entirely
+    # (e.g. they already booked their own flight/hotel). Tapping this row
+    # comes back with raw_option_id == SKIP_ROW_ID (see routers/
+    # whatsapp.py's _run_ai_and_reply), translated to {"skip": True}
+    # there rather than treated as a real option_id.
+    domain = "flight" if kind == "flight_selection" else "hotel"
+    rows.append((SKIP_ROW_ID, "Skip this step", f"I'll sort my own {domain}"))
     return rows
 
 
@@ -433,7 +449,7 @@ def format_interrupt_message(payload: dict[str, Any], continue_url: str | None =
             except (KeyError, ValueError, TypeError):
                 continue
             lines.append(f"{number}. {line_fn(opt)}")
-        lines.append("\nReply with the number of your choice.")
+        lines.append("\nReply with the number of your choice, or “skip” if you'd rather sort this yourself.")
         return "\n".join(lines)
 
     if kind == "approval":

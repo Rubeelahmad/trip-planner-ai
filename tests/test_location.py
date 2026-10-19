@@ -8,7 +8,7 @@ from langchain_core.messages import HumanMessage
 
 from app.agents.state import new_state
 from app.tools import ip_geolocation
-from tests.conftest import StructuredFake
+from tests.conftest import StructuredFake, resume_past_selection
 
 
 @pytest.mark.asyncio
@@ -59,6 +59,10 @@ async def test_explicit_origin_mention_overrides_and_clears_auto_detected_flag(c
     seed["trip_search_id"] = 1
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass
+    # Single-offer flight/hotel fakes now still interrupt to ask — step
+    # past both so the graph is actually sitting at the approval interrupt
+    # the "revise" resume below expects, not a stale flight/hotel ask.
+    await resume_past_selection(compiled_graph, config)
     assert (await compiled_graph.aget_state(config)).values["trip_request"]["origin_auto_detected"] is True
 
     # The traveler now explicitly states a different origin mid-conversation

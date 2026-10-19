@@ -1,5 +1,6 @@
 """Currency conversion via exchangerate.host / open.er-api.com (free, no API key)."""
 import httpx
+from app.tools.http import new_client
 
 from app.platform import cache
 
@@ -25,7 +26,7 @@ async def get_rates(base: str = "USD") -> dict[str, float]:
     if cached is not None:
         return cached
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with new_client(timeout=15) as client:
             resp = await client.get(RATES_URL.format(base=base))
             resp.raise_for_status()
             rates = resp.json().get("rates", {})

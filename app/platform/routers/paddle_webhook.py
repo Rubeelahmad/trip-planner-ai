@@ -11,6 +11,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from app.config import settings
 from app.platform import notifications, paddle_gateway, refunds, repo
+from app.platform.booking_payments import apply_lead_booking_payment
 
 logger = logging.getLogger("trip_planner.platform.paddle_webhook")
 
@@ -36,9 +37,32 @@ async def webhook(request: Request, paddle_signature: str | None = Header(defaul
     if event.get("event_type") == "transaction.completed":
         data = event.get("data") or {}
         custom = data.get("custom_data") or {}
-        invoice_id_raw = custom.get("invoice_id")
         transaction_id = data.get("id")
         event_id = event.get("event_id")
+
+        booking_lead_id_raw = custom.get("booking_lead_id")
+        if booking_lead_id_raw and transaction_id:
+            # custom_data round-trips exactly as sent, so this is the
+            # one-off traveler "Book Now" transaction
+            # (paddle_gateway.create_lead_booking_transaction), not an
+            # agency billing invoice — mark_lead_booked_via_paddle is
+            # idempotent per transaction id, so a retried delivery is a
+            # safe no-op, same contract as the Stripe equivalent.
+            amount_total = ((data.get("details") or {}).get("totals") or {}).get("total")
+            currency = data.get("currency_code") or "USD"
+            if amount_total is None:
+                logger.error("Paddle transaction.completed booking payment missing totals.total (transaction %s)", transaction_id)
+                return {"received": True}
+            try:
+                await apply_lead_booking_payment(
+                    gateway="paddle", reference=transaction_id, amount_cents=int(amount_total), currency=currency,
+                )
+            except Exception:  # noqa: BLE001 — a DB hiccup should make Paddle retry
+                logger.exception("failed to apply booking payment for Paddle transaction %s", transaction_id)
+                raise HTTPException(status_code=500, detail="Temporary error — please retry.")
+            return {"received": True}
+
+        invoice_id_raw = custom.get("invoice_id")
         if invoice_id_raw and transaction_id and event_id:
             try:
                 paid_invoice = await repo.mark_invoice_paid_via_paddle(

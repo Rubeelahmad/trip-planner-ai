@@ -9,7 +9,7 @@ injection vector.
 import logging
 import re
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import asyncpg
@@ -69,6 +69,7 @@ _AGENCY_SELECT = """
            a.enabled_features, a.plan_id, a.credits_balance, a.trial_credits_granted,
            a.current_period_end, a.created_at, a.updated_at,
            a.notify_new_leads, a.lead_notification_email, a.display_currency, a.refund_eligible,
+           a.booking_markup_bps,
            p.name AS plan_name, p.billing_type AS plan_billing_type
     FROM agencies a
     LEFT JOIN plans p ON p.id = a.plan_id
@@ -234,7 +235,7 @@ _AGENCY_UPDATABLE = {
     "name", "contact_email", "contact_phone", "website", "status",
     "brand_color", "logo_url", "default_language", "enabled_features",
     "plan_id", "current_period_end", "notify_new_leads", "lead_notification_email",
-    "display_currency", "refund_eligible",
+    "display_currency", "refund_eligible", "booking_markup_bps",
 }
 
 
@@ -932,13 +933,113 @@ async def record_event(event_type: str, *, agency_id: int | None = None, thread_
     # this. See security.visitor_ref for why the raw id never gets stored
     # in this agency/admin-visible table.
     ref = security.visitor_ref(agency_id, visitor_id) if visitor_id else None
+    meta = metadata or {}
+    async with get_pool().acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO activity_events (agency_id, thread_id, visitor_ref, event_type, metadata)
+                VALUES ($1, $2, $3, $4, $5::jsonb)
+                """,
+                agency_id, thread_id, ref, event_type, meta,
+            )
+            await _bump_popular_counts(conn, event_type, agency_id, meta)
+
+
+# Event types the Popular Searches page ranks, and which metadata fields form
+# the route/city key (see popular_daily_counts in schema.sql).
+_POPULAR_EVENT_TYPES = ("flight_search", "hotel_search", "trip_combo_viewed")
+
+
+def _popular_key(event_type: str, meta: dict) -> tuple[str, str] | None:
+    if event_type in ("flight_search", "trip_combo_viewed"):
+        origin, destination = meta.get("origin"), meta.get("destination")
+        if isinstance(origin, str) and isinstance(destination, str) and origin and destination:
+            return origin, destination
+    elif event_type == "hotel_search":
+        city = meta.get("city")
+        if isinstance(city, str) and city:
+            return city, ""
+    return None
+
+
+async def _bump_popular_counts(conn, event_type: str, agency_id: int | None, meta: dict) -> None:
+    """Adds one to today's counter for this route/city — once platform-wide
+    (scope 0) and once for the agency it happened on. Runs inside the same
+    transaction as the activity_events insert, so a counter can never drift
+    from the event it counts."""
+    key = _popular_key(event_type, meta)
+    if key is None:
+        return
+    scopes = [0] if agency_id is None else [0, agency_id]
+    for scope in scopes:
+        await conn.execute(
+            """
+            INSERT INTO popular_daily_counts (day, kind, scope_agency_id, key_a, key_b, search_count)
+            VALUES ((now() AT TIME ZONE 'UTC')::date, $1, $2, $3, $4, 1)
+            ON CONFLICT (day, kind, scope_agency_id, key_a, key_b)
+            DO UPDATE SET search_count = popular_daily_counts.search_count + 1
+            """,
+            event_type, scope, key[0], key[1],
+        )
+
+
+async def backfill_popular_counts() -> int:
+    """Seeds popular_daily_counts from existing activity_events — only when
+    the table is completely empty (first start after this feature shipped),
+    serialized by an advisory lock so two instances starting together can't
+    both do it and double-count. Returns the number of rows written. To
+    rebuild after a suspected drift: TRUNCATE popular_daily_counts, restart."""
+    async with get_pool().acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext('popular_daily_counts_backfill'))")
+            if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM popular_daily_counts)"):
+                return 0
+            written = 0
+            for sql in (
+                # platform-wide (scope 0): every event, whichever agency (or none) it came from
+                """
+                INSERT INTO popular_daily_counts (day, kind, scope_agency_id, key_a, key_b, search_count)
+                SELECT (created_at AT TIME ZONE 'UTC')::date, event_type, 0,
+                       COALESCE(metadata->>'origin', metadata->>'city'),
+                       COALESCE(metadata->>'destination', ''), count(*)
+                FROM activity_events
+                WHERE event_type = ANY($1::text[])
+                  AND COALESCE(metadata->>'origin', metadata->>'city', '') <> ''
+                  AND (event_type = 'hotel_search' OR COALESCE(metadata->>'destination', '') <> '')
+                GROUP BY 1, 2, 4, 5
+                """,
+                # per agency
+                """
+                INSERT INTO popular_daily_counts (day, kind, scope_agency_id, key_a, key_b, search_count)
+                SELECT (created_at AT TIME ZONE 'UTC')::date, event_type, agency_id,
+                       COALESCE(metadata->>'origin', metadata->>'city'),
+                       COALESCE(metadata->>'destination', ''), count(*)
+                FROM activity_events
+                WHERE event_type = ANY($1::text[]) AND agency_id IS NOT NULL
+                  AND COALESCE(metadata->>'origin', metadata->>'city', '') <> ''
+                  AND (event_type = 'hotel_search' OR COALESCE(metadata->>'destination', '') <> '')
+                GROUP BY 1, 2, 3, 4, 5
+                """,
+            ):
+                status = await conn.execute(sql, list(_POPULAR_EVENT_TYPES))
+                written += int(status.rsplit(" ", 1)[-1])
+            return written
+
+
+async def save_popular_snapshot(cache_key: str, payload: dict) -> None:
     await get_pool().execute(
         """
-        INSERT INTO activity_events (agency_id, thread_id, visitor_ref, event_type, metadata)
-        VALUES ($1, $2, $3, $4, $5::jsonb)
+        INSERT INTO popular_snapshots (cache_key, payload, generated_at) VALUES ($1, $2::jsonb, now())
+        ON CONFLICT (cache_key) DO UPDATE SET payload = EXCLUDED.payload, generated_at = now()
         """,
-        agency_id, thread_id, ref, event_type, metadata or {},
+        cache_key, payload,
     )
+
+
+async def load_popular_snapshot(cache_key: str) -> dict | None:
+    row = await get_pool().fetchrow("SELECT payload FROM popular_snapshots WHERE cache_key = $1", cache_key)
+    return row["payload"] if row else None
 
 
 async def record_billable_event(
@@ -987,6 +1088,7 @@ async def record_billable_event(
                 """,
                 agency_id, thread_id, ref, event_type, meta,
             )
+            await _bump_popular_counts(conn, event_type, agency_id, meta)
     return {"recorded": True, "charged": charged}
 
 
@@ -1015,11 +1117,12 @@ _POPULAR_SEARCH_CACHE_TTL_SECONDS = 15 * 60
 _TRENDING_MIN_RECENT_SEARCHES = 3
 _TRENDING_MULTIPLIER = 1.5
 
-_TRENDING_SELECT = """
-       count(*) FILTER (WHERE created_at > now() - interval '7 days') AS recent_7d,
-       count(*) FILTER (
-           WHERE created_at <= now() - interval '7 days' AND created_at > now() - interval '14 days'
-       ) AS prior_7d
+# Computed from popular_daily_counts' daily buckets (not raw events): the 7
+# most recent days vs the 7 before them, at day granularity.
+_UTC_TODAY = "(now() AT TIME ZONE 'UTC')::date"
+_TRENDING_SELECT = f"""
+       COALESCE(sum(search_count) FILTER (WHERE day > {_UTC_TODAY} - 7), 0)::int AS recent_7d,
+       COALESCE(sum(search_count) FILTER (WHERE day <= {_UTC_TODAY} - 7 AND day > {_UTC_TODAY} - 14), 0)::int AS prior_7d
 """
 
 
@@ -1082,15 +1185,14 @@ async def get_popular_flight_routes(agency_id: int | None, limit: int = 6) -> li
         return cached
     rows = await get_pool().fetch(
         f"""
-        SELECT metadata->>'origin' AS origin, metadata->>'destination' AS destination,
-               count(*) AS searches, {_TRENDING_SELECT}
-        FROM activity_events
-        WHERE event_type = 'flight_search'
-          AND ($1::bigint IS NULL OR agency_id = $1)
-          AND created_at > now() - make_interval(days => $3)
-          AND metadata ? 'origin' AND metadata ? 'destination'
+        SELECT key_a AS origin, key_b AS destination,
+               sum(search_count)::int AS searches, {_TRENDING_SELECT}
+        FROM popular_daily_counts
+        WHERE kind = 'flight_search'
+          AND scope_agency_id = COALESCE($1::bigint, 0)
+          AND day > {_UTC_TODAY} - $3::int
         GROUP BY 1, 2
-        ORDER BY searches DESC, max(created_at) DESC
+        ORDER BY searches DESC, max(day) DESC
         LIMIT $2
         """,
         agency_id, limit, _POPULAR_SEARCH_WINDOW_DAYS,
@@ -1110,15 +1212,14 @@ async def get_popular_hotel_cities(agency_id: int | None, limit: int = 6) -> lis
         return cached
     rows = await get_pool().fetch(
         f"""
-        SELECT metadata->>'city' AS city,
-               count(*) AS searches, {_TRENDING_SELECT}
-        FROM activity_events
-        WHERE event_type = 'hotel_search'
-          AND ($1::bigint IS NULL OR agency_id = $1)
-          AND created_at > now() - make_interval(days => $3)
-          AND metadata ? 'city'
+        SELECT key_a AS city,
+               sum(search_count)::int AS searches, {_TRENDING_SELECT}
+        FROM popular_daily_counts
+        WHERE kind = 'hotel_search'
+          AND scope_agency_id = COALESCE($1::bigint, 0)
+          AND day > {_UTC_TODAY} - $3::int
         GROUP BY 1
-        ORDER BY searches DESC, max(created_at) DESC
+        ORDER BY searches DESC, max(day) DESC
         LIMIT $2
         """,
         agency_id, limit, _POPULAR_SEARCH_WINDOW_DAYS,
@@ -1151,15 +1252,14 @@ async def get_popular_trip_destinations(agency_id: int | None, limit: int = 6) -
         return cached
     rows = await get_pool().fetch(
         f"""
-        SELECT metadata->>'origin' AS origin, metadata->>'destination' AS destination,
-               count(*) AS searches, {_TRENDING_SELECT}
-        FROM activity_events
-        WHERE event_type = 'trip_combo_viewed'
-          AND ($1::bigint IS NULL OR agency_id = $1)
-          AND created_at > now() - make_interval(days => $3)
-          AND metadata ? 'origin' AND metadata ? 'destination'
+        SELECT key_a AS origin, key_b AS destination,
+               sum(search_count)::int AS searches, {_TRENDING_SELECT}
+        FROM popular_daily_counts
+        WHERE kind = 'trip_combo_viewed'
+          AND scope_agency_id = COALESCE($1::bigint, 0)
+          AND day > {_UTC_TODAY} - $3::int
         GROUP BY 1, 2
-        ORDER BY searches DESC, max(created_at) DESC
+        ORDER BY searches DESC, max(day) DESC
         LIMIT $2
         """,
         agency_id, limit, _POPULAR_SEARCH_WINDOW_DAYS,
@@ -1467,6 +1567,259 @@ async def get_whatsapp_conversation_by_lead_admin(lead_id: int) -> dict | None:
     return _row(await get_pool().fetchrow(
         f"SELECT {_WA_CONV_COLUMNS} FROM whatsapp_conversations WHERE lead_id = $1", lead_id
     ))
+
+
+# --- bookings (real flight/hotel purchases, distinct from the lead pipeline) ---
+
+# A "booking" is a lead whose source is one of the direct-purchase flows
+# (routers/public.py's book_flight/book_hotel — flights.create_order's
+# hold variant included) OR has been manually marked booked by an agency
+# (status='booked', e.g. a WhatsApp "Book Now" sale or an offline booking
+# an agent records by hand) — never just "any lead", which would include
+# every ordinary pipeline lead that never actually bought anything.
+_BOOKING_BASE_CONDITION = "(l.source IN ('flight_booking', 'flight_booking_hold', 'hotel_booking') OR l.status = 'booked')"
+
+# The most recent flight_order_request for this lead, if any (a hotel
+# booking, or a lead marked booked by hand, has none — those columns come
+# back NULL, same convention as get_public_booking_status's LEFT JOIN).
+# LATERAL + LIMIT 1 rather than a plain LEFT JOIN since a lead could in
+# principle have more than one booking attempt (e.g. retried after an
+# expired offer) — the list should show the latest, not fan out one row
+# per attempt.
+_BOOKING_ORDER_JOIN = """
+    LEFT JOIN LATERAL (
+        SELECT id, offer_id, order_type, status, booking_reference, duffel_order_id,
+               hold_expires_at, error_message, payment_gateway,
+               total_amount, currency, revalidated_amount, revalidated_currency, created_at
+        FROM flight_order_requests WHERE lead_id = l.id ORDER BY created_at DESC LIMIT 1
+    ) f ON TRUE
+"""
+
+# The dashboard's own simplified status, folding together "a lead marked
+# booked by hand" (no flight_order_requests row at all), a hotel/flight
+# payment that cleared with no order step (hotels — see hotels/book's
+# missing fulfillment), and a real Duffel order's own lifecycle state —
+# so the list has one filterable column instead of three ambiguous ones.
+_BOOKING_STATUS_EXPR = """
+    CASE
+        WHEN f.status = 'failed' THEN 'failed'
+        WHEN f.status = 'on_hold' THEN 'on_hold'
+        WHEN f.status = 'booked' THEN 'booked'
+        WHEN l.payment_collected_by IS NOT NULL THEN 'booked'
+        WHEN l.status = 'booked' THEN 'booked'
+        ELSE 'pending'
+    END
+"""
+
+_BOOKING_SELECT = f"""
+    SELECT l.id, l.name, l.email, l.phone, l.source, l.agency_id, l.created_at, l.updated_at,
+           l.booking_value_cents, l.booking_currency, l.commission_cents, l.payment_collected_by,
+           l.stripe_checkout_session_id, l.paddle_transaction_id,
+           f.id AS flight_order_id, f.offer_id, f.order_type, f.status AS flight_order_status,
+           f.booking_reference, f.duffel_order_id, f.hold_expires_at, f.error_message,
+           f.payment_gateway AS flight_payment_gateway,
+           f.total_amount AS flight_total_amount, f.currency AS flight_currency,
+           f.revalidated_amount, f.revalidated_currency,
+           {_BOOKING_STATUS_EXPR} AS booking_status
+    FROM leads l
+    {_BOOKING_ORDER_JOIN}
+"""
+
+
+async def list_agency_bookings(
+    agency_id: int, *, status: str | None = None, channel: str | None = None, q: str | None = None,
+    limit: int = 50, offset: int = 0,
+) -> tuple[list[dict], int]:
+    conditions, values = ["l.agency_id = $1", _BOOKING_BASE_CONDITION], [agency_id]
+    if status:
+        values.append(status)
+        conditions.append(f"{_BOOKING_STATUS_EXPR} = ${len(values)}")
+    if channel:
+        values.append(channel)
+        conditions.append(f"l.source = ${len(values)}")
+    if q:
+        values.append(f"%{q.lower()}%")
+        n = len(values)
+        conditions.append(
+            f"(lower(l.name) LIKE ${n} OR lower(COALESCE(l.email, '')) LIKE ${n} "
+            f"OR COALESCE(l.phone, '') LIKE ${n} OR COALESCE(f.booking_reference, '') ILIKE ${n})"
+        )
+    where = " AND ".join(conditions)
+    pool = get_pool()
+    total = await pool.fetchval(f"SELECT count(*) FROM leads l {_BOOKING_ORDER_JOIN} WHERE {where}", *values)
+    values.extend([limit, offset])
+    rows = await pool.fetch(
+        f"{_BOOKING_SELECT} WHERE {where} ORDER BY l.created_at DESC LIMIT ${len(values) - 1} OFFSET ${len(values)}",
+        *values,
+    )
+    return _rows(rows), total
+
+
+async def get_agency_booking(agency_id: int, lead_id: int) -> dict | None:
+    return _row(await get_pool().fetchrow(
+        f"{_BOOKING_SELECT} WHERE l.agency_id = $1 AND l.id = $2 AND {_BOOKING_BASE_CONDITION}",
+        agency_id, lead_id,
+    ))
+
+
+async def list_all_bookings(
+    *, agency_id: int | None = None, status: str | None = None, channel: str | None = None, q: str | None = None,
+    limit: int = 50, offset: int = 0,
+) -> tuple[list[dict], int]:
+    """The super-admin's cross-tenant view — every real booking from every
+    agency. Not tenant-scoped unless `agency_id` is explicitly given (the
+    admin's own "filter by agency" control) — gated entirely by
+    require_super_admin at the router layer, same convention as
+    list_all_leads."""
+    conditions, values = [_BOOKING_BASE_CONDITION], []
+    if agency_id is not None:
+        values.append(agency_id)
+        conditions.append(f"l.agency_id = ${len(values)}")
+    if status:
+        values.append(status)
+        conditions.append(f"{_BOOKING_STATUS_EXPR} = ${len(values)}")
+    if channel:
+        values.append(channel)
+        conditions.append(f"l.source = ${len(values)}")
+    if q:
+        values.append(f"%{q.lower()}%")
+        n = len(values)
+        conditions.append(
+            f"(lower(l.name) LIKE ${n} OR lower(COALESCE(l.email, '')) LIKE ${n} "
+            f"OR COALESCE(l.phone, '') LIKE ${n} OR COALESCE(f.booking_reference, '') ILIKE ${n} OR lower(a.name) LIKE ${n})"
+        )
+    where = " AND ".join(conditions)
+    pool = get_pool()
+    total = await pool.fetchval(
+        f"SELECT count(*) FROM leads l JOIN agencies a ON a.id = l.agency_id {_BOOKING_ORDER_JOIN} WHERE {where}", *values
+    )
+    values.extend([limit, offset])
+    rows = await pool.fetch(
+        f"""
+        SELECT l.id, l.name, l.email, l.phone, l.source, l.agency_id, a.name AS agency_name, l.created_at, l.updated_at,
+               l.booking_value_cents, l.booking_currency, l.commission_cents, l.payment_collected_by,
+               l.stripe_checkout_session_id, l.paddle_transaction_id,
+               f.id AS flight_order_id, f.offer_id, f.order_type, f.status AS flight_order_status,
+               f.booking_reference, f.duffel_order_id, f.hold_expires_at, f.error_message,
+               f.payment_gateway AS flight_payment_gateway,
+               f.total_amount AS flight_total_amount, f.currency AS flight_currency,
+               f.revalidated_amount, f.revalidated_currency,
+               {_BOOKING_STATUS_EXPR} AS booking_status
+        FROM leads l
+        JOIN agencies a ON a.id = l.agency_id
+        {_BOOKING_ORDER_JOIN}
+        WHERE {where}
+        ORDER BY l.created_at DESC LIMIT ${len(values) - 1} OFFSET ${len(values)}
+        """,
+        *values,
+    )
+    return _rows(rows), total
+
+
+async def get_booking_financial_totals(*, agency_id: int | None = None) -> dict:
+    """Grouped-by-currency totals for the financial-reporting panel
+    (super-admin, or an agency's own bookings page) — never summed across
+    currencies (see the task's own warning against adding different
+    currencies together). One row per currency actually seen among
+    bookings matching the scope. `*_commission_cents`/`platform_collected_cents`
+    stay the legacy leads-table figures (manually-marked-booked leads, or
+    bookings placed before the ledger existed); `ledger_*` columns are the
+    new auditable source for real flight bookings — see
+    get_booking_ledger_totals, merged in here by currency."""
+    conditions = [_BOOKING_BASE_CONDITION]
+    values: list = []
+    if agency_id is not None:
+        values.append(agency_id)
+        conditions.append(f"l.agency_id = ${len(values)}")
+    where = " AND ".join(conditions)
+    rows = await get_pool().fetch(
+        f"""
+        SELECT COALESCE(l.booking_currency, 'USD') AS currency,
+               count(*) AS booking_count,
+               COALESCE(sum(l.booking_value_cents), 0) AS total_value_cents,
+               COALESCE(sum(l.commission_cents), 0) AS total_commission_cents,
+               COALESCE(sum(l.booking_value_cents) FILTER (WHERE l.payment_collected_by IS NOT NULL), 0) AS platform_collected_cents
+        FROM leads l
+        {_BOOKING_ORDER_JOIN}
+        WHERE {where}
+        GROUP BY COALESCE(l.booking_currency, 'USD')
+        ORDER BY booking_count DESC
+        """,
+        *values,
+    )
+    by_currency = _rows(rows)
+    ledger_by_currency = {row["currency"]: row for row in await get_booking_ledger_totals(agency_id=agency_id)}
+    for row in by_currency:
+        ledger = ledger_by_currency.get(row["currency"], {})
+        row["ledger_provider_base_cents"] = ledger.get("provider_base_cents", 0)
+        row["ledger_agency_markup_cents"] = ledger.get("agency_markup_cents", 0)
+        row["ledger_platform_fee_cents"] = ledger.get("platform_fee_cents", 0)
+    return {"by_currency": by_currency}
+
+
+async def create_booking_ledger_entry(
+    *, lead_id: int, agency_id: int, flight_order_request_id: int | None, channel: str, event_type: str,
+    provider_base_amount: float, agency_markup_amount: float, platform_fee_amount: float, customer_facing_amount: float,
+    currency: str, markup_bps: int, platform_fee_bps: int, payment_gateway: str | None = None,
+    gateway_reference: str | None = None, reversed_entry_id: int | None = None,
+) -> dict:
+    """Appends one immutable ledger row — never edits or deletes an
+    existing one. `event_type='earned'` is written only once a booking is
+    genuinely confirmed (see booking_payments.create_duffel_order_if_pending's
+    success path — not merely once payment clears); a later cancellation
+    writes a separate `event_type='reversed'` row via `reversed_entry_id`
+    rather than touching the original."""
+    row = await get_pool().fetchrow(
+        """
+        INSERT INTO booking_ledger_entries
+            (lead_id, agency_id, flight_order_request_id, channel, event_type, reversed_entry_id,
+             provider_base_amount, agency_markup_amount, platform_fee_amount, customer_facing_amount,
+             currency, markup_bps, platform_fee_bps, payment_gateway, gateway_reference)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        RETURNING *
+        """,
+        lead_id, agency_id, flight_order_request_id, channel, event_type, reversed_entry_id,
+        provider_base_amount, agency_markup_amount, platform_fee_amount, customer_facing_amount,
+        currency, markup_bps, platform_fee_bps, payment_gateway, gateway_reference,
+    )
+    return _row(row)
+
+
+async def get_booking_ledger_totals(*, agency_id: int | None = None) -> list[dict]:
+    """Net (earned minus reversed) totals grouped by currency — the
+    auditable source of truth for a real flight booking's platform fee/
+    agency markup, distinct from the legacy leads.commission_cents figure
+    (which only exists for manually-marked-booked leads)."""
+    conditions = []
+    values: list = []
+    if agency_id is not None:
+        values.append(agency_id)
+        conditions.append(f"agency_id = ${len(values)}")
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    rows = await get_pool().fetch(
+        f"""
+        SELECT currency,
+               COALESCE(sum(provider_base_amount) FILTER (WHERE event_type = 'earned'), 0)
+                   - COALESCE(sum(provider_base_amount) FILTER (WHERE event_type = 'reversed'), 0) AS provider_base,
+               COALESCE(sum(agency_markup_amount) FILTER (WHERE event_type = 'earned'), 0)
+                   - COALESCE(sum(agency_markup_amount) FILTER (WHERE event_type = 'reversed'), 0) AS agency_markup,
+               COALESCE(sum(platform_fee_amount) FILTER (WHERE event_type = 'earned'), 0)
+                   - COALESCE(sum(platform_fee_amount) FILTER (WHERE event_type = 'reversed'), 0) AS platform_fee
+        FROM booking_ledger_entries
+        {where}
+        GROUP BY currency
+        """,
+        *values,
+    )
+    return [
+        {
+            "currency": r["currency"],
+            "provider_base_cents": round(float(r["provider_base"]) * 100),
+            "agency_markup_cents": round(float(r["agency_markup"]) * 100),
+            "platform_fee_cents": round(float(r["platform_fee"]) * 100),
+        }
+        for r in rows
+    ]
 
 
 async def count_stale_leads(agency_id: int) -> int:
@@ -2057,6 +2410,466 @@ async def add_whatsapp_feedback(
     )
 
 
+async def list_agency_feedback(agency_id: int, *, limit: int = 50, offset: int = 0) -> tuple[list[dict], int]:
+    """Traveler end-of-chat ratings/comments for one agency's WhatsApp
+    conversations, newest first — collected since the WhatsApp humanization
+    work (see routers/whatsapp.py's _resolve_feedback) but never
+    surfaced anywhere until now. `lead_name` is nullable: the lead row can
+    be deleted (ON DELETE SET NULL) without losing the feedback itself."""
+    pool = get_pool()
+    total = await pool.fetchval("SELECT count(*) FROM whatsapp_feedback WHERE agency_id = $1", agency_id)
+    rows = await pool.fetch(
+        """
+        SELECT f.id, f.rating, f.comment, f.created_at, f.lead_id, l.name AS lead_name
+        FROM whatsapp_feedback f
+        LEFT JOIN leads l ON l.id = f.lead_id
+        WHERE f.agency_id = $1
+        ORDER BY f.created_at DESC
+        LIMIT $2 OFFSET $3
+        """,
+        agency_id, limit, offset,
+    )
+    return _rows(rows), total
+
+
+async def agency_feedback_summary(agency_id: int) -> dict:
+    """Average rating + count, for a quick stat at the top of the feedback
+    page — only over rows that actually have a numeric rating (a
+    comment-only reply leaves `rating` NULL, see whatsapp.py's
+    parse_feedback_reply)."""
+    row = await get_pool().fetchrow(
+        "SELECT count(rating) AS rated_count, avg(rating) AS average_rating FROM whatsapp_feedback WHERE agency_id = $1",
+        agency_id,
+    )
+    return {
+        "rated_count": row["rated_count"] or 0,
+        "average_rating": float(row["average_rating"]) if row["average_rating"] is not None else None,
+    }
+
+
+async def create_sent_proposal(
+    *, agency_id: int, lead_id: int | None, sent_by: int, label: str, title: str,
+    destination: str, currency: str, total_price: float, pdf_url: str,
+    channel: str = "whatsapp", sent_to: str | None = None,
+) -> dict:
+    """Durable log entry for a proposal PDF actually sent to a traveler —
+    see routers/agency.py's send_lead_proposal/send_all_lead_proposals/
+    send_lead_proposal_email, the only callers. A snapshot (label/title/
+    price), not a reference to some persisted "proposal" row — proposals
+    are generated fresh each time (proposals.generate_proposals) and
+    never stored until sent."""
+    row = await get_pool().fetchrow(
+        """
+        INSERT INTO sent_proposals (agency_id, lead_id, sent_by, label, title, destination, currency, total_price, pdf_url, channel, sent_to)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        RETURNING id, agency_id, lead_id, sent_by, label, title, destination, currency, total_price, pdf_url, channel, sent_to, created_at
+        """,
+        agency_id, lead_id, sent_by, label, title, destination, currency, total_price, pdf_url, channel, sent_to,
+    )
+    return _row(row)
+
+
+_SENT_PROPOSAL_SORTS = {
+    "recent": "p.created_at DESC",
+    "oldest": "p.created_at ASC",
+    "price_high": "p.total_price DESC",
+    "price_low": "p.total_price ASC",
+    "destination": "p.destination ASC",
+}
+
+
+async def list_sent_proposals(
+    agency_id: int, *, search: str | None = None, sort: str = "recent", limit: int = 50, offset: int = 0,
+) -> tuple[list[dict], int]:
+    """Newest first (or by whatever `sort` picks), with the lead's current
+    name (if the lead still exists) for display — see the
+    `sent_proposals` table's own docstring in schema.sql for why this
+    isn't just a foreign key into a "proposal" definition. `search`
+    matches title, destination or the linked lead's name."""
+    conditions, values = ["p.agency_id = $1"], [agency_id]
+    if search:
+        values.append(f"%{search}%")
+        conditions.append(f"(p.title ILIKE ${len(values)} OR p.destination ILIKE ${len(values)} OR l.name ILIKE ${len(values)})")
+    where = " AND ".join(conditions)
+    order_by = _SENT_PROPOSAL_SORTS.get(sort, _SENT_PROPOSAL_SORTS["recent"])
+
+    pool = get_pool()
+    total = await pool.fetchval(
+        f"SELECT count(*) FROM sent_proposals p LEFT JOIN leads l ON l.id = p.lead_id WHERE {where}", *values
+    )
+    values.extend([limit, offset])
+    rows = await pool.fetch(
+        f"""
+        SELECT p.id, p.lead_id, l.name AS lead_name, p.label, p.title, p.destination,
+               p.currency, p.total_price, p.pdf_url, p.channel, p.sent_to, p.created_at
+        FROM sent_proposals p
+        LEFT JOIN leads l ON l.id = p.lead_id
+        WHERE {where}
+        ORDER BY {order_by}
+        LIMIT ${len(values) - 1} OFFSET ${len(values)}
+        """,
+        *values,
+    )
+    return _rows(rows), total
+
+
+# --- custom proposals (agency-authored, see schema.sql's custom_proposals) -----
+
+_CUSTOM_PROPOSAL_FIELDS = (
+    "id, agency_id, lead_id, created_by, title, destination, cover_image_url, "
+    "price, currency, valid_until, summary, blocks, is_template, share_token, "
+    "created_at, updated_at"
+)
+
+
+def generate_proposal_share_token() -> str:
+    return "pt_" + secrets.token_urlsafe(24)
+
+
+async def create_custom_proposal(
+    *, agency_id: int, created_by: int, lead_id: int | None, title: str, destination: str,
+    cover_image_url: str | None, price: float | None, currency: str, valid_until: date | None, summary: str,
+    blocks: list[dict], is_template: bool,
+) -> dict:
+    row = await get_pool().fetchrow(
+        f"""
+        INSERT INTO custom_proposals (
+            agency_id, lead_id, created_by, title, destination, cover_image_url,
+            price, currency, valid_until, summary, blocks, is_template, share_token
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        RETURNING {_CUSTOM_PROPOSAL_FIELDS}
+        """,
+        agency_id, lead_id, created_by, title, destination, cover_image_url,
+        price, currency, valid_until, summary, blocks, is_template, generate_proposal_share_token(),
+    )
+    return _row(row)
+
+
+async def get_custom_proposal(proposal_id: int, agency_id: int) -> dict | None:
+    """Agency-scoped lookup for the editor/detail view — never crosses
+    tenants (contrast with get_custom_proposal_by_token, the public one)."""
+    row = await get_pool().fetchrow(
+        f"SELECT {_CUSTOM_PROPOSAL_FIELDS} FROM custom_proposals WHERE id = $1 AND agency_id = $2",
+        proposal_id, agency_id,
+    )
+    return _row(row)
+
+
+async def get_custom_proposal_by_token(share_token: str) -> dict | None:
+    """The public, unauthenticated lookup (routers/public.py) — joined
+    with the owning agency's branding so the share page/PDF can render
+    without a second round trip. Deliberately keyed by the random token,
+    never the numeric id, so a link can't be enumerated."""
+    row = await get_pool().fetchrow(
+        f"""
+        SELECT {", ".join(f"p.{f.strip()}" for f in _CUSTOM_PROPOSAL_FIELDS.split(","))},
+               a.name AS agency_name, a.logo_url AS agency_logo_url, a.brand_color AS agency_brand_color,
+               a.contact_email AS agency_contact_email, a.contact_phone AS agency_contact_phone,
+               a.website AS agency_website, a.public_key AS agency_public_key
+        FROM custom_proposals p
+        JOIN agencies a ON a.id = p.agency_id
+        WHERE p.share_token = $1
+        """,
+        share_token,
+    )
+    return _row(row)
+
+
+#: Shared between list_custom_proposals and list_trip_plans — both have a
+#: `price`-ish money column (proposals: `price`; plans: `total_price`, see
+#: the f-string substitution at each call site) plus the same
+#: destination/updated_at/created_at columns to sort by.
+_LIST_SORT_ORDER = {
+    "recent": "updated_at DESC",
+    "oldest": "created_at ASC",
+    "price_high": "{price_col} DESC NULLS LAST",
+    "price_low": "{price_col} ASC NULLS LAST",
+    "destination": "destination ASC",
+}
+
+
+def _list_sort_clause(sort: str, price_col: str) -> str:
+    order = _LIST_SORT_ORDER.get(sort, _LIST_SORT_ORDER["recent"])
+    return f"p.{order.format(price_col=price_col)}"
+
+
+async def list_custom_proposals(
+    agency_id: int, *, is_template: bool | None = None, search: str | None = None, sort: str = "recent",
+    limit: int = 50, offset: int = 0,
+) -> tuple[list[dict], int]:
+    # Qualified with `p.` throughout, not just `agency_id = $1` — this
+    # WHERE clause is reused verbatim against the joined (custom_proposals
+    # p JOIN leads l) query below, where both tables have an `agency_id`
+    # column and an unqualified reference is ambiguous.
+    conditions, values = ["p.agency_id = $1"], [agency_id]
+    if is_template is not None:
+        values.append(is_template)
+        conditions.append(f"p.is_template = ${len(values)}")
+    if search:
+        values.append(f"%{search}%")
+        conditions.append(f"(p.title ILIKE ${len(values)} OR p.destination ILIKE ${len(values)})")
+    where = " AND ".join(conditions)
+    pool = get_pool()
+    total = await pool.fetchval(f"SELECT count(*) FROM custom_proposals p WHERE {where}", *values)
+    values.extend([limit, offset])
+    order_by = _list_sort_clause(sort, "price")
+    rows = await pool.fetch(
+        f"""
+        SELECT p.id, p.lead_id, l.name AS lead_name, p.title, p.destination, p.cover_image_url,
+               p.price, p.currency, p.is_template, p.share_token, p.created_at, p.updated_at
+        FROM custom_proposals p
+        LEFT JOIN leads l ON l.id = p.lead_id
+        WHERE {where}
+        ORDER BY {order_by}
+        LIMIT ${len(values) - 1} OFFSET ${len(values)}
+        """,
+        *values,
+    )
+    return _rows(rows), total
+
+
+async def update_custom_proposal(proposal_id: int, agency_id: int, **fields) -> dict | None:
+    """Narrow allowlist, same pattern as update_own_profile — only ever
+    called with keys from CustomProposalUpdate (schemas.py), never raw
+    request input."""
+    if not fields:
+        return await get_custom_proposal(proposal_id, agency_id)
+    set_clauses, values = [], []
+    for key, value in fields.items():
+        values.append(value)
+        set_clauses.append(f"{key} = ${len(values)}")
+    values.extend([proposal_id, agency_id])
+    row = await get_pool().fetchrow(
+        f"""
+        UPDATE custom_proposals SET {", ".join(set_clauses)}, updated_at = now()
+        WHERE id = ${len(values) - 1} AND agency_id = ${len(values)}
+        RETURNING {_CUSTOM_PROPOSAL_FIELDS}
+        """,
+        *values,
+    )
+    return _row(row)
+
+
+async def delete_custom_proposal(proposal_id: int, agency_id: int) -> bool:
+    result = await get_pool().execute(
+        "DELETE FROM custom_proposals WHERE id = $1 AND agency_id = $2", proposal_id, agency_id
+    )
+    return result == "DELETE 1"
+
+
+_TRIP_PLAN_FIELDS = (
+    "id, agency_id, lead_id, created_by, source, title, origin, destination, start_date, "
+    "end_date, adults, budget, currency, cover_image_url, summary, itinerary_text, flight, "
+    "hotel, total_price, is_template, share_token, created_at, updated_at"
+)
+
+
+def generate_trip_plan_share_token() -> str:
+    return "trp_" + secrets.token_urlsafe(24)
+
+
+async def create_trip_plan(
+    *, agency_id: int, created_by: int, lead_id: int | None, source: str, title: str, origin: str,
+    destination: str, start_date: date | None, end_date: date | None, adults: int, budget: float | None,
+    currency: str, cover_image_url: str | None, summary: str, itinerary_text: str, flight: dict | None,
+    hotel: dict | None, total_price: float | None, is_template: bool,
+) -> dict:
+    row = await get_pool().fetchrow(
+        f"""
+        INSERT INTO trip_plans (
+            agency_id, lead_id, created_by, source, title, origin, destination, start_date,
+            end_date, adults, budget, currency, cover_image_url, summary, itinerary_text, flight,
+            hotel, total_price, is_template, share_token
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+        RETURNING {_TRIP_PLAN_FIELDS}
+        """,
+        agency_id, lead_id, created_by, source, title, origin, destination, start_date, end_date,
+        adults, budget, currency, cover_image_url, summary, itinerary_text, flight, hotel,
+        total_price, is_template, generate_trip_plan_share_token(),
+    )
+    return _row(row)
+
+
+async def get_trip_plan(plan_id: int, agency_id: int) -> dict | None:
+    row = await get_pool().fetchrow(
+        f"SELECT {_TRIP_PLAN_FIELDS} FROM trip_plans WHERE id = $1 AND agency_id = $2", plan_id, agency_id
+    )
+    return _row(row)
+
+
+async def get_trip_plan_by_token(share_token: str) -> dict | None:
+    """The public, unauthenticated lookup (routers/public.py) — joined
+    with the owning agency's branding, same pattern as
+    get_custom_proposal_by_token."""
+    row = await get_pool().fetchrow(
+        f"""
+        SELECT {", ".join(f"p.{f.strip()}" for f in _TRIP_PLAN_FIELDS.split(","))},
+               a.name AS agency_name, a.logo_url AS agency_logo_url, a.brand_color AS agency_brand_color,
+               a.contact_email AS agency_contact_email, a.contact_phone AS agency_contact_phone,
+               a.website AS agency_website, a.public_key AS agency_public_key
+        FROM trip_plans p
+        JOIN agencies a ON a.id = p.agency_id
+        WHERE p.share_token = $1
+        """,
+        share_token,
+    )
+    return _row(row)
+
+
+async def list_trip_plans(
+    agency_id: int, *, is_template: bool | None = None, source: str | None = None, search: str | None = None,
+    sort: str = "recent", limit: int = 50, offset: int = 0,
+) -> tuple[list[dict], int]:
+    conditions, values = ["p.agency_id = $1"], [agency_id]
+    if is_template is not None:
+        values.append(is_template)
+        conditions.append(f"p.is_template = ${len(values)}")
+    if source is not None:
+        values.append(source)
+        conditions.append(f"p.source = ${len(values)}")
+    if search:
+        values.append(f"%{search}%")
+        conditions.append(f"(p.title ILIKE ${len(values)} OR p.destination ILIKE ${len(values)} OR p.origin ILIKE ${len(values)})")
+    where = " AND ".join(conditions)
+    pool = get_pool()
+    total = await pool.fetchval(f"SELECT count(*) FROM trip_plans p WHERE {where}", *values)
+    values.extend([limit, offset])
+    order_by = _list_sort_clause(sort, "total_price")
+    rows = await pool.fetch(
+        f"""
+        SELECT p.id, p.lead_id, l.name AS lead_name, p.source, p.title, p.origin, p.destination,
+               p.start_date, p.end_date, p.total_price, p.currency, p.is_template, p.share_token,
+               p.created_at, p.updated_at
+        FROM trip_plans p
+        LEFT JOIN leads l ON l.id = p.lead_id
+        WHERE {where}
+        ORDER BY {order_by}
+        LIMIT ${len(values) - 1} OFFSET ${len(values)}
+        """,
+        *values,
+    )
+    return _rows(rows), total
+
+
+async def update_trip_plan(plan_id: int, agency_id: int, **fields) -> dict | None:
+    """Narrow allowlist — only ever called with keys from TripPlanUpdate
+    (schemas.py), never raw request input."""
+    if not fields:
+        return await get_trip_plan(plan_id, agency_id)
+    set_clauses, values = [], []
+    for key, value in fields.items():
+        values.append(value)
+        set_clauses.append(f"{key} = ${len(values)}")
+    values.extend([plan_id, agency_id])
+    row = await get_pool().fetchrow(
+        f"""
+        UPDATE trip_plans SET {", ".join(set_clauses)}, updated_at = now()
+        WHERE id = ${len(values) - 1} AND agency_id = ${len(values)}
+        RETURNING {_TRIP_PLAN_FIELDS}
+        """,
+        *values,
+    )
+    return _row(row)
+
+
+async def delete_trip_plan(plan_id: int, agency_id: int) -> bool:
+    result = await get_pool().execute("DELETE FROM trip_plans WHERE id = $1 AND agency_id = $2", plan_id, agency_id)
+    return result == "DELETE 1"
+
+
+async def list_agency_generated_trip_searches(
+    agency_id: int, *, search: str | None = None, sort: str = "recent", limit: int = 50, offset: int = 0,
+) -> tuple[list[dict], int]:
+    """Every trip the AI chat planner has ever generated for a traveler on
+    this agency's own widget — across every lead/visitor, not scoped to
+    one of them like get_agency_lead's `plans` or analytics.get_visitor's
+    `trips` (both read the same trip_searches table, just filtered
+    narrower). Gives an agency the full "what has our website actually
+    been planning for people" history, distinct from the trip_plans table
+    above (which an agency or AI drafts on demand to hand someone, rather
+    than a traveler generating for themselves). `search` matches the
+    traveler's own query text or the destination the extractor pulled out
+    of it (trip_request is JSONB, no fixed column for destination).
+    Excludes `t.is_agency_internal` threads — an agency admin's own
+    sessions on their internal AI chat planner (routers/agency_planner.py)
+    are not a traveler's, and must never show up here as if one were."""
+    conditions, values = ["t.agency_id = $1", "NOT t.is_agency_internal"], [agency_id]
+    if search:
+        values.append(f"%{search}%")
+        conditions.append(f"(ts.query ILIKE ${len(values)} OR ts.trip_request->>'destination' ILIKE ${len(values)})")
+    where = " AND ".join(conditions)
+    order_by = "ts.created_at DESC" if sort != "oldest" else "ts.created_at ASC"
+
+    pool = get_pool()
+    total = await pool.fetchval(f"SELECT count(*) FROM trip_searches ts JOIN threads t ON t.id = ts.thread_id WHERE {where}", *values)
+    values.extend([limit, offset])
+    rows = await pool.fetch(
+        f"""
+        SELECT ts.id, ts.thread_id, t.title AS thread_title, ts.query, ts.trip_request, ts.status,
+               ts.lead_id, l.name AS lead_name, l.email AS lead_email, l.phone AS lead_phone,
+               ts.pdf_url, ts.created_at, ts.completed_at,
+               (ts.itinerary IS NOT NULL) AS has_itinerary,
+               COALESCE(fu.followups_total, 0) AS followups_total,
+               COALESCE(fu.followups_email, 0) AS followups_email,
+               COALESCE(fu.followups_whatsapp, 0) AS followups_whatsapp,
+               fu.last_followup_at
+        FROM trip_searches ts
+        JOIN threads t ON t.id = ts.thread_id
+        LEFT JOIN leads l ON l.id = ts.lead_id
+        LEFT JOIN LATERAL (
+            SELECT count(*) AS followups_total,
+                   count(*) FILTER (WHERE channel = 'email') AS followups_email,
+                   count(*) FILTER (WHERE channel = 'whatsapp') AS followups_whatsapp,
+                   max(created_at) AS last_followup_at
+            FROM trip_search_followups f WHERE f.trip_search_id = ts.id
+        ) fu ON TRUE
+        WHERE {where}
+        ORDER BY {order_by}
+        LIMIT ${len(values) - 1} OFFSET ${len(values)}
+        """,
+        *values,
+    )
+    return _rows(rows), total
+
+
+async def get_agency_trip_search(agency_id: int, trip_search_id: int) -> dict | None:
+    """Agency-scoped single-row lookup for a traveler-generated trip
+    search (see list_agency_generated_trip_searches above) — used to
+    verify ownership before sending a follow-up, and to pull the linked
+    lead's own contact details as the follow-up's default. Excludes
+    `is_agency_internal` threads too, same reasoning as the list query —
+    there's never a legitimate "follow up" on the agency's own internal
+    planner session."""
+    row = await get_pool().fetchrow(
+        """
+        SELECT ts.id, ts.thread_id, ts.query, ts.trip_request, ts.status, ts.pdf_url,
+               ts.lead_id, l.email AS lead_email, l.phone AS lead_phone
+        FROM trip_searches ts
+        JOIN threads t ON t.id = ts.thread_id
+        LEFT JOIN leads l ON l.id = ts.lead_id
+        WHERE ts.id = $1 AND t.agency_id = $2 AND NOT t.is_agency_internal
+        """,
+        trip_search_id, agency_id,
+    )
+    return _row(row)
+
+
+async def create_trip_search_followup(
+    *, trip_search_id: int, agency_id: int, sent_by: int | None, channel: str, sent_to: str,
+) -> dict:
+    row = await get_pool().fetchrow(
+        """
+        INSERT INTO trip_search_followups (trip_search_id, agency_id, sent_by, channel, sent_to)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id, trip_search_id, agency_id, sent_by, channel, sent_to, created_at
+        """,
+        trip_search_id, agency_id, sent_by, channel, sent_to,
+    )
+    return _row(row)
+
+
 async def set_lead_stripe_checkout_session(lead_id: int, session_id: str) -> None:
     await get_pool().execute(
         "UPDATE leads SET stripe_checkout_session_id = $1, updated_at = now() WHERE id = $2",
@@ -2064,97 +2877,266 @@ async def set_lead_stripe_checkout_session(lead_id: int, session_id: str) -> Non
     )
 
 
-async def mark_lead_booked_via_stripe(
-    *, session_id: str, booking_value_cents: int, booking_currency: str, commission_cents: int, payment_intent_id: str | None,
+async def set_lead_paddle_transaction(lead_id: int, transaction_id: str) -> None:
+    await get_pool().execute(
+        "UPDATE leads SET paddle_transaction_id = $1, updated_at = now() WHERE id = $2",
+        transaction_id, lead_id,
+    )
+
+
+async def _mark_lead_booked(
+    *, lookup_column: str, lookup_value: str, payment_collected_by: str,
+    booking_value_cents: int, booking_currency: str, commission_cents: int,
+    stripe_payment_intent_id: str | None,
 ) -> dict | None:
-    """Applies a completed WhatsApp "Book Now" Stripe payment to the lead it
-    was created for — idempotent per Stripe Checkout Session id (a retried
-    webhook delivery for the same session is a no-op the second time),
-    matching mark_invoice_paid_via_stripe's convention. Unlike that
-    function, this never creates an invoice: the platform already holds
-    the full payment here, so it owes the agency a payout of
-    booking_value_cents - commission_cents, settled manually rather than
-    billed (see the payment_collected_by column's docstring in schema.sql)."""
+    """Shared by mark_lead_booked_via_stripe/mark_lead_booked_via_paddle —
+    idempotent per gateway reference (a retried webhook delivery for the
+    same session/transaction is a no-op the second time), matching
+    mark_invoice_paid_via_stripe's convention. Never creates an invoice:
+    the platform already holds the full payment here, so it owes the
+    agency a payout of booking_value_cents - commission_cents, settled
+    manually rather than billed (see the payment_collected_by column's
+    docstring in schema.sql)."""
     row = await get_pool().fetchrow(
-        "SELECT id, payment_collected_by FROM leads WHERE stripe_checkout_session_id = $1", session_id
+        f"SELECT id, payment_collected_by FROM leads WHERE {lookup_column} = $1", lookup_value
     )
     if row is None:
-        logger.warning("Stripe booking webhook for unknown checkout session %s", session_id)
+        logger.warning("%s booking webhook for unknown reference %s", payment_collected_by, lookup_value)
         return None
-    if row["payment_collected_by"] == "platform_stripe":
+    if row["payment_collected_by"] == payment_collected_by:
         return await get_lead_admin(row["id"])  # already applied — webhook retry
 
     await get_pool().execute(
         """
         UPDATE leads SET status = 'booked', booking_value_cents = $1, booking_currency = $2,
-            commission_cents = $3, payment_collected_by = 'platform_stripe',
-            stripe_payment_intent_id = $4, updated_at = now()
-        WHERE id = $5
+            commission_cents = $3, payment_collected_by = $4,
+            stripe_payment_intent_id = COALESCE($5, stripe_payment_intent_id), updated_at = now()
+        WHERE id = $6
         """,
-        booking_value_cents, booking_currency, commission_cents, payment_intent_id, row["id"],
+        booking_value_cents, booking_currency, commission_cents, payment_collected_by,
+        stripe_payment_intent_id, row["id"],
     )
     return await get_lead_admin(row["id"])
 
 
-async def get_public_booking_status(session_id: str) -> dict | None:
+async def mark_lead_booked_via_stripe(
+    *, session_id: str, booking_value_cents: int, booking_currency: str, commission_cents: int, payment_intent_id: str | None,
+) -> dict | None:
+    """Applies a completed "Book Now" Stripe payment to the lead it was
+    created for — see _mark_lead_booked."""
+    return await _mark_lead_booked(
+        lookup_column="stripe_checkout_session_id", lookup_value=session_id, payment_collected_by="platform_stripe",
+        booking_value_cents=booking_value_cents, booking_currency=booking_currency, commission_cents=commission_cents,
+        stripe_payment_intent_id=payment_intent_id,
+    )
+
+
+async def mark_lead_booked_via_paddle(
+    *, transaction_id: str, booking_value_cents: int, booking_currency: str, commission_cents: int,
+) -> dict | None:
+    """Applies a completed "Book Now" Paddle payment to the lead it was
+    created for — see _mark_lead_booked. Paddle is the primary gateway
+    for this traveler-booking charge today (settings.booking_payment_gateway)."""
+    return await _mark_lead_booked(
+        lookup_column="paddle_transaction_id", lookup_value=transaction_id, payment_collected_by="platform_paddle",
+        booking_value_cents=booking_value_cents, booking_currency=booking_currency, commission_cents=commission_cents,
+        stripe_payment_intent_id=None,
+    )
+
+
+async def get_public_booking_status(reference: str) -> dict | None:
     """Narrow, public-safe read for the booking confirmation page — only
     what a traveler needs to see their own booking went through, never the
     full lead row (notes, other contact details, etc. stay internal).
-    Left-joins flight_order_requests so a real flight booking's status
-    reflects whether the actual Duffel order succeeded, not just whether
-    Stripe payment cleared — a hotel booking (no row there) or a flight
-    whose payment hasn't been confirmed yet both just show the lead's own
-    status, same as before this table existed."""
+    `reference` is whichever gateway's checkout/transaction id the
+    confirmation page was given (Stripe session id or Paddle transaction
+    id) — matched against either lead column since the caller doesn't
+    need to know which gateway was used. Joins flight_order_requests by
+    lead_id (gateway-agnostic, and also the only way to find a 'hold'
+    row, which has no checkout session/transaction at all) so a real
+    flight booking's status reflects whether the actual Duffel order
+    succeeded or is on hold, not just whether payment cleared — a hotel
+    booking (no row there) or a flight whose payment hasn't been
+    confirmed yet both just show the lead's own status, same as before
+    this table existed."""
     return _row(await get_pool().fetchrow(
         """
         SELECT l.status, l.booking_value_cents, l.booking_currency, l.name,
-               f.status AS flight_order_status, f.booking_reference, f.error_message
+               f.status AS flight_order_status, f.booking_reference, f.error_message,
+               f.order_type AS flight_order_type, f.hold_expires_at
         FROM leads l
-        LEFT JOIN flight_order_requests f ON f.stripe_checkout_session_id = l.stripe_checkout_session_id
-        WHERE l.stripe_checkout_session_id = $1
+        LEFT JOIN flight_order_requests f ON f.lead_id = l.id
+        WHERE l.stripe_checkout_session_id = $1 OR l.paddle_transaction_id = $1
+        ORDER BY f.created_at DESC
+        LIMIT 1
         """,
-        session_id,
+        reference,
     ))
 
 
 # --- flight orders (real Duffel bookings) ----------------------------------
 
 async def create_flight_order_request(
-    agency_id: int, lead_id: int, session_id: str, offer_id: str, passenger_ids: list[str],
+    agency_id: int, lead_id: int, offer_id: str, passenger_ids: list[str],
     total_amount: str, currency: str, passengers: list[dict],
-) -> None:
-    await get_pool().execute(
+    *,
+    payment_gateway: str = "stripe",
+    stripe_checkout_session_id: str | None = None,
+    paddle_transaction_id: str | None = None,
+    order_type: str = "instant",
+    revalidated_amount: str | None = None,
+    revalidated_currency: str | None = None,
+    customer_facing_amount: str | None = None,
+    agency_markup_amount: str | None = None,
+    platform_fee_amount: str | None = None,
+    markup_bps: int | None = None,
+    platform_fee_bps: int | None = None,
+    selected_services: list[dict] | None = None,
+) -> dict:
+    """`total_amount`/`currency` are always the PROVIDER's own price —
+    what create_order/pay_for_held_order actually pay Duffel — never the
+    marked-up customer-facing figure. `revalidated_amount`/
+    `revalidated_currency` record what the server re-checked the offer's
+    live price against via flights.get_offer right before this row was
+    created (an audit trail proving it wasn't just trusted from the
+    client). `customer_facing_amount`/`agency_markup_amount`/
+    `platform_fee_amount`/`markup_bps`/`platform_fee_bps` are the pricing
+    breakdown this booking was actually quoted at (see
+    booking_pricing.quote_booking) — a snapshot, so a later change to
+    platform/agency pricing settings never retroactively changes what an
+    already-placed booking looked like."""
+    row = await get_pool().fetchrow(
         """
         INSERT INTO flight_order_requests
-            (agency_id, lead_id, stripe_checkout_session_id, offer_id, passenger_ids, total_amount, currency, passengers)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            (agency_id, lead_id, payment_gateway, stripe_checkout_session_id, paddle_transaction_id,
+             offer_id, passenger_ids, total_amount, currency, passengers, order_type,
+             revalidated_amount, revalidated_currency, revalidated_at,
+             customer_facing_amount, agency_markup_amount, platform_fee_amount, markup_bps, platform_fee_bps,
+             selected_services)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), $14, $15, $16, $17, $18, $19)
+        RETURNING *
         """,
-        agency_id, lead_id, session_id, offer_id, passenger_ids, total_amount, currency, passengers,
+        agency_id, lead_id, payment_gateway, stripe_checkout_session_id, paddle_transaction_id,
+        offer_id, passenger_ids, total_amount, currency, passengers, order_type,
+        revalidated_amount, revalidated_currency,
+        customer_facing_amount, agency_markup_amount, platform_fee_amount, markup_bps, platform_fee_bps,
+        selected_services,
     )
+    return _row(row)
 
 
-async def get_pending_flight_order_request(session_id: str) -> dict | None:
+async def get_pending_flight_order_request_by_stripe_session(session_id: str) -> dict | None:
     return _row(await get_pool().fetchrow(
         "SELECT * FROM flight_order_requests WHERE stripe_checkout_session_id = $1 AND status = 'pending'",
         session_id,
     ))
 
 
-async def mark_flight_order_booked(session_id: str, duffel_order_id: str, booking_reference: str | None) -> None:
+async def get_pending_flight_order_request_by_paddle_transaction(transaction_id: str) -> dict | None:
+    return _row(await get_pool().fetchrow(
+        "SELECT * FROM flight_order_requests WHERE paddle_transaction_id = $1 AND status = 'pending'",
+        transaction_id,
+    ))
+
+
+async def mark_flight_order_booked(request_id: int, duffel_order_id: str, booking_reference: str | None) -> None:
+    await get_pool().execute(
+        "UPDATE flight_order_requests SET status = 'booked', duffel_order_id = $2, booking_reference = $3, updated_at = now() WHERE id = $1",
+        request_id, duffel_order_id, booking_reference,
+    )
+
+
+async def mark_flight_order_on_hold(
+    request_id: int, duffel_order_id: str, booking_reference: str | None, hold_expires_at,
+) -> None:
     await get_pool().execute(
         """
-        UPDATE flight_order_requests SET status = 'booked', duffel_order_id = $2, booking_reference = $3, updated_at = now()
-        WHERE stripe_checkout_session_id = $1
+        UPDATE flight_order_requests
+        SET status = 'on_hold', duffel_order_id = $2, booking_reference = $3, hold_expires_at = $4, updated_at = now()
+        WHERE id = $1
         """,
-        session_id, duffel_order_id, booking_reference,
+        request_id, duffel_order_id, booking_reference, hold_expires_at,
     )
 
 
-async def mark_flight_order_failed(session_id: str, error_message: str) -> None:
+async def get_flight_order_request_for_agency(agency_id: int, order_request_id: int) -> dict | None:
+    return _row(await get_pool().fetchrow(
+        "SELECT * FROM flight_order_requests WHERE id = $1 AND agency_id = $2", order_request_id, agency_id,
+    ))
+
+
+async def set_flight_order_request_payment_reference(
+    request_id: int, *, payment_gateway: str, stripe_checkout_session_id: str | None, paddle_transaction_id: str | None,
+) -> None:
+    """Attaches a gateway reference to an EXISTING on-hold row, for paying
+    it off (see routers/public.py's pay_flight_hold) — the row's own
+    status stays 'on_hold' throughout (never flips to 'pending'), so a
+    lookup here is always distinguishable from a brand-new instant
+    booking's pending row (see get_awaiting_hold_payment_by_*)."""
     await get_pool().execute(
-        "UPDATE flight_order_requests SET status = 'failed', error_message = $2, updated_at = now() WHERE stripe_checkout_session_id = $1",
-        session_id, error_message[:2000],
+        """
+        UPDATE flight_order_requests
+        SET payment_gateway = $2, stripe_checkout_session_id = $3, paddle_transaction_id = $4, updated_at = now()
+        WHERE id = $1
+        """,
+        request_id, payment_gateway, stripe_checkout_session_id, paddle_transaction_id,
     )
+
+
+async def get_awaiting_hold_payment_by_stripe_session(session_id: str) -> dict | None:
+    return _row(await get_pool().fetchrow(
+        "SELECT * FROM flight_order_requests WHERE stripe_checkout_session_id = $1 AND status = 'on_hold'", session_id,
+    ))
+
+
+async def get_awaiting_hold_payment_by_paddle_transaction(transaction_id: str) -> dict | None:
+    return _row(await get_pool().fetchrow(
+        "SELECT * FROM flight_order_requests WHERE paddle_transaction_id = $1 AND status = 'on_hold'", transaction_id,
+    ))
+
+
+async def mark_flight_order_failed(request_id: int, error_message: str) -> None:
+    await get_pool().execute(
+        "UPDATE flight_order_requests SET status = 'failed', error_message = $2, updated_at = now() WHERE id = $1",
+        request_id, error_message[:2000],
+    )
+
+
+async def mark_flight_order_cancelled(
+    request_id: int, *, duffel_cancellation_id: str, refund_amount: str | None, refund_currency: str | None,
+) -> None:
+    await get_pool().execute(
+        """
+        UPDATE flight_order_requests
+        SET status = 'cancelled', duffel_cancellation_id = $2, cancellation_refund_amount = $3,
+            cancellation_refund_currency = $4, cancelled_at = now(), updated_at = now()
+        WHERE id = $1
+        """,
+        request_id, duffel_cancellation_id, refund_amount, refund_currency,
+    )
+
+
+async def get_booked_flight_order_for_agency(agency_id: int, lead_id: int) -> dict | None:
+    """A cancellable booking — must have a real Duffel order (booked or
+    on_hold both have one; a 'pending'/'failed' row doesn't) and belong to
+    this agency. Callers decide what's actually allowed from 'on_hold'
+    (Duffel's own cancellation API works on any order with an id,
+    regardless of payment state) vs 'booked'."""
+    return _row(await get_pool().fetchrow(
+        """
+        SELECT * FROM flight_order_requests
+        WHERE agency_id = $1 AND lead_id = $2 AND status IN ('booked', 'on_hold') AND duffel_order_id IS NOT NULL
+        ORDER BY created_at DESC LIMIT 1
+        """,
+        agency_id, lead_id,
+    ))
+
+
+async def get_earned_ledger_entry_for_order(flight_order_request_id: int) -> dict | None:
+    return _row(await get_pool().fetchrow(
+        "SELECT * FROM booking_ledger_entries WHERE flight_order_request_id = $1 AND event_type = 'earned' LIMIT 1",
+        flight_order_request_id,
+    ))
 
 
 async def set_lead_email(agency_id: int, lead_id: int, email: str) -> None:
@@ -2285,11 +3267,13 @@ async def list_admin_audit_actions() -> list[str]:
 
 # --- provider kill switches ------------------------------------------------------
 
-# The only provider wired to an actual enforcement check today (see
-# app/tools/hotels.py) — add an entry here (and its own enforcement check)
-# before exposing a new one in the admin UI, so a toggle never silently
-# does nothing.
-KNOWN_PROVIDERS = {"duffel_stays": "Duffel Stays (hotel search)"}
+# Add an entry here (and its own enforcement check, e.g. app/tools/
+# hotels.py's/flights.py's get_provider_status call) before exposing a
+# new one in the admin UI, so a toggle never silently does nothing.
+KNOWN_PROVIDERS = {
+    "duffel_stays": "Duffel Stays (hotel search)",
+    "duffel_flights": "Duffel Flights (flight search)",
+}
 
 
 def _provider_cache_key(provider: str) -> str:

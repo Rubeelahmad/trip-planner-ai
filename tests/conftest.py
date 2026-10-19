@@ -174,3 +174,43 @@ def compiled_graph(fake_llm_env):
     from app.agents.graph import _build_graph
 
     return _build_graph(InMemorySaver())
+
+
+async def resume_past_selection(compiled_graph, config, *, stop_before: frozenset = frozenset()) -> list[str]:
+    """Fast-forwards through any pending flight_selection/hotel_selection
+    interrupt(s) by accepting whichever option is listed first — for tests
+    that aren't themselves exercising the selection UI (most of them; see
+    test_flight_and_hotel_selection_flow and friends for the ones that
+    are). selection.py now always asks about a selection whenever there's
+    at least one real option, including the single-offer default fakes
+    above, rather than silently auto-picking it — every other test that
+    only cares about what happens *after* flight/hotel data is gathered
+    needs to step past that ask first.
+
+    Since flights_agent/hotels_agent run as separate sequential supervisor
+    hops, and a selection interrupt now pauses the ENTIRE astream (not
+    just its own branch) the moment it's hit, hotels_agent may genuinely
+    not have run yet by the time flight_selection first interrupts — so a
+    test checking "hotels_agent" (or hotels_result/selected_hotel) needs
+    the step names gathered DURING this resume, not just its own original
+    astream call. Returns the flat list of event keys seen across every
+    resume this makes, for a caller to `steps.extend(...)` into its own.
+
+    `stop_before` lets a test step past ONE leg automatically (e.g. the
+    single-offer default flight) while leaving the OTHER leg's interrupt
+    (e.g. a deliberately multi-offer hotel_selection) untouched for the
+    test to handle itself — pass the interrupt type(s) to stop at rather
+    than auto-resume, e.g. `stop_before={"hotel_selection"}`."""
+    from langgraph.types import Command
+
+    steps: list[str] = []
+    while True:
+        snapshot = await compiled_graph.aget_state(config)
+        if not snapshot.interrupts:
+            return steps
+        itype = snapshot.interrupts[0].value.get("type")
+        if itype not in ("flight_selection", "hotel_selection") or itype in stop_before:
+            return steps
+        option_id = snapshot.interrupts[0].value["options"][0]["option_id"]
+        async for event in compiled_graph.astream(Command(resume={"option_id": option_id}), config=config, stream_mode="updates"):
+            steps.extend(event.keys())

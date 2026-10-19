@@ -4,9 +4,14 @@ the final plan is grounded in what they actually chose, not an arbitrary
 top-of-list pick. Mirrors the interrupt()/Command pattern already used by
 clarify.py and approval.py.
 
-If there's nothing meaningful to choose between (0 or 1 option), the node
-picks it automatically and moves on without interrupting — asking a human
-to pick from a list of one is just friction.
+Always interrupts to ask whenever there's at least one real option —
+including exactly one, so the traveler still sees and explicitly accepts
+(or skips) it rather than it being silently pre-picked on their behalf.
+Only genuinely empty results (nothing fetched at all) skip the ask, since
+there's nothing to show. Every ask also offers an explicit "skip this
+step" choice — the traveler may not want a flight or hotel booked through
+us at all (e.g. already has one), and previously had no way to say so
+short of stalling the conversation.
 """
 import re
 from typing import Callable
@@ -163,6 +168,10 @@ def _find_option(options: list[dict], option_id) -> dict | None:
     return None
 
 
+def _is_skip(decision) -> bool:
+    return isinstance(decision, dict) and decision.get("skip") is True
+
+
 def _trace(agent: str, summary: str) -> dict:
     return {"agent": agent, "summary": summary}
 
@@ -171,9 +180,8 @@ async def select_flight(state: AgentState) -> Command:
     offers = flight_offers_from_result(state.get("flights_result"))
     options = rank_flight_options(offers)
 
-    if len(options) <= 1:
-        selected = options[0] if options else None
-        return Command(goto="supervisor", update={"selected_flight": selected})
+    if not options:
+        return Command(goto="supervisor", update={"selected_flight": None})
 
     language = state.get("language", "en")
     payload = {
@@ -181,12 +189,22 @@ async def select_flight(state: AgentState) -> Command:
         "question": "أي رحلة جوية تود اختيارها؟" if language == "ar" else "Which flight would you like?",
         "options": options,
         "trip_request": state.get("trip_request", {}),
+        "allow_skip": True,
     }
     decision = interrupt(payload)
-    while not (isinstance(decision, dict) and _find_option(options, decision.get("option_id"))):
-        error = "يرجى اختيار أحد خيارات الرحلات الجوية أعلاه." if language == "ar" else "Please pick one of the flight options above."
+    while not (_is_skip(decision) or (isinstance(decision, dict) and _find_option(options, decision.get("option_id")))):
+        error = "يرجى اختيار أحد خيارات الرحلات الجوية أعلاه، أو تخطي هذه الخطوة." if language == "ar" else "Please pick one of the flight options above, or skip this step."
         payload = {**payload, "error": error}
         decision = interrupt(payload)
+
+    if _is_skip(decision):
+        return Command(
+            goto="supervisor",
+            update={
+                "selected_flight": None,
+                "agent_trace": [*state["agent_trace"], _trace("select_flight", "Traveler skipped flight selection.")],
+            },
+        )
 
     selected = _find_option(options, decision.get("option_id"))
     return Command(
@@ -205,9 +223,8 @@ async def select_hotel(state: AgentState) -> Command:
     hotels = hotel_offers_from_result(state.get("hotels_result"))
     options = rank_hotel_options(hotels)
 
-    if len(options) <= 1:
-        selected = options[0] if options else None
-        return Command(goto="supervisor", update={"selected_hotel": selected})
+    if not options:
+        return Command(goto="supervisor", update={"selected_hotel": None})
 
     language = state.get("language", "en")
     payload = {
@@ -215,12 +232,22 @@ async def select_hotel(state: AgentState) -> Command:
         "question": "أي فندق تود اختياره؟" if language == "ar" else "Which hotel would you like?",
         "options": options,
         "trip_request": state.get("trip_request", {}),
+        "allow_skip": True,
     }
     decision = interrupt(payload)
-    while not (isinstance(decision, dict) and _find_option(options, decision.get("option_id"))):
-        error = "يرجى اختيار أحد خيارات الفنادق أعلاه." if language == "ar" else "Please pick one of the hotel options above."
+    while not (_is_skip(decision) or (isinstance(decision, dict) and _find_option(options, decision.get("option_id")))):
+        error = "يرجى اختيار أحد خيارات الفنادق أعلاه، أو تخطي هذه الخطوة." if language == "ar" else "Please pick one of the hotel options above, or skip this step."
         payload = {**payload, "error": error}
         decision = interrupt(payload)
+
+    if _is_skip(decision):
+        return Command(
+            goto="supervisor",
+            update={
+                "selected_hotel": None,
+                "agent_trace": [*state["agent_trace"], _trace("select_hotel", "Traveler skipped hotel selection.")],
+            },
+        )
 
     selected = _find_option(options, decision.get("option_id"))
     return Command(

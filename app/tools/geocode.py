@@ -1,5 +1,6 @@
 """Geocoding + place lookup via OpenStreetMap Nominatim (free, no API key)."""
 import httpx
+from app.tools.http import new_client
 
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 # Nominatim's usage policy wants a distinctive User-Agent identifying the
@@ -15,7 +16,7 @@ async def geocode_city(city: str) -> dict:
     """Resolve a free-text place name to lat/lon + display name."""
     params = {"q": city, "format": "json", "limit": 1, "addressdetails": 1}
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with new_client(timeout=15) as client:
             resp = await client.get(NOMINATIM_URL, params=params, headers=HEADERS)
             resp.raise_for_status()
             data = resp.json()

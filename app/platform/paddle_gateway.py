@@ -1,12 +1,14 @@
-"""Paddle Billing for agency plan/credit-pack purchases — the
-merchant-of-record alternative to stripe_gateway.py, for running real
-checkouts before the platform has a registered business entity Stripe
-would require. See config.py's paddle_* settings for setup.
+"""Paddle Billing for agency plan/credit-pack purchases AND (see
+create_lead_booking_transaction below) the traveler trip-booking payment
+— the merchant-of-record alternative to stripe_gateway.py, for running
+real checkouts before the platform has a registered business entity
+Stripe would require. See config.py's paddle_* settings for setup.
 
-Scope: agency billing only (plan/credit-pack invoices), mirroring
-stripe_gateway.create_checkout_session — NOT the traveler trip-booking
-checkout (WhatsApp "Book Now", public flights/hotels), which stays
-Stripe-only for now (routers/whatsapp.py, routers/public.py).
+Paddle is the PRIMARY gateway for both agency billing and traveler
+bookings today (settings.booking_payment_gateway governs the latter) —
+Stripe stays fully implemented in parallel as the documented future
+switch-over once the platform's own Stripe business entity is in place;
+flipping that one setting is the whole migration, no code change needed.
 
 Integration shape is fundamentally different from Stripe's, which the
 callers (routers/agency.py, the frontend billing page) have to branch on:
@@ -29,9 +31,11 @@ import hmac
 import logging
 
 import httpx
+from app.tools.http import new_client
 
 from app.config import settings
 from app.platform import notifications, repo
+from app.platform.booking_payments import apply_lead_booking_payment
 
 logger = logging.getLogger("trip_planner.platform.paddle_gateway")
 
@@ -73,7 +77,7 @@ def extract_transaction_earnings_cents(transaction: dict) -> int | None:
 
 async def _get_transaction(transaction_id: str) -> dict | None:
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with new_client(timeout=15) as client:
             resp = await client.get(f"{settings.paddle_api_base}/transactions/{transaction_id}", headers=_headers())
         if resp.status_code == 404:
             return None
@@ -189,7 +193,7 @@ async def create_transaction(invoice: dict) -> dict:
         "custom_data": {"invoice_id": str(invoice["id"]), "agency_id": str(invoice["agency_id"])},
     }
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with new_client(timeout=15) as client:
             resp = await client.post(f"{settings.paddle_api_base}/transactions", headers=_headers(), json=body)
         resp.raise_for_status()
     except httpx.HTTPStatusError as e:
@@ -200,6 +204,79 @@ async def create_transaction(invoice: dict) -> dict:
     data = resp.json()["data"]
     await repo.set_invoice_paddle_transaction(invoice["id"], data["id"])
     return data
+
+
+async def create_lead_booking_transaction(
+    lead: dict, agency: dict, *, amount_cents: int, currency: str, description: str,
+) -> tuple[str, str | None]:
+    """Returns (transaction_id, checkout_url-or-None) for a traveler to pay
+    for their trip directly via Paddle — the public flights/hotels "Book
+    now" flow (routers/public.py). Mirrors
+    stripe_gateway.create_lead_booking_checkout_session's role exactly,
+    but as a one-off Paddle transaction (no invoice row involved, unlike
+    create_transaction above): the money lands in the platform's own
+    Paddle account, and `custom_data.booking_lead_id` (not `invoice_id`)
+    is what the webhook branches on (see routers/paddle_webhook.py).
+    `transaction_id` is what the frontend passes to
+    Paddle.Checkout.open({transactionId}) — the inline overlay is the
+    primary path; `checkout_url` is Paddle's own hosted fallback link for
+    the rare case the frontend can't run the JS overlay (e.g. a reopened
+    tab), None if Paddle didn't return one."""
+    description = description[:150]
+    body = {
+        "items": [
+            {
+                "quantity": 1,
+                "price": {
+                    "description": description,
+                    "name": description,
+                    "unit_price": {"amount": str(amount_cents), "currency_code": currency.upper()},
+                    "product": {"name": description, "tax_category": "saas"},
+                    "tax_mode": "internal",
+                },
+            }
+        ],
+        "currency_code": currency.upper(),
+        "custom_data": {"booking_lead_id": str(lead["id"]), "agency_id": str(agency["id"])},
+    }
+    try:
+        async with new_client(timeout=15) as client:
+            resp = await client.post(f"{settings.paddle_api_base}/transactions", headers=_headers(), json=body)
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        raise PaddleGatewayError(f"Could not start checkout with Paddle: {e.response.text[:300]}") from e
+    except httpx.HTTPError as e:
+        raise PaddleGatewayError(f"Could not start checkout with Paddle: {e}") from e
+
+    data = resp.json()["data"]
+    await repo.set_lead_paddle_transaction(lead["id"], data["id"])
+    checkout_url = (data.get("checkout") or {}).get("url")
+    return data["id"], checkout_url
+
+
+async def sync_lead_booking_transaction(transaction_id: str) -> None:
+    """Called right after Paddle's checkout overlay reports completion for
+    a traveler "Book Now" transaction (the frontend's checkout.completed
+    event handler, via custom_data.booking_lead_id) — proactively checks
+    the transaction's actual status and applies it immediately, rather
+    than depending entirely on the webhook (routers/paddle_webhook.py),
+    which needs PADDLE_WEBHOOK_SECRET configured AND a publicly reachable
+    endpoint for Paddle to call — neither of which is guaranteed in local/
+    sandbox development. Safe to call any number of times: funnels through
+    the same idempotent apply_lead_booking_payment the webhook uses (keyed
+    on transaction id), so a retry or a race with a slightly-later webhook
+    delivery is a safe no-op. Does nothing (not an error) if the
+    transaction isn't actually completed yet — the confirmation page's own
+    poll just keeps showing "pending" until it is."""
+    transaction = await _get_transaction(transaction_id)
+    if transaction is None or transaction.get("status") != "completed":
+        return
+    amount_total = ((transaction.get("details") or {}).get("totals") or {}).get("total")
+    currency = transaction.get("currency_code") or "USD"
+    if amount_total is None:
+        logger.error("Paddle transaction %s completed but has no totals.total to sync", transaction_id)
+        return
+    await apply_lead_booking_payment(gateway="paddle", reference=transaction_id, amount_cents=int(amount_total), currency=currency)
 
 
 async def sync_invoice_status(invoice: dict) -> dict | None:
@@ -256,7 +333,7 @@ async def refund_transaction(transaction_id: str, refund_amount_cents: int, orig
             "items": [{"item_id": line_items[0]["id"], "type": "partial", "amount": str(refund_amount_cents)}],
         }
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with new_client(timeout=15) as client:
             resp = await client.post(f"{settings.paddle_api_base}/adjustments", headers=_headers(), json=body)
         resp.raise_for_status()
     except httpx.HTTPStatusError as e:
@@ -289,7 +366,7 @@ async def get_adjustment_details(adjustment_id: str) -> dict:
     present. Paddle has no single GET /adjustments/{id}; this filters the
     list endpoint by id instead."""
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with new_client(timeout=15) as client:
             resp = await client.get(
                 f"{settings.paddle_api_base}/adjustments", params={"id": adjustment_id}, headers=_headers()
             )

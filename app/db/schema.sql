@@ -130,6 +130,19 @@ CREATE TABLE IF NOT EXISTS agencies (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- This agency's own customer-facing markup on a real flight booking's
+-- provider price, in basis points (500 = 5%) — NULL means "use
+-- settings.booking_markup_default_bps". Always clamped server-side to
+-- [settings.booking_markup_min_bps, booking_markup_max_bps] regardless of
+-- what's submitted here (see booking_pricing.quote_booking) — this column
+-- can never itself put a booking outside the platform-wide range, even if
+-- written directly. Distinct from the platform's own fee
+-- (settings.booking_platform_fee_bps, not configurable per agency) and
+-- from the legacy flat booking_commission_bps a manually-marked-booked
+-- lead still uses (see leads.commission_cents) — see HISTORY.md for why
+-- these three stayed separate rather than one combined field.
+ALTER TABLE agencies ADD COLUMN IF NOT EXISTS booking_markup_bps SMALLINT;
+
 CREATE TABLE IF NOT EXISTS users (
     id BIGSERIAL PRIMARY KEY,
     email TEXT NOT NULL UNIQUE,
@@ -327,6 +340,37 @@ CREATE INDEX IF NOT EXISTS idx_events_type_agency_created ON activity_events (ev
 CREATE INDEX IF NOT EXISTS idx_events_dedupe
     ON activity_events (event_type, (metadata->>'dedupe_key'));
 
+-- Pre-aggregated popularity (Popular Searches page): one row per day, event
+-- type, scope and route/city, bumped in the SAME transaction that records the
+-- search event (repo._bump_popular_counts). The page reads a 30-day window of
+-- these small rows instead of GROUP BY-ing every raw search event, so its cost
+-- no longer grows with how many searches have ever been made. scope_agency_id
+-- 0 = the whole platform (the public marketplace site); otherwise one agency.
+-- key_a = origin (flights/trips) or city (hotels); key_b = destination ('' for
+-- hotels). Raw events are untouched and remain the source of truth: this
+-- table can always be rebuilt from them (repo.backfill_popular_counts).
+CREATE TABLE IF NOT EXISTS popular_daily_counts (
+    day DATE NOT NULL,
+    kind TEXT NOT NULL,
+    scope_agency_id BIGINT NOT NULL,
+    key_a TEXT NOT NULL,
+    key_b TEXT NOT NULL DEFAULT '',
+    search_count BIGINT NOT NULL DEFAULT 0 CHECK (search_count >= 0),
+    PRIMARY KEY (day, kind, scope_agency_id, key_a, key_b)
+);
+CREATE INDEX IF NOT EXISTS idx_popular_counts_lookup
+    ON popular_daily_counts (kind, scope_agency_id, day DESC);
+
+-- The last fully-built Popular Searches bundle per cache key (a durable
+-- "last known good" behind Redis): if Redis is flushed or restarts, visitors
+-- still get the previous bundle instantly while a fresh one builds, instead
+-- of an empty page. One row per key, overwritten on every rebuild.
+CREATE TABLE IF NOT EXISTS popular_snapshots (
+    cache_key TEXT PRIMARY KEY,
+    payload JSONB NOT NULL,
+    generated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- "Notify me if this gets cheaper" subscriptions from the Popular Searches
 -- page's flight/hotel preview cards (see repo.py's create_price_alert).
 -- Storage + confirmation only today — a recurring job that re-checks
@@ -364,6 +408,20 @@ ALTER TABLE activity_events ADD COLUMN IF NOT EXISTS visitor_ref TEXT;
 ALTER TABLE threads ADD COLUMN IF NOT EXISTS agency_id BIGINT REFERENCES agencies(id) ON DELETE SET NULL;
 ALTER TABLE threads ADD COLUMN IF NOT EXISTS visitor_id TEXT;
 ALTER TABLE threads ADD COLUMN IF NOT EXISTS visitor_ref TEXT;
+-- True only for a thread created by routers/agency_planner.py (a logged-
+-- in agency admin using their OWN internal AI chat planner, not a real
+-- website visitor) — keyed off a synthetic visitor_id ("agencyuser-<id>")
+-- that would otherwise be indistinguishable from genuine customer traffic
+-- once hashed into visitor_ref. Excluded from the "Generated via website"
+-- trip-plans tab (repo.list_agency_generated_trip_searches) and from
+-- analytics event recording (app/agents/runner.py's `internal` param) so
+-- an agency testing their own planner never inflates their own Visitors
+-- count, funnel stats, or (per the same concern) ever gets miscounted as
+-- a lead — though a lead never could be created from this path anyway,
+-- since lead creation only ever happens via an explicit POST /api/leads
+-- submission or an inbound WhatsApp message, neither of which this flow
+-- triggers.
+ALTER TABLE threads ADD COLUMN IF NOT EXISTS is_agency_internal BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS idx_threads_visitor ON threads (visitor_id, agency_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_threads_agency_visitor_ref ON threads (agency_id, visitor_ref);
 
@@ -400,10 +458,18 @@ ALTER TABLE leads ADD COLUMN IF NOT EXISTS commission_invoice_id BIGINT REFERENC
 -- commission_cents — settled manually outside the app for now, not via
 -- an invoice. stripe_checkout_session_id is idempotency key for the
 -- webhook (a retried event must not double-book the same session).
-ALTER TABLE leads ADD COLUMN IF NOT EXISTS payment_collected_by TEXT CHECK (payment_collected_by IS NULL OR payment_collected_by IN ('agency', 'platform_stripe'));
+-- 'platform_paddle' added alongside 'platform_stripe' once Paddle became
+-- the primary gateway for this traveler-booking charge too (previously
+-- Stripe-only) — see settings.booking_payment_gateway.
+ALTER TABLE leads DROP CONSTRAINT IF EXISTS leads_payment_collected_by_check;
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS payment_collected_by TEXT;
+ALTER TABLE leads ADD CONSTRAINT leads_payment_collected_by_check
+    CHECK (payment_collected_by IS NULL OR payment_collected_by IN ('agency', 'platform_stripe', 'platform_paddle'));
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS stripe_checkout_session_id TEXT;
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS stripe_payment_intent_id TEXT;
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS paddle_transaction_id TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_leads_stripe_checkout_session ON leads (stripe_checkout_session_id) WHERE stripe_checkout_session_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_leads_paddle_transaction ON leads (paddle_transaction_id) WHERE paddle_transaction_id IS NOT NULL;
 
 -- =============================================================================
 -- WhatsApp channel: an agency connects its own WhatsApp Business (Cloud
@@ -608,6 +674,150 @@ CREATE TABLE IF NOT EXISTS whatsapp_feedback (
 
 CREATE INDEX IF NOT EXISTS idx_whatsapp_feedback_agency ON whatsapp_feedback (agency_id, created_at DESC);
 
+-- A durable log of every proposal PDF an agency has actually sent a
+-- traveler over WhatsApp (routers/agency.py's send_lead_proposal /
+-- send_all_lead_proposals) — until this table, a sent proposal's only
+-- trace was a chat message with a `proposal_pdf_url` in its metadata,
+-- which can't be listed/aggregated per agency. A price/label/title
+-- snapshot is stored here (not just a foreign key into some "proposal"
+-- definition) because proposals themselves are never persisted —
+-- proposals.generate_proposals computes them fresh each time and nothing
+-- about a tier has an id of its own until it's actually sent.
+CREATE TABLE IF NOT EXISTS sent_proposals (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    lead_id BIGINT REFERENCES leads(id) ON DELETE SET NULL,
+    sent_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    label TEXT NOT NULL,
+    title TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    total_price NUMERIC(12, 2) NOT NULL,
+    pdf_url TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sent_proposals_agency ON sent_proposals (agency_id, created_at DESC);
+
+-- Which channel a proposal was actually sent over, and the exact address/
+-- number it went to (not just whichever lead it's linked to, since an
+-- agency can override the recipient at send time) — added once email
+-- sending joined WhatsApp as a channel for AI-drafted proposals (see
+-- routers/agency.py's send_lead_proposal_email). Existing rows predate
+-- the email channel and were always WhatsApp, hence the default.
+ALTER TABLE sent_proposals ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'whatsapp' CHECK (channel IN ('email', 'whatsapp'));
+ALTER TABLE sent_proposals ADD COLUMN IF NOT EXISTS sent_to TEXT;
+
+-- An agency-authored custom proposal — built in the agency dashboard's
+-- own editor rather than generated from a lead's flight/hotel search
+-- (contrast with proposals.generate_proposals + sent_proposals above,
+-- which log an AI-drafted proposal's send). `blocks` is an ordered JSONB
+-- array of {"type": "text"|"image"|"link", ...} — a small page-builder
+-- shape rather than a rigid schema, so an agency can freely mix prose,
+-- photos and links (flight/hotel details included as plain blocks, not
+-- their own structured fields, since a custom proposal isn't tied to any
+-- live search result). `is_template` marks a reusable starting point an
+-- agency duplicates rather than a one-off sent to a specific traveler;
+-- `lead_id` is optional — a proposal can be drafted and shared via its
+-- public link before any lead row exists for the recipient.
+-- `share_token` is the public, unauthenticated lookup key (see
+-- routers/public.py) — never the numeric id, so a link can't be
+-- enumerated to find other agencies' proposals.
+CREATE TABLE IF NOT EXISTS custom_proposals (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    lead_id BIGINT REFERENCES leads(id) ON DELETE SET NULL,
+    created_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    destination TEXT NOT NULL DEFAULT '',
+    cover_image_url TEXT,
+    price NUMERIC(12, 2),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    valid_until DATE,
+    summary TEXT NOT NULL DEFAULT '',
+    blocks JSONB NOT NULL DEFAULT '[]',
+    is_template BOOLEAN NOT NULL DEFAULT FALSE,
+    share_token TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_custom_proposals_agency ON custom_proposals (agency_id, created_at DESC);
+
+-- An agency-authored trip plan — the structured counterpart to
+-- custom_proposals above. Where a custom proposal is a loose page-builder
+-- (free-form text/image/link blocks, no fixed shape), a trip plan has the
+-- concrete fields an actual itinerary needs: route, dates, party size,
+-- an optional selected flight/hotel (JSONB, same offer shape the AI
+-- planner already produces — see app/agents/selection.py — so a hand-typed
+-- plan and an AI-generated one are interchangeable), and `itinerary_text`,
+-- a day-by-day Markdown body either typed by the agency or produced by
+-- `app/platform/trip_plans.py:ai_generate_trip_plan`, which reuses the
+-- same `app/agents/itinerary.py:draft_itinerary_text` the client-facing
+-- chat planner uses — the AI path is a one-shot draft into this table,
+-- never a live conversational graph run. `source` just records which path
+-- created it; both are equally editable afterwards. Share/send mechanics
+-- (share_token, lead_id, is_template) mirror custom_proposals exactly.
+CREATE TABLE IF NOT EXISTS trip_plans (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    lead_id BIGINT REFERENCES leads(id) ON DELETE SET NULL,
+    created_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'ai', 'ai_chat')),
+    title TEXT NOT NULL,
+    origin TEXT NOT NULL DEFAULT '',
+    destination TEXT NOT NULL DEFAULT '',
+    start_date DATE,
+    end_date DATE,
+    adults INTEGER NOT NULL DEFAULT 1,
+    budget NUMERIC(12, 2),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    cover_image_url TEXT,
+    summary TEXT NOT NULL DEFAULT '',
+    itinerary_text TEXT NOT NULL DEFAULT '',
+    flight JSONB,
+    hotel JSONB,
+    total_price NUMERIC(12, 2),
+    is_template BOOLEAN NOT NULL DEFAULT FALSE,
+    share_token TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_trip_plans_agency ON trip_plans (agency_id, created_at DESC);
+
+-- 'ai_chat' (the conversational agency-ai-planner, see routers/
+-- agency_planner.py) added after the table already existed on some
+-- databases with the narrower 'manual'/'ai' CHECK — re-created rather
+-- than left to the inline CREATE TABLE clause above, which only takes
+-- effect on a brand-new table.
+ALTER TABLE trip_plans DROP CONSTRAINT IF EXISTS trip_plans_source_check;
+ALTER TABLE trip_plans ADD CONSTRAINT trip_plans_source_check CHECK (source IN ('manual', 'ai', 'ai_chat'));
+
+-- A log of "we reached out about this" for a traveler-generated
+-- trip_searches row shown on the agency's "Generated via website" tab —
+-- many of those are incomplete (status 'awaiting_human', the visitor
+-- just never finished) and worth a nudge, and even completed ones can be
+-- worth following up on. `trip_search_id` cascades: if the visitor
+-- deletes their thread, Postgres' ON DELETE CASCADE on
+-- trip_searches.thread_id already hard-deletes the trip_searches row
+-- (see repository.delete_thread's docstring) — cascading from there too
+-- means a follow-up log for a search that no longer exists can't be
+-- orphaned or need separate cleanup; there's never anything to "stop
+-- following up on" for a deleted search; it's just gone, by design,
+-- already, with nothing more needed here.
+CREATE TABLE IF NOT EXISTS trip_search_followups (
+    id BIGSERIAL PRIMARY KEY,
+    trip_search_id BIGINT NOT NULL REFERENCES trip_searches(id) ON DELETE CASCADE,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    sent_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    channel TEXT NOT NULL CHECK (channel IN ('email', 'whatsapp')),
+    sent_to TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_trip_search_followups_search ON trip_search_followups (trip_search_id, created_at DESC);
+
 -- An agency owner asking the platform team for a live walkthrough (the
 -- "Request a demo" button on the /for-agencies landing page) — not tied
 -- to any agencies row, since the person submitting it doesn't have an
@@ -659,19 +869,123 @@ CREATE TABLE IF NOT EXISTS flight_order_requests (
     id BIGSERIAL PRIMARY KEY,
     agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
     lead_id BIGINT REFERENCES leads(id) ON DELETE SET NULL,
-    stripe_checkout_session_id TEXT NOT NULL UNIQUE,
+    -- Nullable now that a hold order has no payment/checkout session at
+    -- all at creation time (see order_type/hold_expires_at below) — only
+    -- one of stripe_checkout_session_id/paddle_transaction_id is ever set
+    -- for an 'instant' row, and neither is set for a 'hold' row until it's
+    -- actually paid.
+    stripe_checkout_session_id TEXT UNIQUE,
     offer_id TEXT NOT NULL,
     passenger_ids JSONB NOT NULL,
     total_amount TEXT NOT NULL,
     currency TEXT NOT NULL,
     passengers JSONB NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'booked', 'failed')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'booked', 'on_hold', 'failed')),
     duffel_order_id TEXT,
     booking_reference TEXT,
     error_message TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Existing installations: the column predates payment-gateway choice and
+-- hold orders, so it's NOT NULL UNIQUE from the original CREATE TABLE
+-- above — relax that for a table that already exists, rather than only
+-- applying to a fresh one.
+ALTER TABLE flight_order_requests ALTER COLUMN stripe_checkout_session_id DROP NOT NULL;
+ALTER TABLE flight_order_requests DROP CONSTRAINT IF EXISTS flight_order_requests_status_check;
+ALTER TABLE flight_order_requests ADD CONSTRAINT flight_order_requests_status_check
+    CHECK (status IN ('pending', 'booked', 'on_hold', 'failed', 'cancelled'));
+-- Which gateway actually collected payment for an 'instant' row (Paddle
+-- is primary for traveler bookings today — see
+-- settings.booking_payment_gateway — Stripe stays fully implemented as
+-- the documented future switch-over). Existing rows predate this column
+-- and were all Stripe, hence the default.
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS payment_gateway TEXT NOT NULL DEFAULT 'stripe' CHECK (payment_gateway IN ('stripe', 'paddle'));
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS paddle_transaction_id TEXT UNIQUE;
+-- 'instant' (pay now, ticket immediately) or 'hold' (reserve space/price,
+-- pay later — only offered when Duffel's own payment_requirements say
+-- this specific offer supports it). See app/tools/flights.create_order.
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS order_type TEXT NOT NULL DEFAULT 'instant' CHECK (order_type IN ('instant', 'hold'));
+-- Duffel's own payment_required_by for a held order — the deadline
+-- pay_for_held_order must beat, surfaced to the traveler/agency so a
+-- hold doesn't silently lapse.
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS hold_expires_at TIMESTAMPTZ;
+-- An auditable snapshot of the price this row was ACTUALLY checked
+-- against at booking time (via flights.get_offer), distinct from
+-- total_amount/currency above (what the traveler was quoted/agreed to
+-- pay) — lets a later dispute or financial review confirm the server
+-- re-verified Duffel's live price before charging, rather than trusting
+-- whatever the client submitted.
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS revalidated_amount TEXT;
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS revalidated_currency TEXT;
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS revalidated_at TIMESTAMPTZ;
+
+-- The pricing breakdown this specific booking was actually quoted at
+-- (app/platform/booking_pricing.py), snapshotted at checkout time so a
+-- later change to platform/agency markup settings never retroactively
+-- changes what an already-placed booking looks like in reports. provider
+-- base is the figure actually owed to Duffel/the airline (what
+-- total_amount/currency above already were, unchanged) — customer_facing
+-- is what the traveler was actually charged (provider base + agency
+-- markup); the platform fee is the platform's own share of that markup,
+-- not an amount added on top of what the customer pays. All NULL for a
+-- booking placed before this pricing model existed (no markup was ever
+-- applied) and for a hotel booking (no markup model yet — see HISTORY.md).
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS customer_facing_amount TEXT;
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS agency_markup_amount TEXT;
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS platform_fee_amount TEXT;
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS markup_bps INTEGER;
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS platform_fee_bps INTEGER;
+
+-- Extra baggage the traveler selected at checkout (see
+-- flights.get_offer's available_services, create_order's `services`
+-- param) — a snapshot of what was actually ordered, not re-derived from
+-- Duffel later. NULL/empty for a booking placed before extras existed.
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS selected_services JSONB;
+
+-- Cancellation tracking — see flights.quote_order_cancellation/
+-- confirm_order_cancellation and routers/agency.py's cancellation
+-- routes. `refund_amount`/`refund_currency` are Duffel's own quoted
+-- refund for the PROVIDER portion (never assumed to equal the full
+-- customer-facing amount the traveler paid — an airline cancellation
+-- penalty can make them lower, see booking_payments.py's refund policy).
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS duffel_cancellation_id TEXT;
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS cancellation_refund_amount TEXT;
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS cancellation_refund_currency TEXT;
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+
+-- Auditable, append-only financial ledger for real bookings — one row
+-- per actually-earned event (see app/platform/booking_pricing.py and
+-- booking_payments.py's recording point: only written once a booking is
+-- genuinely confirmed, i.e. the real Duffel order was created, never
+-- merely once payment cleared — a payment that clears but whose order
+-- creation then fails has nothing to take a margin on). A cancellation/
+-- refund writes a 'reversed' row referencing the original rather than
+-- editing or deleting it, so historical reporting always reflects what
+-- was true at the time, not what a later refund made it retroactively.
+CREATE TABLE IF NOT EXISTS booking_ledger_entries (
+    id BIGSERIAL PRIMARY KEY,
+    lead_id BIGINT NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    flight_order_request_id BIGINT REFERENCES flight_order_requests(id) ON DELETE SET NULL,
+    channel TEXT NOT NULL CHECK (channel IN ('flight_booking', 'flight_booking_hold', 'hotel_booking')),
+    event_type TEXT NOT NULL CHECK (event_type IN ('earned', 'reversed')),
+    -- NULL for a 'reversed' row referencing an earlier 'earned' one — see reversed_entry_id.
+    reversed_entry_id BIGINT REFERENCES booking_ledger_entries(id) ON DELETE SET NULL,
+    provider_base_amount NUMERIC(12, 2) NOT NULL,
+    agency_markup_amount NUMERIC(12, 2) NOT NULL,
+    platform_fee_amount NUMERIC(12, 2) NOT NULL,
+    customer_facing_amount NUMERIC(12, 2) NOT NULL,
+    currency TEXT NOT NULL,
+    markup_bps INTEGER NOT NULL,
+    platform_fee_bps INTEGER NOT NULL,
+    payment_gateway TEXT,
+    gateway_reference TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_booking_ledger_agency ON booking_ledger_entries (agency_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_booking_ledger_lead ON booking_ledger_entries (lead_id);
 
 -- The real calendar+time slot a demo request picks (replaces the old
 -- vague "Mon-Fri mornings" checkboxes — see notifications.py).

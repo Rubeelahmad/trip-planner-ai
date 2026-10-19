@@ -123,6 +123,7 @@ async def _top_destinations(conn, agency_id: int | None, start: datetime, limit:
                count(ts.lead_id) AS converted
         FROM trip_searches ts JOIN threads t ON t.id = ts.thread_id
         WHERE ($1::bigint IS NULL OR t.agency_id = $1) AND ts.created_at >= $2
+          AND NOT t.is_agency_internal
           AND COALESCE(trim(ts.trip_request->>'destination'), '') <> ''
         GROUP BY 1 ORDER BY 2 DESC, 1 ASC LIMIT $3
         """,

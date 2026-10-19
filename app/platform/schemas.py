@@ -2,8 +2,8 @@
 repo layer (FastAPI serializes datetimes/Decimals), so only inputs — the
 part that needs validation — are modeled here."""
 import re
-from datetime import datetime, timedelta, timezone
-from typing import Literal
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -164,6 +164,14 @@ class ProposalSend(BaseModel):
     itinerary_text: str = Field(default="", max_length=20000)
 
 
+class ProposalSendEmail(ProposalSend):
+    """Same payload as ProposalSend, sent over email instead of WhatsApp
+    (routers/agency.py's send_lead_proposal_email). `to_email` is optional
+    — omit it to use the lead's email on file."""
+    to_email: str | None = None
+    _v_email = field_validator("to_email")(classmethod(lambda cls, v: _optional_email(v)))
+
+
 class ProposalSendAll(BaseModel):
     """Same idea as ProposalSend, but for every tier at once — one PDF per
     tier, bundled into a single WhatsApp message so the traveler can
@@ -171,6 +179,301 @@ class ProposalSendAll(BaseModel):
     separate messages."""
     destination: str = Field(min_length=1, max_length=200)
     proposals: list[ProposalSend] = Field(min_length=1, max_length=5)
+
+
+class ProposalBlock(BaseModel):
+    """One entry in a custom proposal's content — a small page-builder
+    shape (see schema.sql's custom_proposals.blocks) rather than a rigid
+    per-field schema, so an agency can freely mix prose, photos and links
+    in whatever order tells the best story for that trip."""
+    type: Literal["text", "image", "link"]
+    text: str = Field(default="", max_length=20000)
+    image_url: str = Field(default="", max_length=2000)
+    label: str = Field(default="", max_length=200)
+    url: str = Field(default="", max_length=2000)
+
+    @model_validator(mode="after")
+    def _require_content_for_type(self) -> "ProposalBlock":
+        if self.type == "text" and not self.text.strip():
+            raise ValueError("A text block needs some text.")
+        if self.type == "image" and not self.image_url.strip():
+            raise ValueError("An image block needs an uploaded image.")
+        if self.type == "link" and not self.url.strip():
+            raise ValueError("A link block needs a URL.")
+        return self
+
+
+class CustomProposalCreate(BaseModel):
+    lead_id: int | None = None
+    title: str = Field(min_length=1, max_length=200)
+    destination: str = Field(default="", max_length=200)
+    cover_image_url: str = Field(default="", max_length=2000)
+    price: float | None = Field(default=None, ge=0)
+    currency: str = Field(default="USD", min_length=3, max_length=3)
+    # A real `date`, not `str` — asyncpg needs an actual date/datetime
+    # object for a DATE column parameter (it has no implicit ISO-string
+    # parsing like some drivers do), so leaving this as `str` let a
+    # plain "2026-01-15" reach the database and crash with "'str' object
+    # has no attribute 'toordinal'". Pydantic parses the "YYYY-MM-DD"
+    # JSON string the frontend sends into a proper `date` for free.
+    valid_until: date | None = None
+    summary: str = Field(default="", max_length=4000)
+    blocks: list[ProposalBlock] = Field(default_factory=list, max_length=60)
+    is_template: bool = False
+
+
+class CustomProposalUpdate(BaseModel):
+    """Every field optional (PATCH semantics) — `exclude_unset` at the
+    router layer means only fields the agency actually touched get
+    written, same convention as ProfileUpdate/AgencySettingsUpdate."""
+    lead_id: int | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    destination: str | None = Field(default=None, max_length=200)
+    cover_image_url: str | None = Field(default=None, max_length=2000)
+    price: float | None = Field(default=None, ge=0)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    valid_until: date | None = None
+    summary: str | None = Field(default=None, max_length=4000)
+    blocks: list[ProposalBlock] | None = Field(default=None, max_length=60)
+    is_template: bool | None = None
+
+
+class ProposalAiAssistRequest(BaseModel):
+    """Freeform "write/improve this text" assist, used from both the
+    summary field and any individual text block in the custom-proposal
+    editor — see routers/agency.py's proposal_ai_assist."""
+    brief: str = Field(min_length=1, max_length=1000)
+    current_text: str = Field(default="", max_length=20000)
+
+
+class ProposalSendEmailRequest(BaseModel):
+    """`to_email` is optional — omit it to use the linked lead's email on
+    file; required if the proposal has no lead (or the lead has no
+    email)."""
+    to_email: str | None = None
+    _v_email = field_validator("to_email")(classmethod(lambda cls, v: _optional_email(v)))
+
+
+class ProposalSendWhatsAppRequest(BaseModel):
+    """`to_phone` is optional for the same reason as ProposalSendEmailRequest
+    — lets an agency send a custom proposal to a traveler who isn't a lead
+    yet (or whose lead record has no phone on file)."""
+    to_phone: str | None = None
+    _v_phone = field_validator("to_phone")(classmethod(lambda cls, v: _optional_phone(v)))
+
+
+class TripPlanFlightDetail(BaseModel):
+    """A hand-typed or AI-selected flight — loose enough to cover one-way,
+    round-trip or multi-leg without a rigid per-segment schema (an agency
+    typing this by hand shouldn't have to fight a form for a codeshare).
+    The `return_*` fields are optional and only meaningful for a round
+    trip — blank for a one-way flight, same convention as every other
+    optional field here."""
+    airline: str = Field(default="", max_length=200)
+    flight_number: str = Field(default="", max_length=50)
+    departure: str = Field(default="", max_length=200)
+    arrival: str = Field(default="", max_length=200)
+    depart_at: str = Field(default="", max_length=100)
+    arrive_at: str = Field(default="", max_length=100)
+    price: float | None = Field(default=None, ge=0)
+    notes: str = Field(default="", max_length=2000)
+    return_airline: str = Field(default="", max_length=200)
+    return_flight_number: str = Field(default="", max_length=50)
+    return_departure: str = Field(default="", max_length=200)
+    return_arrival: str = Field(default="", max_length=200)
+    return_depart_at: str = Field(default="", max_length=100)
+    return_arrive_at: str = Field(default="", max_length=100)
+
+
+class TripPlanHotelDetail(BaseModel):
+    name: str = Field(default="", max_length=200)
+    address: str = Field(default="", max_length=400)
+    rating: float | None = Field(default=None, ge=0, le=5)
+    nights: int | None = Field(default=None, ge=0)
+    price_per_night: float | None = Field(default=None, ge=0)
+    notes: str = Field(default="", max_length=2000)
+
+
+class TripPlanCreate(BaseModel):
+    lead_id: int | None = None
+    title: str = Field(min_length=1, max_length=200)
+    origin: str = Field(default="", max_length=200)
+    destination: str = Field(default="", max_length=200)
+    start_date: date | None = None
+    end_date: date | None = None
+    adults: int = Field(default=1, ge=1, le=20)
+    budget: float | None = Field(default=None, ge=0)
+    currency: str = Field(default="USD", min_length=3, max_length=3)
+    cover_image_url: str = Field(default="", max_length=2000)
+    summary: str = Field(default="", max_length=4000)
+    itinerary_text: str = Field(default="", max_length=40000)
+    flight: TripPlanFlightDetail | None = None
+    hotel: TripPlanHotelDetail | None = None
+    total_price: float | None = Field(default=None, ge=0)
+    is_template: bool = False
+
+
+class TripPlanUpdate(BaseModel):
+    """PATCH semantics — only fields the agency actually touched are
+    written (see router's `exclude_unset=True`)."""
+    lead_id: int | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    origin: str | None = Field(default=None, max_length=200)
+    destination: str | None = Field(default=None, max_length=200)
+    start_date: date | None = None
+    end_date: date | None = None
+    adults: int | None = Field(default=None, ge=1, le=20)
+    budget: float | None = Field(default=None, ge=0)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    cover_image_url: str | None = Field(default=None, max_length=2000)
+    summary: str | None = Field(default=None, max_length=4000)
+    itinerary_text: str | None = Field(default=None, max_length=40000)
+    flight: TripPlanFlightDetail | None = None
+    hotel: TripPlanHotelDetail | None = None
+    total_price: float | None = Field(default=None, ge=0)
+    is_template: bool | None = None
+
+
+class TripPlanAiGenerateRequest(BaseModel):
+    """Structured trip parameters handed to the same itinerary-drafting
+    step the client-facing chat planner uses (app/agents/itinerary.py),
+    bypassing the conversational graph entirely — this is an agency
+    asking for one finished draft, not a back-and-forth chat. Returns a
+    TripPlanCreate-shaped draft the agency reviews/edits before saving,
+    never writes to the database itself."""
+    origin: str = Field(default="", max_length=200)
+    destination: str = Field(min_length=1, max_length=200)
+    start_date: date | None = None
+    end_date: date | None = None
+    adults: int = Field(default=1, ge=1, le=20)
+    budget: float | None = Field(default=None, ge=0)
+    currency: str = Field(default="USD", min_length=3, max_length=3)
+    preferences: str = Field(default="", max_length=1000)
+    wants_flights: bool = True
+    wants_hotels: bool = True
+
+
+class TripPlanFromPlannerRequest(BaseModel):
+    """Saves the result of a conversational agency-ai-planner session (see
+    routers/agency_planner.py) as a trip plan — the raw `trip_request`/
+    `selected_flight`/`selected_hotel`/itinerary text straight from that
+    turn's "approval" interrupt payload, converted the same way
+    ai_generate_trip_plan's one-shot path does (see
+    trip_plans.trip_plan_fields_from_planner)."""
+    lead_id: int | None = None
+    is_template: bool = False
+    trip_request: dict[str, Any] = Field(default_factory=dict)
+    selected_flight: dict[str, Any] | None = None
+    selected_hotel: dict[str, Any] | None = None
+    itinerary_text: str = Field(default="", max_length=40000)
+
+
+class ProposalGenerateFromPlannerRequest(BaseModel):
+    """Drafts priced proposal tiers directly from a live agency-planner
+    chat session's "approval" step — `flight_options`/`hotel_options` are
+    the same already-labeled `all_flight_options`/`all_hotel_options`
+    lists the approval card already holds client-side (see
+    AgencyApprovalCard's reselect grids), so this needs no DB lookup or
+    re-search, unlike generate_lead_proposals which reads a lead's stored
+    search result."""
+    trip_request: dict[str, Any] = Field(default_factory=dict)
+    flight_options: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+    hotel_options: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+
+
+class ProposalTierSaveRequest(BaseModel):
+    """Persists one AI-drafted proposal tier (from the live proposal
+    planner chat) as a trip plan — reuses the exact same TripPlanCreate/
+    create_trip_plan pipeline as TripPlanFromPlannerRequest, just with the
+    tier's own authoritative label/title/pitch/price instead of the
+    generically-derived ones trip_plan_fields_from_planner would otherwise
+    produce."""
+    lead_id: int | None = None
+    trip_request: dict[str, Any] = Field(default_factory=dict)
+    label: str = Field(min_length=1, max_length=40)
+    title: str = Field(min_length=1, max_length=200)
+    pitch: str = Field(default="", max_length=2000)
+    total_price: float = Field(ge=0)
+    currency: str = Field(min_length=3, max_length=3)
+    flight: dict[str, Any] | None = None
+    hotel: dict[str, Any] | None = None
+    itinerary_text: str = Field(default="", max_length=20000)
+    is_template: bool = False
+
+
+class ProposalTierSaveFromLeadRequest(BaseModel):
+    """Same idea as ProposalTierSaveRequest, for a tier drafted from a
+    lead's own stored search (generate_lead_proposals) rather than a live
+    planner chat — the lead's trip_request is looked up server-side
+    (routers/agency.py's save_lead_proposal_tier), so the frontend doesn't
+    need to carry it."""
+    is_template: bool = False
+    label: str = Field(min_length=1, max_length=40)
+    title: str = Field(min_length=1, max_length=200)
+    pitch: str = Field(default="", max_length=2000)
+    total_price: float = Field(ge=0)
+    currency: str = Field(min_length=3, max_length=3)
+    flight: dict[str, Any] | None = None
+    hotel: dict[str, Any] | None = None
+    itinerary_text: str = Field(default="", max_length=20000)
+
+
+class TripPlanAiFromTextRequest(BaseModel):
+    """Free-text version of TripPlanAiGenerateRequest — "Plan a 7-day trip
+    to Japan" instead of filling in a form. The AI parses structured
+    details (destination, dates, party size, budget, preferences) from
+    the sentence, resolving any missing dates the same way the client-
+    facing chat planner does, then drafts exactly like ai_generate_trip_plan.
+    `wants_flights`/`wants_hotels` are an explicit override from the form's
+    own toggles — previously only inferred from the sentence itself (e.g.
+    "...and a hotel" vs not), which meant a plain "Plan a trip to X"
+    silently always got a hotel auto-filled with no way to say otherwise;
+    now the toggles always win when given."""
+    request: str = Field(min_length=1, max_length=1000)
+    wants_flights: bool = True
+    wants_hotels: bool = True
+
+
+class TripPlanItineraryAssistRequest(BaseModel):
+    """Drafts/revises just the day-by-day itinerary field from whatever
+    else is already filled in on the trip plan form — no flight/hotel
+    search (contrast with TripPlanAiGenerateRequest, which searches from
+    scratch). See routers/agency.py's trip_plan_itinerary_assist."""
+    title: str = Field(default="", max_length=200)
+    origin: str = Field(default="", max_length=200)
+    destination: str = Field(min_length=1, max_length=200)
+    start_date: date | None = None
+    end_date: date | None = None
+    adults: int = Field(default=1, ge=1, le=20)
+    summary: str = Field(default="", max_length=4000)
+    flight: TripPlanFlightDetail | None = None
+    hotel: TripPlanHotelDetail | None = None
+    brief: str = Field(default="", max_length=1000)
+    current_itinerary: str = Field(default="", max_length=40000)
+
+
+class TripPlanSendEmailRequest(BaseModel):
+    to_email: str | None = None
+    _v_email = field_validator("to_email")(classmethod(lambda cls, v: _optional_email(v)))
+
+
+class TripPlanSendWhatsAppRequest(BaseModel):
+    to_phone: str | None = None
+    _v_phone = field_validator("to_phone")(classmethod(lambda cls, v: _optional_phone(v)))
+
+
+class TripSearchFollowUpRequest(BaseModel):
+    """A nudge about a traveler-generated trip search (see routers/
+    agency.py's send_trip_search_followup) — `to_email`/`to_phone` are
+    optional overrides, falling back to the linked lead's own contact on
+    file (many of these searches have none at all, since a lead is only
+    captured at PDF-download time; in that case BOTH this and the lead
+    fallback are empty and the request 422s)."""
+    channel: Literal["email", "whatsapp"]
+    to_email: str | None = None
+    to_phone: str | None = None
+    _v_email = field_validator("to_email")(classmethod(lambda cls, v: _optional_email(v)))
+    _v_phone = field_validator("to_phone")(classmethod(lambda cls, v: _optional_phone(v)))
 
 
 def _v_gallery(v: list[str]) -> list[str]:
@@ -402,6 +705,13 @@ class AdminAgencyUpdate(BaseModel):
     # admin controls (see app/platform/routers/agency.py's refund
     # endpoints, which check this before even quoting a refund).
     refund_eligible: bool | None = None
+    # Deliberately absent from AgencySettingsUpdate too, same reasoning —
+    # a real flight booking's customer-facing markup is a fee-bearing
+    # setting, kept super-admin-only like refund_eligible/enabled_features
+    # above rather than agency-self-service, even though it's always
+    # clamped server-side to [booking_markup_min_bps, booking_markup_max_bps]
+    # regardless of what's submitted here (see booking_pricing.quote_booking).
+    booking_markup_bps: int | None = None
 
     @field_validator("contact_email")
     @classmethod
@@ -532,10 +842,10 @@ class FlightPassengerInfo(BaseModel):
     """One traveler's details for a real Duffel order (see
     app/tools/flights.create_order) — collected at checkout, matched
     positionally to the offer's passenger_ids. Passport fields are
-    optional here even though Duffel requires them for some routes
-    (surfaced to the traveler via the offer's own passport_required flag)
-    — enforced by the frontend form showing them as required when that
-    flag is set, not re-validated server-side against route rules."""
+    optional at the schema level (not every route needs them), but
+    routers/public.py's book_flight enforces them server-side whenever
+    the freshly-revalidated offer's own passport_required flag is true —
+    never trusting the client to have shown/required that field."""
     title: str = Field(min_length=2, max_length=10)
     gender: str = Field(min_length=1, max_length=1)
     given_name: str = Field(min_length=1, max_length=80)
@@ -550,24 +860,37 @@ class FlightPassengerInfo(BaseModel):
     _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
 
 
+class SelectedBaggageItem(BaseModel):
+    service_id: str = Field(min_length=1, max_length=80)
+    quantity: int = Field(default=1, ge=1, le=10)
+
+
 class FlightBookingRequest(BaseModel):
     """A traveler booking a specific flight offer straight off the public
-    search results — not through the AI chat. The offer's own price is
-    what's actually charged (amount_cents, computed server-side from
-    total_amount × 100, never trusted from the client) — origin/
-    destination/description here are just for the lead note and the
-    Stripe line item label, not re-looked-up or re-priced.
+    search results — not through the AI chat. `total_amount`/`currency`
+    are what the traveler was QUOTED on the fare-options page, not what's
+    blindly charged — routers/public.py's book_flight re-fetches the
+    offer's live price from Duffel first and only proceeds if it still
+    matches (within settings.booking_price_tolerance_bps), rejecting with
+    a 409 "price changed" response otherwise. origin/destination/
+    description here are just for the lead note and the payment line-item
+    label.
 
     offer_id/passenger_ids come straight from the search/fare-options
     response the traveler picked (never re-derived), since Duffel offers
     are route+time+fare-brand specific and expire in ~30 minutes — this
     is what app/tools/flights.create_order actually books once payment
-    clears (see routers/stripe_webhook.py)."""
+    clears (see routers/stripe_webhook.py/paddle_webhook.py), or
+    immediately for a hold request (see `hold` below)."""
     name: str = Field(min_length=2, max_length=120)
     email: str
     phone: str = Field(min_length=5, max_length=40)
-    origin: str = Field(min_length=2, max_length=10)
-    destination: str = Field(min_length=2, max_length=10)
+    # Same reasoning as flight_fare_options' Query params — this is
+    # whatever the traveler typed into the search form (e.g. "Dubai
+    # (DXB)"), not necessarily a bare IATA code, and is only used for
+    # display/storage here (the actual booking happens against offer_id).
+    origin: str = Field(min_length=2, max_length=80)
+    destination: str = Field(min_length=2, max_length=80)
     departure_date: str = Field(max_length=20)
     return_date: str | None = Field(default=None, max_length=20)
     adults: int = Field(default=1, ge=1, le=9)
@@ -576,6 +899,19 @@ class FlightBookingRequest(BaseModel):
     offer_id: str = Field(min_length=1, max_length=80)
     passenger_ids: list[str] = Field(min_length=1, max_length=9)
     passengers: list[FlightPassengerInfo] = Field(min_length=1, max_length=9)
+    # "Hold price & space, pay later" instead of paying now — only
+    # actually honored if the freshly-revalidated offer's own
+    # payment_requirements say this specific offer supports it (see
+    # "Holding Orders and Paying Later" in Duffel's docs); a hold request
+    # for an ineligible offer is rejected with a clear 422, never silently
+    # downgraded to instant payment or silently granted anyway.
+    hold: bool = False
+    # Extra baggage picked at checkout — `service_id` must be one of this
+    # SAME offer's available_services (see flights.get_offer's
+    # with_services=True), re-validated and re-priced server-side against
+    # a fresh fetch, never trusted for price here; only the id + how many
+    # are taken from the client. Empty by default — no bag, no charge.
+    selected_baggage: list[SelectedBaggageItem] = Field(default_factory=list, max_length=20)
 
     _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
     _v_phone = field_validator("phone")(classmethod(lambda cls, v: _phone(v)))

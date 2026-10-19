@@ -114,6 +114,34 @@ async def generate_proposals(
     completed a search for this lead)."""
     flights = sorted(label_all_flight_options(flight_offers_from_result(flights_result)), key=_price)
     hotels = sorted(label_all_hotel_options(hotel_offers_from_result(hotels_result)), key=_price)
+    return await _generate_priced_tiers(
+        destination=destination, duration_days=duration_days, start_date=start_date, end_date=end_date,
+        adults=adults, flights=flights, hotels=hotels,
+    )
+
+
+async def generate_proposals_from_labeled_options(
+    *, destination: str, duration_days: int, start_date: str | None, end_date: str | None,
+    adults: int | None, flight_options: list[dict], hotel_options: list[dict],
+) -> list[dict]:
+    """Same end result as generate_proposals, but for options that are
+    already labeled/extracted — used by the live proposal-planner chat
+    (routers/agency.py's generate_proposals_from_planner), whose caller
+    already has `all_flight_options`/`all_hotel_options` client-side from
+    a conversational approval step, so there's no `flights_result`/
+    `hotels_result` dict to extract them from in the first place."""
+    flights = sorted(flight_options, key=_price)
+    hotels = sorted(hotel_options, key=_price)
+    return await _generate_priced_tiers(
+        destination=destination, duration_days=duration_days, start_date=start_date, end_date=end_date,
+        adults=adults, flights=flights, hotels=hotels,
+    )
+
+
+async def _generate_priced_tiers(
+    *, destination: str, duration_days: int, start_date: str | None, end_date: str | None,
+    adults: int | None, flights: list[dict], hotels: list[dict],
+) -> list[dict]:
     tiers = _build_tiers(flights, hotels)
     if not tiers:
         return []
@@ -172,3 +200,34 @@ def format_proposal_message(destination: str, proposal: dict) -> str:
     lines = [f"*{proposal['title']}* — {destination}", proposal["pitch"], ""]
     lines.append(f"Total: {proposal['currency']} {proposal['total_price']:,.2f}")
     return "\n".join(lines)
+
+
+async def rewrite_proposal_text(brief: str, current_text: str) -> str:
+    """Free-form "write/improve this text" assist for the custom-proposal
+    editor (routers/agency.py's proposal_ai_assist) — unlike the
+    structured pitch generation above, this fills in an arbitrary
+    agency-authored field (the summary, or any text block), so it's a
+    plain prompt/plain-text call rather than `with_structured_output`.
+    Writes fresh copy from the brief alone when `current_text` is blank;
+    otherwise treats `current_text` as a draft to improve, keeping its
+    substance rather than replacing it outright."""
+    if current_text.strip():
+        instruction = (
+            "Improve the DRAFT below for a travel agency's trip proposal, using the brief as guidance. "
+            "Keep its substance and length roughly the same — tighten the writing, fix awkward phrasing, "
+            "make it more persuasive and concrete. Do not invent prices, dates or facts not already present.\n\n"
+            f"Brief: {brief.strip()}\n\nDRAFT:\n{current_text.strip()}"
+        )
+    else:
+        instruction = (
+            "Write a short, persuasive paragraph for a travel agency's trip proposal, from the brief below. "
+            "2-4 sentences, warm and concrete, no invented prices or dates, no markdown headings.\n\n"
+            f"Brief: {brief.strip()}"
+        )
+    prompt = (
+        "You are a travel agent's writing assistant. Return ONLY the proposal text itself — "
+        "no preamble, no quotation marks around it, no explanation of what you changed.\n\n" + instruction
+    )
+    response = await get_llm(temperature=0.6).ainvoke([SystemMessage(content=prompt)])
+    text = (response.content if isinstance(response.content, str) else str(response.content)).strip()
+    return text.strip('"').strip()

@@ -12,10 +12,11 @@ from app.agent import plan_trip
 from app.agents.graph import close_graph, init_graph
 from app.config import settings
 from app.db.pool import close_pool, init_pool
-from app.platform import storage
+from app.platform import repo, storage
 from app.platform.cache import close_cache, init_cache
 from app.platform.routers.admin import router as admin_router
 from app.platform.routers.agency import router as agency_router
+from app.platform.routers.agency_planner import router as agency_planner_router
 from app.platform.routers.auth import router as auth_router
 from app.platform.routers.paddle_webhook import router as paddle_webhook_router
 from app.platform.routers.public import router as public_router
@@ -46,6 +47,12 @@ async def lifespan(app: FastAPI):
     # token-signing key, rather than on the first login attempt.
     resolve_jwt_secret()
     await init_pool()
+    try:
+        seeded = await repo.backfill_popular_counts()
+        if seeded:
+            logging.getLogger("trip_planner").info("seeded popular_daily_counts with %d rows from activity_events", seeded)
+    except Exception:  # noqa: BLE001 — the page falls back to curated rows; never block startup on this
+        logging.getLogger("trip_planner").exception("popular_daily_counts backfill failed")
     await init_cache()
     try:
         await run_seed()
@@ -120,6 +127,7 @@ app.mount("/uploads", StaticFiles(directory=settings.storage_local_dir), name="u
 app.include_router(chat_router)
 app.include_router(auth_router)
 app.include_router(agency_router)
+app.include_router(agency_planner_router)
 app.include_router(admin_router)
 app.include_router(public_router)
 app.include_router(stripe_webhook_router)

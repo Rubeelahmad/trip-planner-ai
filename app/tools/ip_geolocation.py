@@ -12,6 +12,7 @@ import logging
 from typing import TypedDict
 
 import httpx
+from app.tools.http import new_client
 
 logger = logging.getLogger("trip_planner.tools.geolocation")
 
@@ -67,7 +68,7 @@ def _parse(data: dict) -> GeoLocation | None:
 
 async def _fetch(url: str) -> GeoLocation | None:
     try:
-        async with httpx.AsyncClient(timeout=4) as client:
+        async with new_client(timeout=4) as client:
             resp = await client.get(url, params={"fields": _FIELDS})
             resp.raise_for_status()
             return _parse(resp.json())

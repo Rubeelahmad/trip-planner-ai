@@ -15,6 +15,7 @@ import uuid
 from datetime import timedelta, timezone
 
 import httpx
+from app.tools.http import new_client
 
 from app.config import settings
 
@@ -35,7 +36,7 @@ class GoogleCalendarError(Exception):
 
 async def _get_access_token() -> str:
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with new_client(timeout=10.0) as client:
             resp = await client.post(
                 _TOKEN_URL,
                 data={
@@ -102,7 +103,7 @@ async def create_demo_meeting(request: dict) -> dict | None:
     end = start + _DEMO_DURATION
     try:
         access_token = await _get_access_token()
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with new_client(timeout=10.0) as client:
             resp = await client.post(
                 _EVENTS_URL,
                 params={"conferenceDataVersion": 1, "sendUpdates": "all"},

@@ -8,6 +8,7 @@ limit) at https://app.duffel.com/join — the key itself (prefixed
 separate flag to set.
 """
 import httpx
+from app.tools.http import new_client
 
 from app.config import settings
 from app.platform import cache
@@ -33,7 +34,7 @@ def _headers() -> dict:
 
 
 async def duffel_post(path: str, body: dict, params: dict | None = None) -> dict:
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with new_client(timeout=20) as client:
         resp = await client.post(
             f"{settings.duffel_base_url}{path}", headers=_headers(), json={"data": body}, params=params
         )
@@ -42,7 +43,7 @@ async def duffel_post(path: str, body: dict, params: dict | None = None) -> dict
 
 
 async def duffel_get(path: str, params: dict) -> dict:
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with new_client(timeout=20) as client:
         resp = await client.get(f"{settings.duffel_base_url}{path}", headers=_headers(), params=params)
         resp.raise_for_status()
         return resp.json()

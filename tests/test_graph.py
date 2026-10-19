@@ -9,7 +9,7 @@ from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
 from app.agents.state import new_state
-from tests.conftest import FlightsOverride, HotelsOverride, StructuredFake
+from tests.conftest import FlightsOverride, HotelsOverride, StructuredFake, resume_past_selection
 
 _MULTI_FLIGHTS = {
     "origin": "JFK",
@@ -41,6 +41,12 @@ async def test_happy_path_gathers_data_then_waits_for_approval(compiled_graph):
     async for event in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         steps.extend(event.keys())
 
+    # Single-offer flight/hotel fakes now still interrupt to ask (just no
+    # second option to pick from) rather than auto-selecting — step past
+    # both before checking the final approval state. hotels_agent doesn't
+    # run until AFTER the flight_selection interrupt is resumed (sequential
+    # supervisor hops), so its step name only shows up in this resume.
+    steps.extend(await resume_past_selection(compiled_graph, config))
     snapshot = await compiled_graph.aget_state(config)
 
     # Every data-gathering agent ran exactly once, in a sensible order,
@@ -80,6 +86,8 @@ async def test_hotels_only_request_never_runs_flights_agent(compiled_graph):
     assert "hotels_agent" in steps
     assert "flights_agent" not in steps
 
+    # Still a single hotel offer, but that now still interrupts to ask.
+    await resume_past_selection(compiled_graph, config)
     snapshot = await compiled_graph.aget_state(config)
     assert snapshot.next == ("approval",)
     assert snapshot.values["trip_request"]["wants_flights"] is False
@@ -120,6 +128,9 @@ async def test_destination_pivot_resets_domain_scope_not_just_gathered_data(comp
     steps2 = []
     async for event in compiled_graph.astream(continuation_input, config=config, stream_mode="updates"):
         steps2.extend(event.keys())
+    # hotels_agent doesn't run until after the (single-offer) flight
+    # selection interrupt is resumed — see resume_past_selection's docstring.
+    steps2.extend(await resume_past_selection(compiled_graph, config))
 
     assert "flights_agent" in steps2
     assert "hotels_agent" in steps2
@@ -149,6 +160,7 @@ async def test_revise_adding_flight_to_hotels_only_trip_does_not_lock_hotels_out
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass
 
+    await resume_past_selection(compiled_graph, config)
     snapshot = await compiled_graph.aget_state(config)
     assert snapshot.interrupts[0].value["type"] == "approval"
     assert snapshot.values["selected_hotel"]
@@ -164,6 +176,9 @@ async def test_revise_adding_flight_to_hotels_only_trip_does_not_lock_hotels_out
         config=config, stream_mode="updates",
     ):
         steps.extend(event.keys())
+    # hotels_agent doesn't run until after the (single-offer) flight
+    # selection interrupt is resumed — see resume_past_selection's docstring.
+    steps.extend(await resume_past_selection(compiled_graph, config))
 
     assert "flights_agent" in steps
     assert "hotels_agent" in steps  # must re-gather, not get silently blocked as "out of scope"
@@ -183,6 +198,7 @@ async def test_revise_reuses_gathered_data_without_rerunning_workers(compiled_gr
     seed["trip_search_id"] = 1
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass
+    await resume_past_selection(compiled_graph, config)
 
     steps = []
     async for event in compiled_graph.astream(
@@ -212,6 +228,7 @@ async def test_approve_terminates_with_final_response(compiled_graph):
     seed["trip_search_id"] = 1
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass
+    await resume_past_selection(compiled_graph, config)
 
     async for _ in compiled_graph.astream(
         Command(resume={"decision": "approve"}), config=config, stream_mode="updates"
@@ -301,6 +318,7 @@ async def test_clarify_answer_resumes_into_extraction(compiled_graph):
         Command(resume={"answer": "Tokyo, for a week"}), config=config, stream_mode="updates"
     ):
         pass
+    await resume_past_selection(compiled_graph, config)
 
     snapshot = await compiled_graph.aget_state(config)
     assert snapshot.values["trip_request"]["destination"] == "Japan"
@@ -321,6 +339,7 @@ async def test_continuation_message_preserves_prior_state(compiled_graph):
     seed["trip_search_id"] = 1
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass
+    await resume_past_selection(compiled_graph, config)
     async for _ in compiled_graph.astream(
         Command(resume={"decision": "approve"}), config=config, stream_mode="updates"
     ):
@@ -343,6 +362,9 @@ async def test_continuation_message_preserves_prior_state(compiled_graph):
     }
     async for _ in compiled_graph.astream(continuation_input, config=config, stream_mode="updates"):
         pass
+    # hotels_agent (and hotels_result) doesn't run until after the
+    # (single-offer) flight selection interrupt is resumed.
+    await resume_past_selection(compiled_graph, config)
 
     snapshot2 = await compiled_graph.aget_state(config)
     assert snapshot2.values["trip_request"]["destination"] == "Japan"
@@ -379,6 +401,7 @@ async def test_destination_pivot_resets_gathered_data(compiled_graph):
     }
     async for _ in compiled_graph.astream(continuation_input, config=config, stream_mode="updates"):
         pass
+    await resume_past_selection(compiled_graph, config)
 
     snapshot2 = await compiled_graph.aget_state(config)
     assert snapshot2.values["trip_request"]["destination"] == "Italy"
@@ -399,6 +422,7 @@ async def test_approval_rejects_invalid_decision_and_reprompts(compiled_graph):
     seed["trip_search_id"] = 1
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass
+    await resume_past_selection(compiled_graph, config)
 
     snapshot = await compiled_graph.aget_state(config)
     assert snapshot.interrupts[0].value["type"] == "approval"
@@ -441,6 +465,7 @@ async def test_supervisor_hop_limit_forces_termination(compiled_graph, monkeypat
 
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass
+    await resume_past_selection(compiled_graph, config)
 
     snapshot = await compiled_graph.aget_state(config)
     # Forced straight to itinerary/approval well before all 3 workers ran.
@@ -448,12 +473,14 @@ async def test_supervisor_hop_limit_forces_termination(compiled_graph, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_single_offer_auto_selected_without_interrupt(compiled_graph):
-    """The default fake flights/hotels tools each return exactly one offer —
-    select_flight/select_hotel must auto-pick it and continue straight
-    through, not interrupt to ask the user to choose from a list of one."""
-    config = {"configurable": {"thread_id": "t-auto-select"}}
-    seed = new_state("t-auto-select")
+async def test_single_offer_still_asks_with_skip_available(compiled_graph):
+    """Even with exactly one flight/hotel offer, select_flight/select_hotel
+    must still interrupt and ask — never silently pre-pick on the
+    traveler's behalf — and each ask must offer a skip. Accepting the one
+    option offered (rather than skipping) is exercised here; skipping is
+    covered by test_skip_flight_and_hotel_selection below."""
+    config = {"configurable": {"thread_id": "t-single-offer-ask"}}
+    seed = new_state("t-single-offer-ask")
     seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
     seed["trip_search_id"] = 1
 
@@ -461,14 +488,74 @@ async def test_single_offer_auto_selected_without_interrupt(compiled_graph):
     async for event in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         steps.extend(event.keys())
 
-    assert "select_flight" in steps
-    assert "select_hotel" in steps
+    assert "flights_agent" in steps
+    # select_flight never completes a step here — it interrupts mid-node,
+    # so it has no "updates" event of its own to show up in `steps`; the
+    # interrupt itself (checked below) is the actual proof it ran.
 
     snapshot = await compiled_graph.aget_state(config)
-    assert len(snapshot.interrupts) == 1
-    assert snapshot.interrupts[0].value["type"] == "approval"
-    assert snapshot.values["selected_flight"]["option_id"] == "0"
-    assert snapshot.values["selected_hotel"]["option_id"] == "0"
+    assert snapshot.interrupts[0].value["type"] == "flight_selection"
+    assert len(snapshot.interrupts[0].value["options"]) == 1
+    assert snapshot.interrupts[0].value["allow_skip"] is True
+    flight_option_id = snapshot.interrupts[0].value["options"][0]["option_id"]
+
+    async for _ in compiled_graph.astream(
+        Command(resume={"option_id": flight_option_id}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot2 = await compiled_graph.aget_state(config)
+    assert snapshot2.interrupts[0].value["type"] == "hotel_selection"
+    assert len(snapshot2.interrupts[0].value["options"]) == 1
+    assert snapshot2.interrupts[0].value["allow_skip"] is True
+    hotel_option_id = snapshot2.interrupts[0].value["options"][0]["option_id"]
+
+    async for _ in compiled_graph.astream(
+        Command(resume={"option_id": hotel_option_id}), config=config, stream_mode="updates"
+    ):
+        pass
+
+    snapshot3 = await compiled_graph.aget_state(config)
+    assert snapshot3.interrupts[0].value["type"] == "approval"
+    assert snapshot3.values["selected_flight"]["option_id"] == "0"
+    assert snapshot3.values["selected_hotel"]["option_id"] == "0"
+
+
+@pytest.mark.asyncio
+async def test_skip_flight_and_hotel_selection(compiled_graph):
+    """A traveler can decline to pick either — e.g. they already booked
+    their own flight and just want hotel help, or neither. Skipping one
+    leaves `selected_*` None for that leg and still asks about the other;
+    skipping both reaches the itinerary with neither selected."""
+    FlightsOverride.value = dict(_MULTI_FLIGHTS)
+    HotelsOverride.value = dict(_MULTI_HOTELS)
+
+    config = {"configurable": {"thread_id": "t-skip-both"}}
+    seed = new_state("t-skip-both")
+    seed["messages"] = [HumanMessage(content="Plan for me a trip for 7 days to Japan")]
+    seed["trip_search_id"] = 1
+
+    async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        pass
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.interrupts[0].value["type"] == "flight_selection"
+
+    async for _ in compiled_graph.astream(Command(resume={"skip": True}), config=config, stream_mode="updates"):
+        pass
+
+    snapshot2 = await compiled_graph.aget_state(config)
+    assert snapshot2.values.get("selected_flight") is None
+    assert snapshot2.interrupts[0].value["type"] == "hotel_selection"
+
+    async for _ in compiled_graph.astream(Command(resume={"skip": True}), config=config, stream_mode="updates"):
+        pass
+
+    snapshot3 = await compiled_graph.aget_state(config)
+    assert snapshot3.values.get("selected_flight") is None
+    assert snapshot3.values.get("selected_hotel") is None
+    assert snapshot3.interrupts[0].value["type"] == "approval"
+    assert snapshot3.values["itinerary_draft"]
 
 
 @pytest.mark.asyncio
@@ -568,6 +655,9 @@ async def test_revise_with_cheaper_hotel_request_reselects_hotel_only(compiled_g
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass
 
+    # Flights stay the single-offer default — step past that ask, but stop
+    # at the deliberately multi-offer hotel_selection this test is about.
+    await resume_past_selection(compiled_graph, config, stop_before={"hotel_selection"})
     snapshot = await compiled_graph.aget_state(config)
     assert snapshot.interrupts[0].value["type"] == "hotel_selection"
     mid_option_id = next(
@@ -629,6 +719,7 @@ async def test_revise_with_date_change_resets_all_gathered_data(compiled_graph):
 
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass
+    await resume_past_selection(compiled_graph, config)
 
     snapshot = await compiled_graph.aget_state(config)
     assert snapshot.interrupts[0].value["type"] == "approval"
@@ -648,6 +739,9 @@ async def test_revise_with_date_change_resets_all_gathered_data(compiled_graph):
         stream_mode="updates",
     ):
         steps.extend(event.keys())
+    # hotels_agent doesn't run until after the (single-offer) flight
+    # selection interrupt is resumed — see resume_past_selection's docstring.
+    steps.extend(await resume_past_selection(compiled_graph, config))
 
     assert "weather_agent" in steps
     assert "flights_agent" in steps
@@ -676,6 +770,7 @@ async def test_approval_reselect_swaps_hotel_without_resatching(compiled_graph):
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass
 
+    await resume_past_selection(compiled_graph, config, stop_before={"hotel_selection"})
     snapshot = await compiled_graph.aget_state(config)
     assert snapshot.interrupts[0].value["type"] == "hotel_selection"
     budget_option_id = next(
@@ -726,6 +821,9 @@ async def test_approval_reselect_rejects_out_of_range_index(compiled_graph):
 
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass
+    # Steps past the single-offer default flight_selection, leaving the
+    # multi-offer hotel_selection pending for the resume below.
+    await resume_past_selection(compiled_graph, config, stop_before={"hotel_selection"})
     async for _ in compiled_graph.astream(
         Command(resume={"option_id": "0"}), config=config, stream_mode="updates"
     ):

@@ -23,6 +23,7 @@ import io
 import re
 
 from app.config import settings
+from app.platform import storage
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
@@ -32,6 +33,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import (
     Flowable,
+    Image,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -393,12 +395,24 @@ def build_proposal_pdf(
     ]
     hero_kicker = Paragraph(_escape(f"{proposal.get('label', '').upper()} PROPOSAL · {destination}"), styles["hero_kicker"])
     hero_title = Paragraph(_escape(proposal.get("title", "Your Trip")), styles["hero_title"])
-    hero_price = Paragraph(f"{_escape(proposal.get('currency', ''))} {proposal.get('total_price', 0):,.2f}", styles["price_tag"])
+    # `price_tag`'s own textColor is the accent color — fine against a
+    # plain background, but invisible here: THIS hero band's own
+    # background is that same accent color (see BACKGROUND below), so the
+    # price text needs its own white-on-accent override, same idea as
+    # hero_price_label just below.
+    # fontSize dropped from price_tag's own 17 to 14.5 — at 17 a price
+    # with more than ~3 digits ("2,499.99") wrapped onto a second line
+    # within this column's width and visually overlapped the label
+    # beneath it; 14.5 comfortably fits a realistic price on one line.
+    hero_price = Paragraph(
+        f"{_escape(proposal.get('currency', ''))} {proposal.get('total_price', 0):,.2f}",
+        ParagraphStyle("HeroPrice", parent=styles["price_tag"], fontSize=14.5, textColor=colors.white, alignment=TA_CENTER),
+    )
     hero_price_label = Paragraph("Total - flight + hotel", ParagraphStyle("HeroPriceLabel", parent=styles["price_label"], textColor=colors.white, alignment=TA_CENTER))
 
     hero_table = Table(
-        [[[hero_kicker, hero_title], [hero_price, hero_price_label]]],
-        colWidths=[118 * mm, 42 * mm],
+        [[[hero_kicker, hero_title], [hero_price, Spacer(1, 5), hero_price_label]]],
+        colWidths=[108 * mm, 52 * mm],
     )
     hero_table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), accent),
@@ -418,16 +432,41 @@ def build_proposal_pdf(
 
     flight = proposal.get("flight") or {}
     if flight:
+        # A proposal tier's flight is the same labeled-option shape used
+        # everywhere else (label_all_flight_options) — carrier/departure/
+        # arrival/flight number live on the first segment of the first
+        # itinerary, not as top-level keys (that flat shape is only what
+        # TripPlanFlightDetail stores for a *saved* trip plan). Reading
+        # flight.get("airline") directly here always came back empty.
+        itineraries = flight.get("itineraries") or []
+        segments = (itineraries[0] if itineraries else {}).get("segments") or []
+        seg = segments[0] if segments else {}
         flow.append(_section_heading("flight", "Flight", accent, styles))
         flow.append(Spacer(1, 2 * mm))
         rows = [
-            ("Airline", str(flight.get("airline") or flight.get("carrier") or "—")),
+            ("Airline", str(seg.get("carrier_name") or seg.get("carrier") or flight.get("airline") or "—")),
             ("Price", f"{flight.get('currency', '')} {flight.get('price', '?')}"),
         ]
-        if flight.get("departure_time"):
-            rows.append(("Departs", str(flight["departure_time"])))
-        if flight.get("arrival_time"):
-            rows.append(("Arrives", str(flight["arrival_time"])))
+        if seg.get("from") and seg.get("to"):
+            rows.append(("Route", f"{seg['from']} → {seg['to']}"))
+        if seg.get("departure"):
+            rows.append(("Departs", str(seg["departure"])))
+        if seg.get("arrival"):
+            rows.append(("Arrives", str(seg["arrival"])))
+        if seg.get("flight_number"):
+            rows.append(("Flight", f"{seg.get('carrier', '')}{seg['flight_number']}"))
+        # A round-trip search result's way-back leg — the second itinerary.
+        return_segments = (itineraries[1] if len(itineraries) > 1 else {}).get("segments") or []
+        return_seg = return_segments[0] if return_segments else {}
+        if return_seg:
+            if return_seg.get("from") and return_seg.get("to"):
+                rows.append(("Return route", f"{return_seg['from']} → {return_seg['to']}"))
+            if return_seg.get("departure"):
+                rows.append(("Return departs", str(return_seg["departure"])))
+            if return_seg.get("arrival"):
+                rows.append(("Return arrives", str(return_seg["arrival"])))
+            if return_seg.get("flight_number"):
+                rows.append(("Return flight", f"{return_seg.get('carrier', '')}{return_seg['flight_number']}"))
         flow.append(_info_card(rows, styles, tint))
         flow.append(Spacer(1, 5 * mm))
 
@@ -456,3 +495,327 @@ def build_proposal_pdf(
     )
     doc.build(flow, onFirstPage=painter, onLaterPages=painter)
     return buf.getvalue()
+
+
+_CONTENT_WIDTH = A4[0] - 40 * mm  # page width minus the 20mm left/right margins used below
+
+
+def _fit_image_reader(image_bytes: bytes, max_width: float, max_height: float) -> Image | None:
+    """A reportlab `Image` flowable sized to fit within the page's content
+    width (never upscaled past its own natural size, and capped in height
+    too so one tall portrait photo can't eat several pages). Returns None
+    for anything unreadable as an image rather than raising — a bad/
+    corrupt upload must never break PDF generation, same convention as
+    the logo handling above."""
+    try:
+        reader = ImageReader(io.BytesIO(image_bytes))
+        iw, ih = reader.getSize()
+        if not iw or not ih:
+            return None
+        width = min(max_width, iw)
+        height = width * (ih / iw)
+        if height > max_height:
+            height = max_height
+            width = height * (iw / ih)
+        return Image(io.BytesIO(image_bytes), width=width, height=height)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _custom_text_flowables(text: str, styles) -> list:
+    """Agency-typed prose (not LLM Markdown like `_markdown_to_flowables`
+    above) — just paragraph breaks on blank lines and **bold** inline,
+    no heading/bullet/day-number parsing, since a custom proposal's text
+    blocks are free-form rather than a fixed itinerary format."""
+    flowables = []
+    for para in (text or "").split("\n\n"):
+        para = para.strip()
+        if not para:
+            continue
+        inline = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", _escape(para)).replace("\n", "<br/>")
+        flowables.append(Paragraph(inline, styles["body"]))
+        flowables.append(Spacer(1, 3))
+    return flowables
+
+
+def build_custom_proposal_pdf(
+    *,
+    agency: dict,
+    proposal: dict,
+    logo_bytes: bytes | None = None,
+    cover_image_bytes: bytes | None = None,
+    block_images: dict[str, bytes] | None = None,
+) -> bytes:
+    """Renders an agency-authored custom proposal (see repo.
+    create_custom_proposal — title/destination/price/summary plus an
+    ordered list of text/image/link `blocks`) as a PDF, reusing the same
+    page chrome (header band, footer, logo) as `build_proposal_pdf`
+    above. Unlike that function, there's no LLM-written pitch or fixed
+    flight/hotel shape — everything beyond the hero band comes from
+    `proposal["blocks"]`, rendered in order. `cover_image_bytes` and
+    `block_images` (keyed by each image block's own `image_url`) must be
+    pre-fetched by the caller (see storage.fetch_bytes) since this stays
+    synchronous."""
+    block_images = block_images or {}
+    accent_hex = agency.get("brand_color") or "#2563eb"
+    accent = colors.HexColor(accent_hex)
+    styles = _styles(accent)
+
+    contact_bits = [b for b in (agency.get("contact_phone"), agency.get("contact_email"), agency.get("website")) if b]
+    contact_line = "  ·  ".join(contact_bits)
+    planner_url = (
+        f"{settings.frontend_base_url.rstrip('/')}/?agency={agency['public_key']}"
+        if agency.get("public_key") else None
+    )
+
+    logo_reader = None
+    if logo_bytes:
+        try:
+            logo_reader = ImageReader(io.BytesIO(logo_bytes))
+        except Exception:  # noqa: BLE001
+            logo_reader = None
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=A4,
+        topMargin=_HEADER_H + 8 * mm, bottomMargin=_FOOTER_H + 6 * mm,
+        leftMargin=20 * mm, rightMargin=20 * mm,
+        title=f"{proposal.get('title', 'Trip Proposal')} — {proposal.get('destination', '')}",
+    )
+
+    flow = []
+
+    hero_kicker = Paragraph(_escape(f"CUSTOM PROPOSAL · {proposal.get('destination', '')}"), styles["hero_kicker"])
+    hero_title = Paragraph(_escape(proposal.get("title") or "Your Trip"), styles["hero_title"])
+    price = proposal.get("price")
+    if price is not None:
+        # `price_tag`'s own textColor is the accent color — invisible
+        # here since this hero band's own background IS that accent
+        # color (see BACKGROUND below); override to white, same as
+        # hero_price_label right beneath it.
+        # fontSize dropped from price_tag's own 17 to 14.5 — at 17 a
+        # price with more than ~3 digits wrapped onto a second line
+        # within this column's width and visually overlapped the label
+        # beneath it; 14.5 comfortably fits a realistic price on one line.
+        hero_price = Paragraph(
+            f"{_escape(proposal.get('currency', ''))} {float(price):,.2f}",
+            ParagraphStyle("CustomHeroPrice", parent=styles["price_tag"], fontSize=14.5, textColor=colors.white, alignment=TA_CENTER),
+        )
+        hero_price_label = Paragraph(
+            "Total price", ParagraphStyle("CustomHeroPriceLabel", parent=styles["price_label"], textColor=colors.white, alignment=TA_CENTER)
+        )
+        hero_right = [hero_price, Spacer(1, 5), hero_price_label]
+    else:
+        hero_right = [Paragraph("", styles["price_label"])]
+
+    hero_table = Table([[[hero_kicker, hero_title], hero_right]], colWidths=[108 * mm, 52 * mm])
+    hero_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), accent),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (1, 0), (1, 0), "CENTER"),
+        ("LEFTPADDING", (0, 0), (0, 0), 8 * mm),
+        ("RIGHTPADDING", (1, 0), (1, 0), 6 * mm),
+        ("TOPPADDING", (0, 0), (-1, -1), 8 * mm),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8 * mm),
+    ]))
+    flow.append(hero_table)
+    flow.append(Spacer(1, 4 * mm))
+
+    if cover_image_bytes:
+        cover = _fit_image_reader(cover_image_bytes, _CONTENT_WIDTH, 90 * mm)
+        if cover:
+            flow.append(cover)
+            flow.append(Spacer(1, 4 * mm))
+
+    if proposal.get("summary"):
+        flow.append(Paragraph(_escape(proposal["summary"]), styles["pitch"]))
+        flow.append(Spacer(1, 4 * mm))
+
+    for block in proposal.get("blocks") or []:
+        kind = block.get("type")
+        if kind == "text" and block.get("text"):
+            flow.extend(_custom_text_flowables(block["text"], styles))
+            flow.append(Spacer(1, 2 * mm))
+        elif kind == "image" and block.get("image_url") in block_images:
+            img = _fit_image_reader(block_images[block["image_url"]], _CONTENT_WIDTH, 110 * mm)
+            if img:
+                flow.append(img)
+                flow.append(Spacer(1, 4 * mm))
+        elif kind == "link" and block.get("url"):
+            label = _escape(block.get("label") or block["url"])
+            url = block["url"].replace('"', "&quot;")
+            flow.append(Paragraph(f'<link href="{url}"><font color="{accent_hex}"><u>{label}</u></font></link>', styles["body"]))
+            flow.append(Spacer(1, 3))
+
+    painter = _make_page_painter(
+        agency_name=agency.get("name") or "Your Travel Agency", contact_line=contact_line,
+        accent=accent, logo_reader=logo_reader, planner_url=planner_url,
+    )
+    doc.build(flow, onFirstPage=painter, onLaterPages=painter)
+    return buf.getvalue()
+
+
+async def render_custom_proposal_pdf(proposal: dict, agency: dict) -> bytes:
+    """Fetches the cover + every image block's bytes (storage.fetch_bytes
+    degrades to None on any failure, never raises — a dead image URL must
+    never block the whole PDF) and renders build_custom_proposal_pdf.
+    Shared by routers/agency.py's agency-authenticated preview/download
+    route and routers/public.py's public share-page route, so both ever
+    produce byte-identical PDFs for the same proposal."""
+    logo_bytes = await storage.fetch_bytes(agency.get("logo_url"))
+    cover_bytes = await storage.fetch_bytes(proposal.get("cover_image_url"))
+    block_images: dict[str, bytes] = {}
+    for block in proposal.get("blocks") or []:
+        if block.get("type") == "image" and block.get("image_url") and block["image_url"] not in block_images:
+            data = await storage.fetch_bytes(block["image_url"])
+            if data:
+                block_images[block["image_url"]] = data
+    return build_custom_proposal_pdf(
+        agency=agency, proposal=proposal, logo_bytes=logo_bytes, cover_image_bytes=cover_bytes, block_images=block_images,
+    )
+
+
+def build_trip_plan_pdf(*, agency: dict, plan: dict, logo_bytes: bytes | None = None, cover_image_bytes: bytes | None = None) -> bytes:
+    """Renders an agency-authored (or AI-drafted, then edited) trip plan —
+    see repo.create_trip_plan — as a PDF. Structurally this sits between
+    build_proposal_pdf (fixed flight/hotel + LLM itinerary Markdown) and
+    build_custom_proposal_pdf (free-form blocks): a trip plan has the same
+    fixed flight/hotel + itinerary_text shape as the AI-tier proposal, but
+    its own hero band/price styling matches the custom-proposal one since
+    both are agency-drafted rather than tied to a specific priced tier."""
+    accent_hex = agency.get("brand_color") or "#2563eb"
+    accent = colors.HexColor(accent_hex)
+    styles = _styles(accent)
+
+    contact_bits = [b for b in (agency.get("contact_phone"), agency.get("contact_email"), agency.get("website")) if b]
+    contact_line = "  ·  ".join(contact_bits)
+    planner_url = (
+        f"{settings.frontend_base_url.rstrip('/')}/?agency={agency['public_key']}"
+        if agency.get("public_key") else None
+    )
+
+    logo_reader = None
+    if logo_bytes:
+        try:
+            logo_reader = ImageReader(io.BytesIO(logo_bytes))
+        except Exception:  # noqa: BLE001
+            logo_reader = None
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=A4,
+        topMargin=_HEADER_H + 8 * mm, bottomMargin=_FOOTER_H + 6 * mm,
+        leftMargin=20 * mm, rightMargin=20 * mm,
+        title=f"{plan.get('title', 'Trip Plan')} — {plan.get('destination', '')}",
+    )
+
+    flow = []
+
+    hero_kicker = Paragraph(_escape(f"TRIP PLAN · {plan.get('destination', '')}"), styles["hero_kicker"])
+    hero_title = Paragraph(_escape(plan.get("title") or "Your Trip"), styles["hero_title"])
+    price = plan.get("total_price")
+    if price is not None:
+        hero_price = Paragraph(
+            f"{_escape(plan.get('currency', ''))} {float(price):,.2f}",
+            ParagraphStyle("TripPlanHeroPrice", parent=styles["price_tag"], fontSize=14.5, textColor=colors.white, alignment=TA_CENTER),
+        )
+        hero_price_label = Paragraph(
+            "Estimated total", ParagraphStyle("TripPlanHeroPriceLabel", parent=styles["price_label"], textColor=colors.white, alignment=TA_CENTER)
+        )
+        hero_right = [hero_price, Spacer(1, 5), hero_price_label]
+    else:
+        hero_right = [Paragraph("", styles["price_label"])]
+
+    hero_table = Table([[[hero_kicker, hero_title], hero_right]], colWidths=[108 * mm, 52 * mm])
+    hero_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), accent),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (1, 0), (1, 0), "CENTER"),
+        ("LEFTPADDING", (0, 0), (0, 0), 8 * mm),
+        ("RIGHTPADDING", (1, 0), (1, 0), 6 * mm),
+        ("TOPPADDING", (0, 0), (-1, -1), 8 * mm),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8 * mm),
+    ]))
+    flow.append(hero_table)
+    flow.append(Spacer(1, 4 * mm))
+
+    if cover_image_bytes:
+        cover = _fit_image_reader(cover_image_bytes, _CONTENT_WIDTH, 90 * mm)
+        if cover:
+            flow.append(cover)
+            flow.append(Spacer(1, 4 * mm))
+
+    if plan.get("summary"):
+        flow.append(Paragraph(_escape(plan["summary"]), styles["pitch"]))
+        flow.append(Spacer(1, 4 * mm))
+
+    tint = _tint(colors.HexColor(accent_hex))
+
+    flight = plan.get("flight") or {}
+    if flight and (flight.get("airline") or flight.get("flight_number") or flight.get("price") is not None):
+        flow.append(_section_heading("flight", "Flight", accent, styles))
+        flow.append(Spacer(1, 2 * mm))
+        rows = [("Airline", str(flight.get("airline") or "—"))]
+        if flight.get("flight_number"):
+            rows.append(("Flight no.", str(flight["flight_number"])))
+        if flight.get("departure") or flight.get("arrival"):
+            rows.append(("Route", f"{flight.get('departure') or '—'} to {flight.get('arrival') or '—'}"))
+        if flight.get("depart_at"):
+            rows.append(("Departs", str(flight["depart_at"])))
+        if flight.get("arrive_at"):
+            rows.append(("Arrives", str(flight["arrive_at"])))
+        if flight.get("price") is not None:
+            rows.append(("Price", f"{plan.get('currency', '')} {flight['price']:,.2f}"))
+        if flight.get("return_flight_number") or flight.get("return_departure") or flight.get("return_depart_at"):
+            if flight.get("return_flight_number"):
+                rows.append(("Return flight no.", str(flight["return_flight_number"])))
+            if flight.get("return_departure") or flight.get("return_arrival"):
+                rows.append(("Return route", f"{flight.get('return_departure') or '—'} to {flight.get('return_arrival') or '—'}"))
+            if flight.get("return_depart_at"):
+                rows.append(("Return departs", str(flight["return_depart_at"])))
+            if flight.get("return_arrive_at"):
+                rows.append(("Return arrives", str(flight["return_arrive_at"])))
+        if flight.get("notes"):
+            rows.append(("Notes", str(flight["notes"])))
+        flow.append(_info_card(rows, styles, tint))
+        flow.append(Spacer(1, 5 * mm))
+
+    hotel = plan.get("hotel") or {}
+    if hotel and (hotel.get("name") or hotel.get("price_per_night") is not None):
+        flow.append(_section_heading("hotel", "Hotel", accent, styles))
+        flow.append(Spacer(1, 2 * mm))
+        rows = [("Name", str(hotel.get("name") or "—"))]
+        if hotel.get("address"):
+            rows.append(("Address", str(hotel["address"])))
+        if hotel.get("nights") is not None:
+            rows.append(("Nights", str(hotel["nights"])))
+        if hotel.get("price_per_night") is not None:
+            rows.append(("Price / night", f"{plan.get('currency', '')} {hotel['price_per_night']:,.2f}"))
+        if hotel.get("rating") is not None:
+            rows.append(("Rating", f"{hotel['rating']} / 5"))
+        if hotel.get("notes"):
+            rows.append(("Notes", str(hotel["notes"])))
+        flow.append(_info_card(rows, styles, tint))
+        flow.append(Spacer(1, 5 * mm))
+
+    itinerary_text = plan.get("itinerary_text")
+    if itinerary_text:
+        flow.append(_section_heading("calendar", "Day-by-day plan", accent, styles))
+        flow.append(Spacer(1, 2 * mm))
+        flow.extend(_markdown_to_flowables(itinerary_text, styles, accent))
+
+    painter = _make_page_painter(
+        agency_name=agency.get("name") or "Your Travel Agency", contact_line=contact_line,
+        accent=colors.HexColor(accent_hex), logo_reader=logo_reader, planner_url=planner_url,
+    )
+    doc.build(flow, onFirstPage=painter, onLaterPages=painter)
+    return buf.getvalue()
+
+
+async def render_trip_plan_pdf(plan: dict, agency: dict) -> bytes:
+    """Shared by routers/agency.py's agency-authenticated preview/download
+    route and routers/public.py's public share-page route, same pattern as
+    render_custom_proposal_pdf."""
+    logo_bytes = await storage.fetch_bytes(agency.get("logo_url"))
+    cover_bytes = await storage.fetch_bytes(plan.get("cover_image_url"))
+    return build_trip_plan_pdf(agency=agency, plan=plan, logo_bytes=logo_bytes, cover_image_bytes=cover_bytes)

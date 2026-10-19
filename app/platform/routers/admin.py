@@ -288,18 +288,47 @@ async def test_agency_whatsapp(agency_id: int, req: WhatsAppTestMessage):
 
 @router.get("/leads")
 async def list_leads(
-    source: Literal["plan_download", "package_enquiry", "whatsapp"] | None = None,
+    source: Literal[
+        "plan_download", "package_enquiry", "whatsapp", "flight_booking", "flight_booking_hold", "hotel_booking",
+    ] | None = None,
     status: Literal["new", "contacted", "quoted", "booked", "lost"] | None = None,
     q: str | None = Query(default=None, max_length=100),
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
     """Every customer touchpoint the platform knows about, in one place —
-    a WhatsApp conversation, a plan download, or a package enquiry, from
-    any agency. The single deliberately-not-tenant-scoped query in the
-    app; see repo.list_all_leads."""
+    a WhatsApp conversation, a plan download, a package enquiry, or a
+    direct flight/hotel booking, from any agency. The single deliberately-
+    not-tenant-scoped query in the app; see repo.list_all_leads."""
     rows, total = await repo.list_all_leads(source=source, status=status, q=q, limit=limit, offset=offset)
     return {"leads": rows, "total": total}
+
+
+# --- bookings (real flight/hotel purchases, across every agency) --------------
+
+@router.get("/bookings")
+async def admin_bookings(
+    agency_id: int | None = None,
+    status: Literal["pending", "on_hold", "booked", "failed"] | None = None,
+    channel: Literal["flight_booking", "flight_booking_hold", "hotel_booking"] | None = None,
+    q: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
+    """Every real booking from every agency — optionally narrowed to one
+    (the `agency_id` filter). See repo.list_all_bookings."""
+    rows, total = await repo.list_all_bookings(
+        agency_id=agency_id, status=status, channel=channel, q=q, limit=limit, offset=offset,
+    )
+    return {"bookings": rows, "total": total}
+
+
+@router.get("/bookings/totals")
+async def admin_booking_totals(agency_id: int | None = None):
+    """Grouped-by-currency financial totals — platform-wide, or scoped to
+    one agency via the same `agency_id` filter as the list above. Never
+    summed across currencies — see repo.get_booking_financial_totals."""
+    return await repo.get_booking_financial_totals(agency_id=agency_id)
 
 
 @router.get("/leads/{lead_id}")

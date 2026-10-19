@@ -4,10 +4,12 @@ every agency's promoted packages) and an agency's embedded widget
 (X-Agency-Key → that agency's branding, packages, attribution and credits).
 """
 import asyncio
+import time
 import logging
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
+import httpx
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile
 
 from app.agents.selection import (
@@ -18,7 +20,8 @@ from app.agents.selection import (
 )
 from app.config import settings
 from app.db import repository
-from app.platform import cache, notifications, repo, storage
+from app.platform import cache, notifications, paddle_gateway, proposal_pdf, repo, storage
+from app.platform.booking_pricing import quote_booking
 from app.platform.deps import (
     SlidingWindowLimiter,
     WidgetContext,
@@ -31,7 +34,7 @@ from app.platform import stripe_gateway
 from app.platform.schemas import DemoRequestCreate, EnquiryRequest, FlightBookingRequest, HotelBookingRequest, PriceAlertCreate
 from app.tools import currency
 from app.tools.duffel_client import DuffelNotConfigured, resolve_place, suggest_places
-from app.tools.flights import get_fare_options, search_flights
+from app.tools.flights import create_order, get_fare_options, get_offer, search_flights
 from app.tools.hotels import search_hotels
 from app.tools.ip_geolocation import display_label as geo_display_label
 from app.tools.ip_geolocation import locate_ip
@@ -154,9 +157,17 @@ async def public_plans():
         # actually use.
         "stripe_enabled": settings.stripe_enabled,
         "payment_gateway": {
+            # Agency SaaS billing's own primary-gateway toggle (plan/
+            # credit-pack invoices) — a different concern from
+            # booking_gateway below, which an agency can't configure.
             "primary": await repo.get_primary_payment_gateway(),
             "stripe_enabled": settings.stripe_enabled,
             "paddle_enabled": settings.paddle_enabled,
+            # Which gateway a traveler's real-money flight/hotel "Book
+            # now" payment actually uses (settings.booking_payment_gateway)
+            # — the frontend must read THIS, not `primary` above, to know
+            # whether to open the Paddle.js overlay or redirect to Stripe.
+            "booking_gateway": settings.booking_payment_gateway,
             # Safe to expose to the browser — Paddle.js needs this to open
             # the checkout overlay, analogous to Stripe's publishable key.
             "paddle_client_side_token": settings.paddle_client_side_token or None,
@@ -409,6 +420,7 @@ async def flight_search(
     children: int = Query(default=0, ge=0, le=8),
     infants: int = Query(default=0, ge=0, le=8),
     cabin_class: str = Query(default="economy", pattern=_CABIN_CLASS_PATTERN),
+    max_stops: int | None = Query(default=None, ge=0, le=2),
     ctx: WidgetContext = Depends(get_widget_context),
 ):
     require_feature(ctx, "flights")
@@ -425,7 +437,7 @@ async def flight_search(
     try:
         result = await search_flights(
             origin.strip(), destination.strip(), departure_date, return_date, adults,
-            children=children, infants=infants, cabin_class=cabin_class, max_results=10,
+            children=children, infants=infants, cabin_class=cabin_class, max_results=10, max_stops=max_stops,
         )
     except Exception:  # noqa: BLE001 — upstream API hiccup must not 500 the portal
         logger.exception("public flight search failed")
@@ -436,6 +448,10 @@ async def flight_search(
     response = {
         "options": options,
         "sample": sample,
+        # Flights found before the list was trimmed (and how many are nonstop);
+        # sample/mock data has no such breakdown, so fall back to what's shown.
+        "total_found": result.get("total_found", len(options)),
+        "nonstop_found": result.get("nonstop_found", sum(1 for o in options if all(len(i.get("segments") or []) <= 1 for i in o.get("itineraries") or []))),
         "error": None if options else (result.get("error") if not sample else None) or "No flights found for that route and date.",
     }
     if options:
@@ -509,25 +525,204 @@ def _amount_cents(total_amount: str) -> int:
         raise HTTPException(status_code=422, detail="Invalid price.")
 
 
+def _amount_float(total_amount: str) -> float:
+    try:
+        return float(total_amount)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="Invalid price.")
+
+
+def _parse_duffel_datetime(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+async def _revalidate_flight_offer(req: FlightBookingRequest, ctx: WidgetContext) -> dict:
+    """The server's own source of truth for what this offer actually
+    costs and requires RIGHT NOW, fetched fresh from Duffel — never just
+    trusting req.total_amount/currency (see "Getting An Accurate Price
+    Before Booking" in Duffel's docs). `req.total_amount`/`currency` are
+    always compared against the raw PROVIDER price (never a markup-
+    inclusive figure) — the frontend submits the same provider price it
+    got from /flights/fare-options, not the customer_price shown there.
+    Raises:
+    - 410 if the offer is gone/expired — search again, nothing to confirm.
+    - 409, with the live customer-facing price (this agency's markup
+      included, so what's shown to confirm matches what checkout will
+      actually charge), if the provider price moved beyond
+      settings.booking_price_tolerance_bps — the frontend must show this
+      and get explicit traveler confirmation before retrying, never
+      silently charge either the old or the new amount.
+    - 422 if the (now-confirmed-current) offer requires passport details
+      the traveler didn't provide — enforced here, not just by whether
+      the frontend happened to show that field.
+    - 503/502 if Duffel itself can't be reached right now."""
+    try:
+        offer = await get_offer(req.offer_id, with_services=bool(req.selected_baggage))
+    except DuffelNotConfigured as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except (httpx.HTTPStatusError, httpx.RequestError):
+        logger.exception("offer revalidation failed for offer_id=%s", req.offer_id)
+        raise HTTPException(status_code=502, detail="Could not confirm this flight's current price — please try again.")
+    if offer is None:
+        raise HTTPException(status_code=410, detail="This flight is no longer available — please search again.")
+
+    quoted = _amount_float(req.total_amount)
+    actual = _amount_float(offer["price"])
+    price_moved = quoted > 0 and abs(actual - quoted) / quoted * 10_000 > settings.booking_price_tolerance_bps
+    if offer["currency"] != req.currency.upper() or price_moved:
+        agency = await repo.get_agency(ctx.agency_id) if ctx.agency_id is not None else None
+        new_quote = quote_booking(
+            provider_base=actual, currency=offer["currency"],
+            agency_markup_bps=agency.get("booking_markup_bps") if agency else None,
+        )
+        raise HTTPException(status_code=409, detail={
+            "message": "This flight's price has changed — please confirm the new price to continue.",
+            "new_total_amount": offer["price"], "new_currency": offer["currency"],
+            "new_customer_amount": f"{new_quote.customer_facing:.2f}", "new_customer_currency": new_quote.currency,
+        })
+
+    if offer["passport_required"]:
+        for i, p in enumerate(req.passengers, start=1):
+            if not (p.passport_number and p.passport_expiry and p.passport_country):
+                raise HTTPException(status_code=422, detail=f"Passenger {i}: this route requires passport details.")
+
+    return offer
+
+
+def _resolve_selected_baggage(req: FlightBookingRequest, offer: dict) -> tuple[list[dict], float]:
+    """Matches each selected_baggage entry against THIS SAME freshly-
+    revalidated offer's own available_services — a client supplies only
+    an id + quantity, never a price (see flights.get_offer's
+    baggage_services). Returns (Duffel's own `services` payload shape,
+    the total extra cost in the offer's currency) to fold into the
+    provider base before quoting the agency markup — baggage is part of
+    what's actually owed to the airline, not a separate line Duffel would
+    accept outside the order's own `services` field."""
+    if not req.selected_baggage:
+        return [], 0.0
+    by_id = {s["id"]: s for s in offer.get("baggage_services") or [] if s.get("id")}
+    services: list[dict] = []
+    extras_total = 0.0
+    for item in req.selected_baggage:
+        service = by_id.get(item.service_id)
+        if service is None:
+            raise HTTPException(status_code=422, detail="One of the selected baggage options is no longer available — please reselect.")
+        max_qty = service.get("maximum_quantity") or 1
+        if item.quantity > max_qty:
+            raise HTTPException(status_code=422, detail=f"At most {max_qty} of that baggage option can be added.")
+        try:
+            unit_price = float(service["price"])
+        except (TypeError, ValueError, KeyError):
+            raise HTTPException(status_code=502, detail="Could not price the selected baggage — please try again.")
+        extras_total += unit_price * item.quantity
+        services.append({"id": item.service_id, "quantity": item.quantity})
+    return services, round(extras_total, 2)
+
+
+async def _hold_flight_offer(req: FlightBookingRequest, offer: dict, ctx: WidgetContext) -> dict:
+    """Creates a real Duffel hold order right now — unlike the pay-now
+    path, nothing is charged yet, so there's no payment gateway/checkout
+    step at all here; the traveler (or agency, on their behalf) pays it
+    off later via /flights/holds/{id}/pay, before hold_expires_at. Only
+    reachable when the freshly-revalidated offer says Duffel actually
+    supports this for it."""
+    if offer.get("requires_instant_payment", True):
+        raise HTTPException(status_code=422, detail="Holding isn't available for this fare — please pay now instead.")
+    if ctx.agency_id is None:
+        raise HTTPException(status_code=400, detail="Booking isn't available outside an agency's planner.")
+    agency = await repo.get_agency(ctx.agency_id)
+    if agency is None:
+        raise HTTPException(status_code=404, detail="Agency not found.")
+
+    services, extras_total = _resolve_selected_baggage(req, offer)
+
+    # Shown to the traveler as what they'll owe when they pay off the
+    # hold — includes this agency's markup, same as the pay-now path
+    # (see book_flight). The Duffel hold order itself and its eventual
+    # payment still only ever reference offer["price"] + extras_total
+    # (the provider's own price), never this marked-up figure.
+    quote = quote_booking(
+        provider_base=float(offer["price"]) + extras_total, currency=offer["currency"],
+        agency_markup_bps=agency.get("booking_markup_bps"),
+    )
+
+    trip = f"{req.origin.strip().upper()} → {req.destination.strip().upper()}"
+    note = (
+        f"Held flight (pay later): {trip}, departing {req.departure_date}"
+        + (f", returning {req.return_date}" if req.return_date else "")
+        + f", {req.adults} adult(s) — {quote.currency} {quote.customer_facing:,.2f}"
+    )
+    lead = await repository.upsert_lead(
+        req.name.strip(), req.email, req.phone.strip(), agency_id=ctx.agency_id, source="flight_booking_hold", note=note,
+    )
+    if lead["is_new"]:
+        try:
+            await notifications.notify_new_lead(lead, agency)
+        except Exception:  # noqa: BLE001 — the lead is already saved; a notification failure must not block the hold
+            logger.exception("new lead email notification failed for lead_id=%s", lead["id"])
+
+    try:
+        order = await create_order(
+            req.offer_id, req.passenger_ids, [p.model_dump() for p in req.passengers],
+            f"{quote.provider_base:.2f}", quote.currency, order_type="hold", services=services or None,
+        )
+    except (httpx.HTTPStatusError, httpx.RequestError) as e:
+        error = e.response.text[:500] if isinstance(e, httpx.HTTPStatusError) else str(e)
+        logger.error("Duffel hold order creation failed for offer_id=%s: %s", req.offer_id, error)
+        raise HTTPException(status_code=502, detail="Could not hold this flight right now — please try again.")
+
+    hold_expires_raw = (order.get("payment_requirements") or {}).get("payment_required_by") or offer.get("payment_required_by")
+    order_request = await repo.create_flight_order_request(
+        ctx.agency_id, lead["id"], req.offer_id, req.passenger_ids, f"{quote.provider_base:.2f}", quote.currency,
+        [p.model_dump() for p in req.passengers], order_type="hold",
+        revalidated_amount=offer["price"], revalidated_currency=offer["currency"],
+        customer_facing_amount=f"{quote.customer_facing:.2f}", agency_markup_amount=f"{quote.agency_markup:.2f}",
+        platform_fee_amount=f"{quote.platform_fee:.2f}", markup_bps=quote.markup_bps, platform_fee_bps=quote.platform_fee_bps,
+        selected_services=services or None,
+    )
+    await repo.mark_flight_order_on_hold(
+        order_request["id"], order.get("id", ""), order.get("booking_reference"), _parse_duffel_datetime(hold_expires_raw),
+    )
+    await repo.record_event(
+        "flight_booking_hold", agency_id=ctx.agency_id, visitor_id=ctx.visitor_id,
+        metadata={"lead_id": lead["id"], "amount": quote.customer_facing, "currency": quote.currency},
+    )
+    return {
+        "held": True, "order_request_id": order_request["id"], "booking_reference": order.get("booking_reference"),
+        "hold_expires_at": hold_expires_raw, "total_amount": f"{quote.customer_facing:.2f}", "currency": quote.currency,
+    }
+
+
 async def _start_offer_checkout(
     *, ctx: WidgetContext, name: str, email: str, phone: str, source: str, note: str,
     description: str, total_amount: str, currency: str, success_path: str, cancel_path: str,
     on_session_created=None,
 ) -> dict:
     """Shared by flight/hotel booking below: upsert the lead, start a
-    Stripe Checkout session for this exact offer's price, return its URL.
-    Requires an agency context — direct platform/marketplace traffic (no
-    X-Agency-Key) has no agency to collect payment on behalf of, so can't
-    book directly here.
+    checkout with whichever gateway is primary for traveler bookings
+    today (settings.booking_payment_gateway — Paddle for now, Stripe
+    fully implemented in parallel as the documented future switch-over),
+    return what the frontend needs to complete it. Requires an agency
+    context — direct platform/marketplace traffic (no X-Agency-Key) has
+    no agency to collect payment on behalf of, so can't book directly
+    here.
 
-    `on_session_created`, if given, is awaited with (lead, session_id)
-    right after the Stripe session exists — flights.book uses this to
-    write the flight_order_requests row the webhook needs to actually
-    create the Duffel order once payment clears; hotels has nothing
-    equivalent yet (see hotels/book) so it just omits the hook."""
+    `on_session_created`, if given, is awaited with (lead, gateway,
+    gateway_reference) right after the checkout exists — flights.book
+    uses this to write the flight_order_requests row the webhook needs to
+    actually create the Duffel order once payment clears; hotels has
+    nothing equivalent yet (see hotels/book) so it just omits the hook."""
     if ctx.agency_id is None:
         raise HTTPException(status_code=400, detail="Booking isn't available outside an agency's planner.")
-    if not settings.stripe_enabled:
+    gateway = settings.booking_payment_gateway
+    gateway_enabled = settings.paddle_enabled if gateway == "paddle" else settings.stripe_enabled
+    if not gateway_enabled:
         raise HTTPException(status_code=409, detail="Online booking isn't set up for this agency yet.")
 
     agency = await repo.get_agency(ctx.agency_id)
@@ -546,28 +741,49 @@ async def _start_offer_checkout(
     success_url = f"{base}{success_path}&session_id={{CHECKOUT_SESSION_ID}}&agency={agency['public_key']}"
     cancel_url = f"{base}{cancel_path}?agency={agency['public_key']}"
 
-    try:
-        session_id, checkout_url = await stripe_gateway.create_lead_booking_checkout_session(
-            lead, agency, amount_cents=amount_cents, currency=currency, description=description,
-            success_url=success_url, cancel_url=cancel_url,
-        )
-    except stripe_gateway.StripeGatewayError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+    checkout_url: str | None
+    if gateway == "paddle":
+        try:
+            gateway_reference, checkout_url = await paddle_gateway.create_lead_booking_transaction(
+                lead, agency, amount_cents=amount_cents, currency=currency, description=description,
+            )
+        except paddle_gateway.PaddleGatewayError as e:
+            raise HTTPException(status_code=502, detail=str(e))
+    else:
+        try:
+            gateway_reference, checkout_url = await stripe_gateway.create_lead_booking_checkout_session(
+                lead, agency, amount_cents=amount_cents, currency=currency, description=description,
+                success_url=success_url, cancel_url=cancel_url,
+            )
+        except stripe_gateway.StripeGatewayError as e:
+            raise HTTPException(status_code=502, detail=str(e))
 
     if on_session_created is not None:
-        await on_session_created(lead, session_id)
+        await on_session_created(lead, gateway, gateway_reference)
 
     await repo.record_event(
         source, agency_id=ctx.agency_id, visitor_id=ctx.visitor_id,
         metadata={"lead_id": lead["id"], "amount_cents": amount_cents, "currency": currency},
     )
-    return {"checkout_url": checkout_url}
+    return {
+        "gateway": gateway,
+        "checkout_url": checkout_url,
+        # Only meaningful for gateway="paddle" — the frontend passes this
+        # to Paddle.Checkout.open({transactionId}) for the inline overlay,
+        # which is the primary path (checkout_url is Paddle's own hosted
+        # fallback link, not guaranteed present).
+        "transaction_id": gateway_reference if gateway == "paddle" else None,
+    }
 
 
 @router.get("/flights/fare-options")
 async def flight_fare_options(
-    origin: str = Query(min_length=2, max_length=10),
-    destination: str = Query(min_length=2, max_length=10),
+    # Not just a 3-letter IATA code — the search form stores whatever the
+    # traveler typed (e.g. "Dubai (DXB)"), and get_fare_options/resolve_iata_code
+    # does the city-name-to-IATA resolution itself (see flights.py:301-302).
+    # 80 matches the frontend's own cap (FlightsView.tsx's slice(0, 80)).
+    origin: str = Query(min_length=2, max_length=80),
+    destination: str = Query(min_length=2, max_length=80),
     departure_date: str = Query(pattern=_ISO_DATE),
     return_date: str | None = Query(default=None, pattern=_ISO_DATE),
     adults: int = Query(default=1, ge=1, le=9),
@@ -586,31 +802,151 @@ async def flight_fare_options(
     except Exception:  # noqa: BLE001
         logger.exception("fare options lookup failed")
         raise HTTPException(status_code=502, detail="Could not load fare options. Please try again.")
+
+    # `price`/`currency` on each fare stay the raw PROVIDER price — every
+    # other part of this flow (book_flight's revalidation, the offer_id/
+    # total_amount it submits) depends on that being the figure actually
+    # checked against Duffel, unaffected by any agency's markup. The
+    # customer-facing price (what a traveler will actually be charged,
+    # once this agency's own markup is added — see booking_pricing.py) is
+    # surfaced separately so the UI never shows one number here and
+    # charges a different one at checkout.
+    if ctx.agency_id is not None:
+        agency = await repo.get_agency(ctx.agency_id)
+        markup_bps = agency.get("booking_markup_bps") if agency else None
+        for fare in fares:
+            try:
+                quote = quote_booking(provider_base=float(fare["price"]), currency=fare["currency"], agency_markup_bps=markup_bps)
+            except (TypeError, ValueError):
+                continue
+            fare["customer_price"] = f"{quote.customer_facing:.2f}"
+            fare["customer_currency"] = quote.currency
     return {"fares": fares}
+
+
+@router.get("/flights/offers/{offer_id}/extras")
+async def flight_offer_extras(offer_id: str):
+    """Extra baggage this specific offer actually supports (Duffel's
+    `return_available_services`) — fetched on demand for the checkout
+    page's "Add extras" step, not bundled into search/fare-options (an
+    extra Duffel round-trip only worth paying for an offer someone is
+    actually about to book). Returns an empty list (not an error) for an
+    offer that's expired/gone by the time this is called — book_flight's
+    own revalidation is what actually catches that as a hard failure."""
+    try:
+        offer = await get_offer(offer_id, with_services=True)
+    except DuffelNotConfigured as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except (httpx.HTTPStatusError, httpx.RequestError):
+        logger.exception("extras lookup failed for offer_id=%s", offer_id)
+        raise HTTPException(status_code=502, detail="Could not load extras right now.")
+    return {"baggage_services": offer["baggage_services"] if offer else []}
 
 
 @router.post("/flights/book", status_code=201)
 async def book_flight(req: FlightBookingRequest, ctx: WidgetContext = Depends(get_widget_context)):
+    offer = await _revalidate_flight_offer(req, ctx)
+
+    if req.hold:
+        return await _hold_flight_offer(req, offer, ctx)
+
+    if ctx.agency_id is None:
+        raise HTTPException(status_code=400, detail="Booking isn't available outside an agency's planner.")
+    agency = await repo.get_agency(ctx.agency_id)
+    if agency is None:
+        raise HTTPException(status_code=404, detail="Agency not found.")
+
+    services, extras_total = _resolve_selected_baggage(req, offer)
+
+    # The provider's own revalidated price (flight + any selected extra
+    # baggage — both genuinely owed to the airline) plus this agency's
+    # markup — see booking_pricing.py. The traveler is actually charged
+    # quote.customer_facing; Duffel is only ever paid quote.provider_base
+    # (create_order's own `payments`/pay_for_held_order reference the
+    # provider price exactly, never the marked-up figure).
+    quote = quote_booking(
+        provider_base=float(offer["price"]) + extras_total, currency=offer["currency"],
+        agency_markup_bps=agency.get("booking_markup_bps"),
+    )
+
     trip = f"{req.origin.strip().upper()} → {req.destination.strip().upper()}"
     note = (
         f"Direct flight booking: {trip}, departing {req.departure_date}"
         + (f", returning {req.return_date}" if req.return_date else "")
-        + f", {req.adults} adult(s) — {req.currency} {req.total_amount}"
+        + f", {quote.currency} {quote.customer_facing:,.2f}"
     )
 
-    async def _store_order_request(lead: dict, session_id: str) -> None:
+    async def _store_order_request(lead: dict, gateway: str, gateway_reference: str) -> None:
         await repo.create_flight_order_request(
-            ctx.agency_id, lead["id"], session_id, req.offer_id, req.passenger_ids, req.total_amount, req.currency,
+            ctx.agency_id, lead["id"], req.offer_id, req.passenger_ids,
+            f"{quote.provider_base:.2f}", quote.currency,
             [p.model_dump() for p in req.passengers],
+            payment_gateway=gateway,
+            stripe_checkout_session_id=gateway_reference if gateway == "stripe" else None,
+            paddle_transaction_id=gateway_reference if gateway == "paddle" else None,
+            revalidated_amount=offer["price"], revalidated_currency=offer["currency"],
+            customer_facing_amount=f"{quote.customer_facing:.2f}", agency_markup_amount=f"{quote.agency_markup:.2f}",
+            platform_fee_amount=f"{quote.platform_fee:.2f}", markup_bps=quote.markup_bps, platform_fee_bps=quote.platform_fee_bps,
+            selected_services=services or None,
         )
 
     return await _start_offer_checkout(
         ctx=ctx, name=req.name, email=req.email, phone=req.phone,
         source="flight_booking", note=note,
         description=f"Flight {trip} — {req.departure_date}",
-        total_amount=req.total_amount, currency=req.currency,
+        # What the traveler is actually charged (provider price + this
+        # agency's markup) — never the raw provider price alone.
+        total_amount=f"{quote.customer_facing:.2f}", currency=quote.currency,
         success_path="/flights/booking-confirmation?", cancel_path="/flights",
         on_session_created=_store_order_request,
+    )
+
+
+@router.post("/flights/holds/{order_request_id}/pay", status_code=201)
+async def pay_flight_hold(order_request_id: int, ctx: WidgetContext = Depends(get_widget_context)):
+    """Starts a real checkout to pay off a previously-held flight order
+    (see book_flight's hold=true path) — charges the SAME customer-facing
+    amount (provider price + this agency's markup, extras included)
+    quoted at hold time and stored on the row, never recomputed, so a
+    later pricing-settings change can't silently change what a traveler
+    already agreed to pay. The Duffel order itself already exists (created
+    at hold time) — once payment clears, the webhook calls
+    pay_for_held_order, not create_order again (see
+    booking_payments.pay_held_order_if_pending)."""
+    if ctx.agency_id is None:
+        raise HTTPException(status_code=400, detail="Booking isn't available outside an agency's planner.")
+    order_request = await repo.get_flight_order_request_for_agency(ctx.agency_id, order_request_id)
+    if order_request is None:
+        raise HTTPException(status_code=404, detail="Hold not found.")
+    if order_request["status"] != "on_hold":
+        raise HTTPException(status_code=409, detail="This hold has already been paid, failed, or is no longer available.")
+    expires_at = order_request.get("hold_expires_at")
+    if expires_at is not None:
+        expires_dt = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if expires_dt < datetime.now(timezone.utc):
+            raise HTTPException(status_code=410, detail="This hold has expired — please search again.")
+    if not order_request.get("customer_facing_amount"):
+        raise HTTPException(status_code=409, detail="This hold predates online payment support and can't be paid here.")
+
+    lead = await repo.get_agency_lead(ctx.agency_id, order_request["lead_id"])
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found.")
+
+    async def _attach_payment_reference(_lead: dict, gateway: str, gateway_reference: str) -> None:
+        await repo.set_flight_order_request_payment_reference(
+            order_request_id, payment_gateway=gateway,
+            stripe_checkout_session_id=gateway_reference if gateway == "stripe" else None,
+            paddle_transaction_id=gateway_reference if gateway == "paddle" else None,
+        )
+
+    return await _start_offer_checkout(
+        ctx=ctx, name=lead["name"], email=lead.get("email") or "", phone=lead.get("phone") or "",
+        source="flight_booking_hold_payment",
+        note=f"Paying off held flight {order_request.get('booking_reference') or order_request_id}",
+        description=f"Flight booking {order_request.get('booking_reference') or ''}".strip(),
+        total_amount=order_request["customer_facing_amount"], currency=order_request["currency"],
+        success_path="/flights/booking-confirmation?", cancel_path="/flights",
+        on_session_created=_attach_payment_reference,
     )
 
 
@@ -627,6 +963,24 @@ async def book_hotel(req: HotelBookingRequest, ctx: WidgetContext = Depends(get_
         total_amount=req.total_amount, currency=req.currency,
         success_path="/hotels/booking-confirmation?", cancel_path="/hotels",
     )
+
+
+@router.post("/bookings/sync-paddle")
+async def sync_paddle_booking(transaction_id: str = Query(min_length=1, max_length=200)):
+    """Called right after Paddle's inline checkout overlay reports
+    checkout.completed (the frontend never navigates away for Paddle, so
+    there's no redirect-driven equivalent of Stripe's success_url) — a
+    best-effort proactive check that doesn't depend on
+    PADDLE_WEBHOOK_SECRET being configured or this server being publicly
+    reachable, neither of which is guaranteed in local/sandbox
+    development (see paddle_gateway.sync_lead_booking_transaction). Always
+    returns 200 regardless of outcome; the confirmation page's own
+    /bookings/status poll is the real source of truth."""
+    try:
+        await paddle_gateway.sync_lead_booking_transaction(transaction_id)
+    except Exception:  # noqa: BLE001 — best-effort; the webhook (if configured) or the status poll remain authoritative
+        logger.exception("Paddle booking sync failed for transaction %s", transaction_id)
+    return {"ok": True}
 
 
 @router.get("/bookings/status")
@@ -767,6 +1121,41 @@ def _trip_combo(flight: dict | None, hotel: dict | None) -> dict | None:
     }
 
 
+async def _popular_rollups(agency_id: int | None) -> tuple[list[dict], list[dict], list[dict]]:
+    """The cheap half of the bundle: popular routes/cities/trips (Redis-
+    cached rollups over activity_events) plus each one's price trend — no
+    live Duffel/Stays calls at all."""
+    flights, hotels, trips = await asyncio.gather(
+        repo.get_popular_flight_routes(agency_id),
+        repo.get_popular_hotel_cities(agency_id),
+        repo.get_popular_trip_destinations(agency_id),
+    )
+
+    async def _with_trend(rows: list[dict], kind: str, key_fn) -> list[dict]:
+        trends = await asyncio.gather(*(repo.get_price_trend(kind, key_fn(r)) for r in rows))
+        return [{**r, "price_change_pct": t} for r, t in zip(rows, trends)]
+
+    return tuple(await asyncio.gather(  # type: ignore[return-value]
+        _with_trend(flights, "flight", lambda r: f"{r['origin']}:{r['destination']}"),
+        _with_trend(hotels, "hotel", lambda r: r["city"]),
+        _with_trend(trips, "flight", lambda r: f"{r['origin']}:{r['destination']}"),
+    ))
+
+
+async def _build_popular_rollups_only(agency_id: int | None) -> dict:
+    """What a visitor gets when NOTHING has ever been built yet for this
+    agency (first deploy, brand-new agency, flushed Redis): the cards
+    themselves, instantly, with prices still pending — never the 10-20s
+    live fan-out below. `pending` tells the page to re-check shortly."""
+    flights, hotels, trips = await _popular_rollups(agency_id)
+    return {
+        "flights": [{**r, "cheapest": None} for r in flights],
+        "hotels": [{**h, "cheapest": None} for h in hotels],
+        "trips": [{**r, "combo": None} for r in trips],
+        "pending": True,
+    }
+
+
 async def _build_popular_previews(agency_id: int | None) -> dict:
     """The full "Top searches" payload: popular flight routes, hotel
     cities and trips (repo.py's Redis-backed rollups over activity_events,
@@ -782,21 +1171,7 @@ async def _build_popular_previews(agency_id: int | None) -> dict:
     so it overlaps with "popular flights"/"popular hotels" more often
     than not) is only ever searched once, here, via the dict keyed by
     route/city rather than one lookup per list."""
-    flights, hotels, trips = await asyncio.gather(
-        repo.get_popular_flight_routes(agency_id),
-        repo.get_popular_hotel_cities(agency_id),
-        repo.get_popular_trip_destinations(agency_id),
-    )
-
-    async def _with_trend(rows: list[dict], kind: str, key_fn) -> list[dict]:
-        trends = await asyncio.gather(*(repo.get_price_trend(kind, key_fn(r)) for r in rows))
-        return [{**r, "price_change_pct": t} for r, t in zip(rows, trends)]
-
-    flights, hotels, trips = await asyncio.gather(
-        _with_trend(flights, "flight", lambda r: f"{r['origin']}:{r['destination']}"),
-        _with_trend(hotels, "hotel", lambda r: r["city"]),
-        _with_trend(trips, "flight", lambda r: f"{r['origin']}:{r['destination']}"),
-    )
+    flights, hotels, trips = await _popular_rollups(agency_id)
 
     flight_keys = {(r["origin"], r["destination"]) for r in flights} | {(r["origin"], r["destination"]) for r in trips}
     hotel_keys = {h["city"] for h in hotels} | {r["destination"] for r in trips}
@@ -864,6 +1239,88 @@ _POPULAR_COLD_SWEEP_INTERVAL_SECONDS = 5 * 60 * 60
 _POPULAR_WARM_LOCK_TTL_SECONDS = 120
 
 
+# --- stale-while-revalidate ------------------------------------------------------------
+#
+# A visitor's request must NEVER build the bundle: that is ~20 live Duffel/
+# Stays searches (measured at 12-14s) plus the activity_events rollups, and
+# it used to run inside whichever unlucky request found the cache empty —
+# the 10-20 second Popular Searches load, with every section arriving at
+# once. Instead the bundle is stored three ways — a fresh Redis copy (TTL as
+# before), a long-lived "last known good" Redis copy, and a process-local
+# copy — and the request path only ever reads those. A missing/expired fresh
+# copy serves the last known good immediately and refreshes it in the
+# background; with nothing at all it serves the cards (rollups only, ~0.2s)
+# flagged `pending` while the real build runs in the background.
+_POPULAR_STALE_TTL_SECONDS = 7 * 24 * 60 * 60
+_popular_memory: dict[str, tuple[float, dict]] = {}
+_popular_refreshing: set[str] = set()
+_popular_refresh_tasks: set["asyncio.Task[None]"] = set()
+
+
+def _popular_keys(agency_id: int | None) -> tuple[str, str]:
+    key = f"popular_previews:{agency_id if agency_id is not None else 'all'}"
+    return key, f"{key}:stale"
+
+
+async def _store_popular_bundle(agency_id: int | None, bundle: dict) -> dict:
+    key, stale_key = _popular_keys(agency_id)
+    ttl = _popular_preview_ttl(bundle)
+    stamped = {**bundle, "generated_at": datetime.now(timezone.utc).isoformat(), "pending": False}
+    await cache.set_json(key, stamped, ttl_seconds=ttl)
+    await cache.set_json(stale_key, stamped, ttl_seconds=_POPULAR_STALE_TTL_SECONDS)
+    try:
+        await repo.save_popular_snapshot(key, stamped)
+    except Exception:  # noqa: BLE001 — the durable copy is a fallback; never fail a refresh over it
+        logger.exception("could not persist popular snapshot %s", key)
+    _popular_memory[key] = (time.monotonic() + ttl, stamped)
+    return stamped
+
+
+def _schedule_popular_refresh(agency_id: int | None) -> None:
+    key, _ = _popular_keys(agency_id)
+    if key in _popular_refreshing:
+        return
+    _popular_refreshing.add(key)
+
+    async def _run() -> None:
+        try:
+            await _warm_popular_previews(agency_id)
+        except Exception:  # noqa: BLE001 — a failed refresh just leaves the last good bundle in place
+            logger.exception("popular-previews background refresh failed for agency_id=%s", agency_id)
+        finally:
+            _popular_refreshing.discard(key)
+
+    task = asyncio.create_task(_run())
+    _popular_refresh_tasks.add(task)
+    task.add_done_callback(_popular_refresh_tasks.discard)
+
+
+async def _popular_bundle_for_request(agency_id: int | None) -> tuple[dict, bool]:
+    """(bundle, is_fresh). Bounded work only: a few cache reads, or — when
+    nothing has ever been built — one cheap rollup read. Never a live fan-out."""
+    key, stale_key = _popular_keys(agency_id)
+
+    remembered = _popular_memory.get(key)
+    if remembered and remembered[0] > time.monotonic():
+        return remembered[1], True
+    fresh = await cache.get_json(key)
+    if fresh is not None:
+        _popular_memory[key] = (time.monotonic() + 60, fresh)
+        return fresh, True
+
+    # Fresh copy expired or never built: refresh behind the scenes either way.
+    _schedule_popular_refresh(agency_id)
+    stale = (remembered[1] if remembered else None) or await cache.get_json(stale_key)
+    if stale is None:
+        try:
+            stale = await repo.load_popular_snapshot(key)  # Redis was flushed/restarted: durable last-good
+        except Exception:  # noqa: BLE001
+            logger.exception("could not load popular snapshot %s", key)
+    if stale is not None:
+        return {**stale, "stale": True}, False
+    return await _build_popular_rollups_only(agency_id), False
+
+
 async def _warm_popular_previews(agency_id: int | None) -> None:
     """Unconditionally rebuilds and writes one agency's (or the platform-
     wide 'all' bundle's, for agency_id=None) popular-previews cache entry
@@ -873,13 +1330,13 @@ async def _warm_popular_previews(agency_id: int | None) -> None:
     request. Guarded by its own short-lived lock so concurrent backend
     instances don't duplicate the same agency's Duffel fan-out in the same
     warm cycle."""
-    cache_key = f"popular_previews:{agency_id if agency_id is not None else 'all'}"
+    cache_key, _ = _popular_keys(agency_id)
     lock_key = f"warm-lock:{cache_key}"
     if not await cache.acquire_lock(lock_key, _POPULAR_WARM_LOCK_TTL_SECONDS):
         return  # another instance is already warming this one this cycle
     try:
         bundle = await _build_popular_previews(agency_id)
-        await cache.set_json(cache_key, bundle, ttl_seconds=_popular_preview_ttl(bundle))
+        await _store_popular_bundle(agency_id, bundle)
     finally:
         await cache.release_lock(lock_key)
 
@@ -986,11 +1443,12 @@ async def popular_searches(response: Response, ctx: WidgetContext = Depends(get_
     agency key alone (see Vary), so it's safe to cache at the edge the
     same way for every visitor of a given agency."""
     require_feature(ctx, "popular_searches")
-    cache_key = f"popular_previews:{ctx.agency_id if ctx.agency_id is not None else 'all'}"
-    bundle = await cached_search(
-        cache_key, lambda: _build_popular_previews(ctx.agency_id), ttl_seconds=_popular_preview_ttl
-    )
-    response.headers["Cache-Control"] = f"public, max-age={_EDGE_CACHE_MAX_AGE_SECONDS}"
+    bundle, is_fresh = await _popular_bundle_for_request(ctx.agency_id)
+    if is_fresh:
+        response.headers["Cache-Control"] = f"public, max-age={_EDGE_CACHE_MAX_AGE_SECONDS}"
+    else:
+        # Stale or still-pending: let the page (or an edge cache) re-check very soon.
+        response.headers["Cache-Control"] = "no-store" if bundle.get("pending") else "public, max-age=10"
     response.headers["Vary"] = "X-Agency-Key"
     return bundle
 
@@ -1079,3 +1537,64 @@ async def upload_itinerary_pdf(
 
     await repository.update_trip_search(trip_search_id, pdf_url=url)
     return {"url": url}
+
+
+# --- custom proposal share links (see routers/agency.py's custom-proposal editor) ---
+
+@router.get("/proposals/{share_token}")
+async def public_custom_proposal(share_token: str):
+    """No auth at all, by design — the random, unguessable `share_token`
+    (never the numeric id) IS the access control, same model as an
+    agency's own `public_key`. Returns the agency's public branding
+    alongside the proposal content so the share page can render in one
+    request."""
+    proposal = await repo.get_custom_proposal_by_token(share_token)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="This proposal link isn't valid.")
+    return proposal
+
+
+@router.get("/proposals/{share_token}/pdf")
+async def public_custom_proposal_pdf(share_token: str):
+    proposal = await repo.get_custom_proposal_by_token(share_token)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="This proposal link isn't valid.")
+    agency = {
+        "name": proposal["agency_name"], "logo_url": proposal["agency_logo_url"],
+        "brand_color": proposal["agency_brand_color"], "contact_email": proposal["agency_contact_email"],
+        "contact_phone": proposal["agency_contact_phone"], "website": proposal["agency_website"],
+        "public_key": proposal["agency_public_key"],
+    }
+    pdf_bytes = await proposal_pdf.render_custom_proposal_pdf(proposal, agency)
+    return Response(
+        content=pdf_bytes, media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{proposal["title"][:60] or "proposal"}.pdf"'},
+    )
+
+
+@router.get("/trip-plans/{share_token}")
+async def public_trip_plan(share_token: str):
+    """Same no-auth-by-design model as public_custom_proposal above — the
+    random share_token is the access control."""
+    plan = await repo.get_trip_plan_by_token(share_token)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="This trip plan link isn't valid.")
+    return plan
+
+
+@router.get("/trip-plans/{share_token}/pdf")
+async def public_trip_plan_pdf(share_token: str):
+    plan = await repo.get_trip_plan_by_token(share_token)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="This trip plan link isn't valid.")
+    agency = {
+        "name": plan["agency_name"], "logo_url": plan["agency_logo_url"],
+        "brand_color": plan["agency_brand_color"], "contact_email": plan["agency_contact_email"],
+        "contact_phone": plan["agency_contact_phone"], "website": plan["agency_website"],
+        "public_key": plan["agency_public_key"],
+    }
+    pdf_bytes = await proposal_pdf.render_trip_plan_pdf(plan, agency)
+    return Response(
+        content=pdf_bytes, media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{plan["title"][:60] or "trip-plan"}.pdf"'},
+    )

@@ -9,6 +9,7 @@ import re
 from typing import Literal
 
 import asyncpg
+import httpx
 import jwt
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
@@ -16,20 +17,42 @@ from fastapi.responses import StreamingResponse
 from app.config import settings
 from app.db import repository
 from app.llm import LLMNotConfigured
-from app.platform import analytics, crypto, notifications, package_copy, paddle_gateway, proposal_pdf, proposals, refunds, repo, storage, stripe_gateway, ws_manager
+from app.platform import (
+    analytics, crypto, email_gateway, email_templates, notifications, package_copy, paddle_gateway,
+    proposal_pdf, proposals, refunds, repo, storage, stripe_gateway, trip_plans, ws_manager,
+)
+from app.tools import flights as flights_tool
 from app.platform.deps import AGENCY_ROLES, CurrentUser, require_agency_admin, require_agency_user
 from app.platform.schemas import (
     ActiveToggle,
     AgencySettingsUpdate,
     CheckoutRequest,
+    CustomProposalCreate,
+    CustomProposalUpdate,
     LeadUpdate,
     PackageAiCopyRequest,
     PackageCreate,
     PackageUpdate,
+    ProposalAiAssistRequest,
+    ProposalGenerateFromPlannerRequest,
     ProposalSend,
     ProposalSendAll,
+    ProposalSendEmail,
+    ProposalSendEmailRequest,
+    ProposalSendWhatsAppRequest,
+    ProposalTierSaveFromLeadRequest,
+    ProposalTierSaveRequest,
     RefundRequestCreate,
     TeamMemberCreate,
+    TripPlanAiFromTextRequest,
+    TripPlanAiGenerateRequest,
+    TripPlanCreate,
+    TripPlanFromPlannerRequest,
+    TripPlanItineraryAssistRequest,
+    TripPlanSendEmailRequest,
+    TripPlanSendWhatsAppRequest,
+    TripPlanUpdate,
+    TripSearchFollowUpRequest,
     WhatsAppRequestCreate,
     WhatsAppReplySend,
     WhatsAppTestMessage,
@@ -134,6 +157,145 @@ async def leads(
     stale_count = await repo.count_stale_leads(user.agency_id)
     whatsapp_needs_reply_count = await repo.count_whatsapp_needs_reply(user.agency_id)
     return {"leads": rows, "total": total, "stale_count": stale_count, "whatsapp_needs_reply_count": whatsapp_needs_reply_count}
+
+
+# --- bookings (real flight/hotel purchases) ------------------------------------
+
+@router.get("/bookings")
+async def agency_bookings(
+    status: Literal["pending", "on_hold", "booked", "failed"] | None = None,
+    channel: Literal["flight_booking", "flight_booking_hold", "hotel_booking"] | None = None,
+    q: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user: CurrentUser = Depends(require_agency_user),
+):
+    rows, total = await repo.list_agency_bookings(
+        user.agency_id, status=status, channel=channel, q=q, limit=limit, offset=offset,
+    )
+    return {"bookings": rows, "total": total}
+
+
+@router.get("/bookings/totals")
+async def agency_booking_totals(user: CurrentUser = Depends(require_agency_user)):
+    return await repo.get_booking_financial_totals(agency_id=user.agency_id)
+
+
+@router.get("/bookings/{lead_id}")
+async def agency_booking_detail(lead_id: int, user: CurrentUser = Depends(require_agency_user)):
+    booking = await repo.get_agency_booking(user.agency_id, lead_id)
+    if booking is None:
+        raise HTTPException(status_code=404, detail="Booking not found.")
+    return booking
+
+
+@router.post("/bookings/{lead_id}/cancel/quote")
+async def quote_booking_cancellation(lead_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """Step 1 of Duffel's two-step cancellation flow — a PREVIEW only,
+    nothing is cancelled yet. Shows the agency what refund Duffel would
+    actually give before they commit (see "do not promise a full refund"
+    — an airline cancellation penalty can make this less than the full
+    provider price)."""
+    order_request = await repo.get_booked_flight_order_for_agency(user.agency_id, lead_id)
+    if order_request is None:
+        raise HTTPException(status_code=404, detail="No cancellable booking found for this lead.")
+    try:
+        quote = await flights_tool.quote_order_cancellation(order_request["duffel_order_id"])
+    except (httpx.HTTPStatusError, httpx.RequestError) as e:
+        logger.exception("cancellation quote failed for lead_id=%s", lead_id)
+        raise HTTPException(status_code=502, detail="Could not get a cancellation quote right now — please try again.") from e
+    return quote
+
+
+@router.post("/bookings/{lead_id}/cancel/confirm", status_code=201)
+async def confirm_booking_cancellation(lead_id: int, user: CurrentUser = Depends(require_agency_admin)):
+    """Step 2 — actually cancels the Duffel order, refunds the traveler's
+    original payment proportionally to what Duffel refunded of the
+    provider price (an explicit, documented policy, not a universal rule
+    — see the module-level note below), and writes a 'reversed' ledger
+    entry so reporting reflects the cancellation rather than silently
+    keeping the original 'earned' margin. Re-quotes immediately before
+    confirming (rather than accepting a client-supplied quote id) so this
+    never hits Duffel's own "stale quote" error from time passing between
+    a separate quote call and this one.
+
+    Refund policy: refund_ratio = Duffel's refund_amount / the original
+    provider price; the traveler's actual payment (which included this
+    agency's markup) is refunded at that SAME ratio. This is a documented
+    default, not an assumed universal accounting rule — confirm it
+    matches the business's actual refund policy before relying on it for
+    real money. Requires an agency admin (not just any agency user),
+    consistent with this app's existing convention for irreversible
+    financial actions."""
+    order_request = await repo.get_booked_flight_order_for_agency(user.agency_id, lead_id)
+    if order_request is None:
+        raise HTTPException(status_code=404, detail="No cancellable booking found for this lead.")
+
+    try:
+        quote = await flights_tool.quote_order_cancellation(order_request["duffel_order_id"])
+        await flights_tool.confirm_order_cancellation(quote["id"])
+    except (httpx.HTTPStatusError, httpx.RequestError) as e:
+        logger.exception("cancellation confirm failed for lead_id=%s", lead_id)
+        raise HTTPException(status_code=502, detail="Could not cancel this booking right now — please try again.") from e
+
+    await repo.mark_flight_order_cancelled(
+        order_request["id"], duffel_cancellation_id=quote["id"],
+        refund_amount=quote.get("refund_amount"), refund_currency=quote.get("refund_currency"),
+    )
+
+    customer_refund_cents: int | None = None
+    refund_error: str | None = None
+    if order_request.get("customer_facing_amount") and quote.get("refund_amount"):
+        try:
+            provider_base = float(order_request["total_amount"])
+            duffel_refund = float(quote["refund_amount"])
+            refund_ratio = min(1.0, duffel_refund / provider_base) if provider_base else 0.0
+            customer_refund_cents = round(float(order_request["customer_facing_amount"]) * refund_ratio * 100)
+            if customer_refund_cents > 0:
+                lead = await repo.get_agency_lead(user.agency_id, lead_id)
+                if order_request["payment_gateway"] == "paddle" and order_request.get("paddle_transaction_id"):
+                    original_cents = round(float(order_request["customer_facing_amount"]) * 100)
+                    await paddle_gateway.refund_transaction(
+                        order_request["paddle_transaction_id"], customer_refund_cents, original_cents,
+                    )
+                elif lead and lead.get("stripe_payment_intent_id"):
+                    await stripe_gateway.refund_payment(lead["stripe_payment_intent_id"], customer_refund_cents)
+                else:
+                    refund_error = "No payment reference on file to refund automatically — refund the traveler manually."
+        except (stripe_gateway.StripeGatewayError, paddle_gateway.PaddleGatewayError) as e:
+            logger.exception("customer refund failed after cancelling lead_id=%s", lead_id)
+            refund_error = str(e)
+        except Exception:  # noqa: BLE001 — the Duffel cancellation already succeeded; a refund-calc bug must not look like the cancellation failed
+            logger.exception("unexpected error computing customer refund for lead_id=%s", lead_id)
+            refund_error = "Could not automatically refund the traveler — please refund manually."
+
+    if order_request.get("markup_bps") is not None:
+        earned_entry = await repo.get_earned_ledger_entry_for_order(order_request["id"])
+        try:
+            await repo.create_booking_ledger_entry(
+                lead_id=lead_id, agency_id=user.agency_id, flight_order_request_id=order_request["id"],
+                channel="flight_booking", event_type="reversed",
+                reversed_entry_id=earned_entry["id"] if earned_entry else None,
+                provider_base_amount=float(order_request["total_amount"]),
+                agency_markup_amount=float(order_request["agency_markup_amount"]),
+                platform_fee_amount=float(order_request["platform_fee_amount"]),
+                customer_facing_amount=float(order_request["customer_facing_amount"]),
+                currency=order_request["currency"], markup_bps=order_request["markup_bps"],
+                platform_fee_bps=order_request["platform_fee_bps"],
+                payment_gateway=order_request.get("payment_gateway"),
+                gateway_reference=order_request.get("paddle_transaction_id") or order_request.get("stripe_checkout_session_id"),
+            )
+        except Exception:  # noqa: BLE001 — the cancellation itself already succeeded
+            logger.exception("ledger reversal failed for lead_id=%s", lead_id)
+
+    return {
+        "cancelled": True,
+        "duffel_cancellation_id": quote["id"],
+        "refund_amount": quote.get("refund_amount"),
+        "refund_currency": quote.get("refund_currency"),
+        "customer_refund_cents": customer_refund_cents,
+        "refund_error": refund_error,
+    }
 
 
 def _csv_safe(value) -> str:
@@ -427,6 +589,11 @@ async def send_lead_proposal(lead_id: int, req: ProposalSend, user: CurrentUser 
         metadata={"sent_by": "agent", "agent_user_id": user.id, "proposal_pdf_url": url},
     )
     await repo.set_whatsapp_conversation_takeover(user.agency_id, lead_id, True)
+    await repo.create_sent_proposal(
+        agency_id=user.agency_id, lead_id=lead_id, sent_by=user.id, label=req.label, title=req.title,
+        destination=req.destination, currency=req.currency, total_price=req.total_price, pdf_url=url,
+        channel="whatsapp", sent_to=conversation["wa_id"],
+    )
     try:
         await notifications.notify_proposal_sent(
             lead, agency,
@@ -436,6 +603,57 @@ async def send_lead_proposal(lead_id: int, req: ProposalSend, user: CurrentUser 
         logger.exception("proposal sent email failed for lead_id=%s", lead_id)
     await ws_manager.manager.broadcast(user.agency_id, {"type": "whatsapp_message", "wa_id": conversation["wa_id"]})
     return {**message, "pdf_url": url}
+
+
+@router.post("/leads/{lead_id}/proposals/send-email", status_code=201)
+async def send_lead_proposal_email(lead_id: int, req: ProposalSendEmail, user: CurrentUser = Depends(require_agency_user)):
+    """Same AI-drafted proposal tier as send_lead_proposal, but emailed
+    instead of sent over WhatsApp — for leads reached by email, or an
+    agency that simply prefers email for this traveler. Logged into the
+    same sent_proposals table with channel='email' so "Sent (AI-generated)"
+    shows a complete picture across both channels."""
+    if not settings.smtp_enabled:
+        raise HTTPException(status_code=409, detail="Email isn't configured for this platform yet.")
+    lead = await repo.get_agency_lead(user.agency_id, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    to_email = req.to_email or lead.get("email")
+    if not to_email:
+        raise HTTPException(status_code=422, detail="No email address on file for this lead — enter one to send it.")
+
+    agency = await repo.get_agency(user.agency_id)
+    logo_bytes = await storage.fetch_bytes(agency.get("logo_url"))
+    pdf_bytes = proposal_pdf.build_proposal_pdf(
+        agency=agency, destination=req.destination, proposal=req.model_dump(exclude={"to_email"}), logo_bytes=logo_bytes,
+    )
+    try:
+        url = storage.save_bytes(
+            pdf_bytes, content_type="application/pdf", category=f"proposal-{lead_id}",
+            filename_hint=f"{req.label.lower()}-proposal.pdf",
+        )
+    except storage.StorageError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
+
+    try:
+        html = email_templates.proposal_sent_html(
+            lead, agency,
+            proposals=[{"label": req.label, "title": req.title, "currency": req.currency, "total_price": req.total_price, "pdf_url": url}],
+        )
+        await email_gateway.send_email(
+            to_email, f"Your {req.label.lower()} trip proposal from {agency['name']}: {req.title}",
+            f"Here's your {req.label.lower()} proposal for {req.destination}: {req.title}\n"
+            f"Total: {req.currency} {req.total_price:,.2f}\n\nView the full proposal: {url}",
+            html=html, from_name=agency["name"], reply_to=agency.get("contact_email"),
+        )
+    except email_gateway.EmailSendError as e:
+        raise HTTPException(status_code=502, detail="Could not send that email — please try again.") from e
+
+    await repo.create_sent_proposal(
+        agency_id=user.agency_id, lead_id=lead_id, sent_by=user.id, label=req.label, title=req.title,
+        destination=req.destination, currency=req.currency, total_price=req.total_price, pdf_url=url,
+        channel="email", sent_to=to_email,
+    )
+    return {"sent_to": to_email, "pdf_url": url}
 
 
 @router.post("/leads/{lead_id}/proposals/send-all", status_code=201)
@@ -476,6 +694,11 @@ async def send_all_lead_proposals(lead_id: int, req: ProposalSendAll, user: Curr
             "label": proposal.label, "title": proposal.title,
             "currency": proposal.currency, "total_price": proposal.total_price, "pdf_url": url,
         })
+        await repo.create_sent_proposal(
+            agency_id=user.agency_id, lead_id=lead_id, sent_by=user.id, label=proposal.label, title=proposal.title,
+            destination=req.destination, currency=proposal.currency, total_price=proposal.total_price, pdf_url=url,
+            channel="whatsapp", sent_to=conversation["wa_id"],
+        )
     # Numbered so the traveler has an obvious, low-effort way to answer
     # (just "1", "2" or "3") instead of having to type out a whole option
     # by name — mirrors the tap-to-select pattern used for flights/hotels.
@@ -506,6 +729,663 @@ async def send_all_lead_proposals(lead_id: int, req: ProposalSendAll, user: Curr
         logger.exception("proposal sent email failed for lead_id=%s", lead_id)
     await ws_manager.manager.broadcast(user.agency_id, {"type": "whatsapp_message", "wa_id": conversation["wa_id"]})
     return message
+
+
+# --- proposals (sent history) --------------------------------------------------
+
+@router.get("/proposals")
+async def sent_proposals(
+    search: str | None = Query(default=None, max_length=200),
+    sort: str = Query(default="recent"),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user: CurrentUser = Depends(require_agency_user),
+):
+    """Every proposal PDF this agency has actually sent a traveler —
+    see create_sent_proposal, called from send_lead_proposal,
+    send_all_lead_proposals and send_lead_proposal_email above."""
+    rows, total = await repo.list_sent_proposals(user.agency_id, search=search, sort=sort, limit=limit, offset=offset)
+    return {"proposals": rows, "total": total}
+
+
+# --- custom proposals (agency-authored editor, not AI-generated from a lead's search) ---
+
+@router.get("/proposals/custom")
+async def list_custom_proposals(
+    is_template: bool | None = None,
+    search: str | None = Query(default=None, max_length=200),
+    sort: str = Query(default="recent"),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user: CurrentUser = Depends(require_agency_user),
+):
+    rows, total = await repo.list_custom_proposals(
+        user.agency_id, is_template=is_template, search=search, sort=sort, limit=limit, offset=offset
+    )
+    return {"proposals": rows, "total": total}
+
+
+@router.post("/proposals/custom", status_code=201)
+async def create_custom_proposal(req: CustomProposalCreate, user: CurrentUser = Depends(require_agency_user)):
+    if req.lead_id is not None and await repo.get_agency_lead(user.agency_id, req.lead_id) is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    created = await repo.create_custom_proposal(
+        agency_id=user.agency_id, created_by=user.id, lead_id=req.lead_id, title=req.title,
+        destination=req.destination, cover_image_url=req.cover_image_url or None, price=req.price,
+        currency=req.currency, valid_until=req.valid_until, summary=req.summary,
+        blocks=[b.model_dump() for b in req.blocks], is_template=req.is_template,
+    )
+    return created
+
+
+async def _get_owned_custom_proposal(proposal_id: int, agency_id: int) -> dict:
+    proposal = await repo.get_custom_proposal(proposal_id, agency_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return proposal
+
+
+@router.get("/proposals/custom/{proposal_id}")
+async def get_custom_proposal(proposal_id: int, user: CurrentUser = Depends(require_agency_user)):
+    return await _get_owned_custom_proposal(proposal_id, user.agency_id)
+
+
+@router.patch("/proposals/custom/{proposal_id}")
+async def update_custom_proposal(
+    proposal_id: int, req: CustomProposalUpdate, user: CurrentUser = Depends(require_agency_user)
+):
+    await _get_owned_custom_proposal(proposal_id, user.agency_id)
+    if req.lead_id is not None and await repo.get_agency_lead(user.agency_id, req.lead_id) is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    fields = req.model_dump(exclude_unset=True)
+    if "blocks" in fields and fields["blocks"] is not None:
+        fields["blocks"] = [b if isinstance(b, dict) else b.model_dump() for b in fields["blocks"]]
+    updated = await repo.update_custom_proposal(proposal_id, user.agency_id, **fields)
+    return updated
+
+
+@router.delete("/proposals/custom/{proposal_id}", status_code=204)
+async def delete_custom_proposal(proposal_id: int, user: CurrentUser = Depends(require_agency_user)):
+    await _get_owned_custom_proposal(proposal_id, user.agency_id)
+    await repo.delete_custom_proposal(proposal_id, user.agency_id)
+
+
+@router.post("/proposals/custom/{proposal_id}/duplicate", status_code=201)
+async def duplicate_custom_proposal(proposal_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """Starts a new proposal pre-filled from an existing one — the
+    "built-in custom plans ... upload them and share them" workflow: save
+    a good proposal once with `is_template=true`, then duplicate it per
+    traveler instead of rebuilding from scratch each time. The copy is
+    never itself a template and never carries over the original's
+    `lead_id` (a template/past proposal's audience shouldn't leak onto
+    the new one by default)."""
+    source = await _get_owned_custom_proposal(proposal_id, user.agency_id)
+    created = await repo.create_custom_proposal(
+        agency_id=user.agency_id, created_by=user.id, lead_id=None, title=f"{source['title']} (copy)",
+        destination=source["destination"], cover_image_url=source["cover_image_url"], price=source["price"],
+        currency=source["currency"], valid_until=source["valid_until"], summary=source["summary"],
+        blocks=source["blocks"], is_template=False,
+    )
+    return created
+
+
+@router.get("/proposals/custom/{proposal_id}/pdf")
+async def custom_proposal_pdf(proposal_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """Preview/download — the agency's own look at the PDF before sending
+    it anywhere, same renderer the public share page and the email/
+    WhatsApp sends below all use, so what they preview is exactly what a
+    traveler receives."""
+    proposal = await _get_owned_custom_proposal(proposal_id, user.agency_id)
+    agency = await repo.get_agency(user.agency_id)
+    pdf_bytes = await proposal_pdf.render_custom_proposal_pdf(proposal, agency)
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes), media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{proposal["title"][:60] or "proposal"}.pdf"'},
+    )
+
+
+@router.post("/proposals/custom/{proposal_id}/send-email")
+async def send_custom_proposal_email(
+    proposal_id: int, req: ProposalSendEmailRequest, user: CurrentUser = Depends(require_agency_user)
+):
+    if not settings.smtp_enabled:
+        raise HTTPException(status_code=409, detail="Email isn't configured for this platform yet.")
+    proposal = await _get_owned_custom_proposal(proposal_id, user.agency_id)
+    to_email = req.to_email
+    if not to_email and proposal["lead_id"]:
+        lead = await repo.get_agency_lead(user.agency_id, proposal["lead_id"])
+        to_email = lead and lead.get("email")
+    if not to_email:
+        raise HTTPException(status_code=422, detail="No email address on file for this proposal — enter one to send it.")
+
+    agency = await repo.get_agency(user.agency_id)
+    share_url = f"{settings.frontend_base_url.rstrip('/')}/p/{proposal['share_token']}"
+    try:
+        html = email_templates.custom_proposal_shared_html(proposal, agency, share_url=share_url)
+        await email_gateway.send_email(
+            to_email, f"Your trip proposal from {agency['name']}: {proposal['title']}",
+            f"Here's your trip proposal from {agency['name']}: {proposal['title']}\n\n{share_url}",
+            html=html, from_name=agency["name"], reply_to=agency.get("contact_email"),
+        )
+    except email_gateway.EmailSendError as e:
+        raise HTTPException(status_code=502, detail="Could not send that email — please try again.") from e
+    return {"sent_to": to_email}
+
+
+@router.post("/proposals/custom/{proposal_id}/send-whatsapp")
+async def send_custom_proposal_whatsapp(
+    proposal_id: int, req: ProposalSendWhatsAppRequest, user: CurrentUser = Depends(require_agency_user)
+):
+    proposal = await _get_owned_custom_proposal(proposal_id, user.agency_id)
+    to_phone = req.to_phone
+    if not to_phone and proposal["lead_id"]:
+        lead = await repo.get_agency_lead(user.agency_id, proposal["lead_id"])
+        to_phone = lead and lead.get("phone")
+    if not to_phone:
+        raise HTTPException(status_code=422, detail="No phone number on file for this proposal — enter one to send it.")
+
+    channel = await repo.get_whatsapp_channel_by_agency(user.agency_id)
+    if channel is None or not channel["is_active"]:
+        raise HTTPException(status_code=409, detail="Your WhatsApp channel isn't connected.")
+    wa_id = re.sub(r"\D", "", to_phone)
+    if not wa_id:
+        raise HTTPException(status_code=422, detail="That phone number isn't usable for WhatsApp.")
+
+    agency = await repo.get_agency(user.agency_id)
+    share_url = f"{settings.frontend_base_url.rstrip('/')}/p/{proposal['share_token']}"
+    price_line = f"\n{proposal['currency']} {float(proposal['price']):,.2f}" if proposal.get("price") is not None else ""
+    text = (
+        f"Here's your trip proposal from {agency['name']}: {proposal['title']}"
+        f"{price_line}\n\nView the full proposal: {share_url}"
+    )
+    try:
+        access_token = crypto.decrypt_secret(channel["access_token_encrypted"])
+        await send_text_message(phone_number_id=channel["phone_number_id"], access_token=access_token, to=wa_id, text=text)
+    except (WhatsAppSendError, ValueError) as e:
+        raise HTTPException(status_code=502, detail="Could not send that message on WhatsApp — please try again.") from e
+    return {"sent_to": to_phone}
+
+
+@router.post("/proposals/ai-assist")
+async def proposal_ai_assist(req: ProposalAiAssistRequest, user: CurrentUser = Depends(require_agency_user)):
+    """Writes or improves a block of proposal text from a short brief —
+    used from the summary field and any individual text block in the
+    custom-proposal editor. Plain free-form prose, unlike proposals.py's
+    structured pitch generation, since this fills in arbitrary
+    agency-authored fields rather than a fixed title+pitch shape."""
+    try:
+        text = await proposals.rewrite_proposal_text(req.brief, req.current_text)
+    except LLMNotConfigured as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except Exception:  # noqa: BLE001
+        logger.exception("proposal AI assist failed for agency_id=%s", user.agency_id)
+        raise HTTPException(status_code=502, detail="Couldn't get AI help right now — please try again or write it yourself.")
+    return {"text": text}
+
+
+@router.post("/proposals/preview-pdf")
+async def preview_proposal_pdf(req: ProposalSend, user: CurrentUser = Depends(require_agency_user)):
+    """Renders exactly the PDF that would be sent for this (unsaved,
+    possibly not-yet-sent) AI-drafted tier — no persistence, same payload
+    shape as send_lead_proposal's body. Lets an agency actually look at
+    what a traveler would receive before committing to send it, the same
+    way GET /proposals/custom/{id}/pdf previews an already-saved custom
+    proposal — the only difference is this one has nothing saved yet to
+    key off, so the full tier is posted in rather than looked up."""
+    agency = await repo.get_agency(user.agency_id)
+    logo_bytes = await storage.fetch_bytes(agency.get("logo_url"))
+    pdf_bytes = proposal_pdf.build_proposal_pdf(
+        agency=agency, destination=req.destination, proposal=req.model_dump(), logo_bytes=logo_bytes,
+    )
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes), media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{req.title[:60] or "proposal"}.pdf"'},
+    )
+
+
+@router.post("/proposals/from-planner")
+async def generate_proposals_from_planner(
+    req: ProposalGenerateFromPlannerRequest, user: CurrentUser = Depends(require_agency_user)
+):
+    """Drafts priced proposal tiers directly from a live agency-planner
+    chat session (the "proposal planner" — see
+    frontend/src/components/agency/planner/AgencyAiPlannerChat.tsx's
+    "proposal" variant), once that chat reaches its "approval" step. Takes
+    the already-labeled flight/hotel option lists straight from the
+    interrupt payload rather than a lead's stored search — there's no lead
+    attached to this conversation at all."""
+    trip = req.trip_request
+    try:
+        result = await proposals.generate_proposals_from_labeled_options(
+            destination=trip.get("destination") or "your trip",
+            duration_days=trip.get("duration_days") or 1,
+            start_date=trip.get("start_date"), end_date=trip.get("end_date"), adults=trip.get("adults"),
+            flight_options=req.flight_options, hotel_options=req.hotel_options,
+        )
+    except LLMNotConfigured as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except Exception:  # noqa: BLE001
+        logger.exception("proposal generation from planner failed for agency_id=%s", user.agency_id)
+        raise HTTPException(status_code=502, detail="Couldn't generate proposals right now — please try again.")
+    if not result:
+        raise HTTPException(status_code=409, detail="No flight or hotel options found — nothing to propose.")
+    return {"proposals": result}
+
+
+async def _save_proposal_tier_as_trip_plan(
+    *, agency_id: int, created_by: int, lead_id: int | None, is_template: bool, trip_request: dict,
+    label: str, title: str, pitch: str, total_price: float, currency: str,
+    flight: dict | None, hotel: dict | None, itinerary_text: str,
+) -> dict:
+    """Shared by both proposal-tier save routes below — the only
+    difference between them is where `trip_request` comes from (posted
+    straight from a live planner chat vs. looked up from a lead's stored
+    search). Reuses the exact same conversion
+    (trip_plans.trip_plan_fields_from_planner) and create_trip_plan call
+    as POST /trip-plans/from-planner, just overriding the generically-
+    derived title/summary/price with the tier's own authoritative ones
+    (an LLM-written pitch/title and a price computed once already, not
+    worth re-deriving). The result is a trip_plans row with its own
+    share_token/public page — "My trip plans" already has PDF preview,
+    copy-link and send-by-email/WhatsApp for it, so none of that needed
+    to be rebuilt for proposals specifically."""
+    raw_fields = trip_plans.trip_plan_fields_from_planner(
+        trip_request=trip_request, selected_flight=flight, selected_hotel=hotel, itinerary_text=itinerary_text,
+    )
+    raw_fields["title"] = f"{label}: {title}"[:200]
+    if pitch.strip():
+        raw_fields["summary"] = pitch.strip()
+    raw_fields["total_price"] = total_price
+    raw_fields["currency"] = currency
+    validated = TripPlanCreate(lead_id=lead_id, is_template=is_template, **raw_fields)
+    return await repo.create_trip_plan(
+        agency_id=agency_id, created_by=created_by, lead_id=validated.lead_id, source="ai_chat", title=validated.title,
+        origin=validated.origin, destination=validated.destination, start_date=validated.start_date,
+        end_date=validated.end_date, adults=validated.adults, budget=validated.budget, currency=validated.currency,
+        cover_image_url=validated.cover_image_url or None, summary=validated.summary,
+        itinerary_text=validated.itinerary_text, flight=validated.flight.model_dump() if validated.flight else None,
+        hotel=validated.hotel.model_dump() if validated.hotel else None, total_price=validated.total_price,
+        is_template=validated.is_template,
+    )
+
+
+@router.post("/proposals/from-planner/save", status_code=201)
+async def save_proposal_tier_from_planner(req: ProposalTierSaveRequest, user: CurrentUser = Depends(require_agency_user)):
+    """Persists one tier from the live proposal planner as a trip plan —
+    see _save_proposal_tier_as_trip_plan above."""
+    if req.lead_id is not None and await repo.get_agency_lead(user.agency_id, req.lead_id) is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return await _save_proposal_tier_as_trip_plan(
+        agency_id=user.agency_id, created_by=user.id, lead_id=req.lead_id, is_template=req.is_template,
+        trip_request=req.trip_request, label=req.label, title=req.title, pitch=req.pitch,
+        total_price=req.total_price, currency=req.currency, flight=req.flight, hotel=req.hotel,
+        itinerary_text=req.itinerary_text,
+    )
+
+
+@router.post("/leads/{lead_id}/proposals/save", status_code=201)
+async def save_lead_proposal_tier(lead_id: int, req: ProposalTierSaveFromLeadRequest, user: CurrentUser = Depends(require_agency_user)):
+    """Same idea as save_proposal_tier_from_planner, for a tier drafted
+    from a lead's own stored search (generate_lead_proposals) instead of a
+    live planner chat — the lead's trip_request is looked up here rather
+    than posted by the frontend, same lookup generate_lead_proposals
+    itself already does."""
+    lead = await repo.get_agency_lead(user.agency_id, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    searches = await repository.list_trip_searches_by_lead(lead_id)
+    search = next((s for s in searches if s["flights_result"] or s["hotels_result"]), None)
+    if search is None:
+        raise HTTPException(status_code=409, detail="No flight or hotel search yet for this lead.")
+    return await _save_proposal_tier_as_trip_plan(
+        agency_id=user.agency_id, created_by=user.id, lead_id=lead_id, is_template=req.is_template,
+        trip_request=search["trip_request"] or {}, label=req.label, title=req.title, pitch=req.pitch,
+        total_price=req.total_price, currency=req.currency, flight=req.flight, hotel=req.hotel,
+        itinerary_text=req.itinerary_text,
+    )
+
+
+# --- trip plans (agency-authored or AI-drafted, structured itineraries) -------
+
+@router.get("/trip-plans")
+async def list_trip_plans(
+    is_template: bool | None = None,
+    source: str | None = None,
+    search: str | None = Query(default=None, max_length=200),
+    sort: str = Query(default="recent"),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user: CurrentUser = Depends(require_agency_user),
+):
+    rows, total = await repo.list_trip_plans(
+        user.agency_id, is_template=is_template, source=source, search=search, sort=sort, limit=limit, offset=offset
+    )
+    return {"trip_plans": rows, "total": total}
+
+
+@router.get("/trip-plans/generated")
+async def list_generated_trip_plans(
+    search: str | None = Query(default=None, max_length=200),
+    sort: str = Query(default="recent"),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user: CurrentUser = Depends(require_agency_user),
+):
+    """Every trip the AI chat planner has generated for a traveler on this
+    agency's own widget — the "what has our website actually been
+    planning for people" history, distinct from the agency-authored/
+    AI-drafted plans above. Registered before the `/trip-plans/{plan_id}`
+    route below so "generated" is never mistaken for a plan id."""
+    rows, total = await repo.list_agency_generated_trip_searches(
+        user.agency_id, search=search, sort=sort, limit=limit, offset=offset
+    )
+    return {"generated_plans": rows, "total": total}
+
+
+@router.post("/trip-plans/generated/{trip_search_id}/follow-up")
+async def send_trip_search_followup(
+    trip_search_id: int, req: TripSearchFollowUpRequest, user: CurrentUser = Depends(require_agency_user)
+):
+    """A nudge about a trip a visitor was planning (or finished planning)
+    on the agency's own widget — many of these never had a lead captured
+    at all (that only happens at PDF-download time), so `to_email`/
+    `to_phone` let the agency type a contact they know some other way;
+    otherwise this falls back to the linked lead's own email/phone on
+    file. Every send is logged (repo.create_trip_search_followup) so the
+    "Generated via website" tab can show how many times, and via which
+    channel, an agency has already followed up on this one."""
+    trip_search = await repo.get_agency_trip_search(user.agency_id, trip_search_id)
+    if trip_search is None:
+        raise HTTPException(status_code=404, detail="This trip search wasn't found.")
+
+    agency = await repo.get_agency(user.agency_id)
+    continue_url = (
+        f"{settings.frontend_base_url.rstrip('/')}/?agency={agency['public_key']}"
+        if agency.get("public_key") else settings.frontend_base_url.rstrip("/")
+    )
+
+    if req.channel == "email":
+        if not settings.smtp_enabled:
+            raise HTTPException(status_code=409, detail="Email isn't configured for this platform yet.")
+        to_email = req.to_email or trip_search.get("lead_email")
+        if not to_email:
+            raise HTTPException(status_code=422, detail="No email address on file for this trip search — enter one to send it.")
+        try:
+            html = email_templates.trip_search_followup_html(trip_search, agency, continue_url=continue_url)
+            await email_gateway.send_email(
+                to_email, f"Still planning your trip? — {agency['name']}",
+                f"{agency['name']} wanted to check in on the trip you were planning.\n\n{continue_url}",
+                html=html, from_name=agency["name"], reply_to=agency.get("contact_email"),
+            )
+        except email_gateway.EmailSendError as e:
+            raise HTTPException(status_code=502, detail="Could not send that email — please try again.") from e
+        sent_to = to_email
+    else:
+        to_phone = req.to_phone or trip_search.get("lead_phone")
+        if not to_phone:
+            raise HTTPException(status_code=422, detail="No phone number on file for this trip search — enter one to send it.")
+        channel = await repo.get_whatsapp_channel_by_agency(user.agency_id)
+        if channel is None or not channel["is_active"]:
+            raise HTTPException(status_code=409, detail="Your WhatsApp channel isn't connected.")
+        wa_id = re.sub(r"\D", "", to_phone)
+        if not wa_id:
+            raise HTTPException(status_code=422, detail="That phone number isn't usable for WhatsApp.")
+        destination = (trip_search.get("trip_request") or {}).get("destination")
+        text = (
+            f"Hi! This is {agency['name']} — still thinking about your trip{f' to {destination}' if destination else ''}? "
+            f"Pick up right where you left off: {continue_url}"
+        )
+        try:
+            access_token = crypto.decrypt_secret(channel["access_token_encrypted"])
+            await send_text_message(phone_number_id=channel["phone_number_id"], access_token=access_token, to=wa_id, text=text)
+        except (WhatsAppSendError, ValueError) as e:
+            raise HTTPException(status_code=502, detail="Could not send that message on WhatsApp — please try again.") from e
+        sent_to = to_phone
+
+    await repo.create_trip_search_followup(
+        trip_search_id=trip_search_id, agency_id=user.agency_id, sent_by=user.id, channel=req.channel, sent_to=sent_to,
+    )
+    return {"sent_to": sent_to}
+
+
+@router.post("/trip-plans", status_code=201)
+async def create_trip_plan(req: TripPlanCreate, user: CurrentUser = Depends(require_agency_user)):
+    if req.lead_id is not None and await repo.get_agency_lead(user.agency_id, req.lead_id) is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    created = await repo.create_trip_plan(
+        agency_id=user.agency_id, created_by=user.id, lead_id=req.lead_id, source="manual", title=req.title,
+        origin=req.origin, destination=req.destination, start_date=req.start_date, end_date=req.end_date,
+        adults=req.adults, budget=req.budget, currency=req.currency, cover_image_url=req.cover_image_url or None,
+        summary=req.summary, itinerary_text=req.itinerary_text, flight=req.flight.model_dump() if req.flight else None,
+        hotel=req.hotel.model_dump() if req.hotel else None, total_price=req.total_price, is_template=req.is_template,
+    )
+    return created
+
+
+async def _get_owned_trip_plan(plan_id: int, agency_id: int) -> dict:
+    plan = await repo.get_trip_plan(plan_id, agency_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Trip plan not found")
+    return plan
+
+
+@router.get("/trip-plans/{plan_id}")
+async def get_trip_plan(plan_id: int, user: CurrentUser = Depends(require_agency_user)):
+    return await _get_owned_trip_plan(plan_id, user.agency_id)
+
+
+@router.patch("/trip-plans/{plan_id}")
+async def update_trip_plan(plan_id: int, req: TripPlanUpdate, user: CurrentUser = Depends(require_agency_user)):
+    await _get_owned_trip_plan(plan_id, user.agency_id)
+    if req.lead_id is not None and await repo.get_agency_lead(user.agency_id, req.lead_id) is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    fields = req.model_dump(exclude_unset=True)
+    if "flight" in fields and fields["flight"] is not None:
+        fields["flight"] = fields["flight"] if isinstance(fields["flight"], dict) else fields["flight"].model_dump()
+    if "hotel" in fields and fields["hotel"] is not None:
+        fields["hotel"] = fields["hotel"] if isinstance(fields["hotel"], dict) else fields["hotel"].model_dump()
+    updated = await repo.update_trip_plan(plan_id, user.agency_id, **fields)
+    return updated
+
+
+@router.delete("/trip-plans/{plan_id}", status_code=204)
+async def delete_trip_plan(plan_id: int, user: CurrentUser = Depends(require_agency_user)):
+    await _get_owned_trip_plan(plan_id, user.agency_id)
+    await repo.delete_trip_plan(plan_id, user.agency_id)
+
+
+@router.post("/trip-plans/{plan_id}/duplicate", status_code=201)
+async def duplicate_trip_plan(plan_id: int, user: CurrentUser = Depends(require_agency_user)):
+    source = await _get_owned_trip_plan(plan_id, user.agency_id)
+    created = await repo.create_trip_plan(
+        agency_id=user.agency_id, created_by=user.id, lead_id=None, source=source["source"],
+        title=f"{source['title']} (copy)", origin=source["origin"], destination=source["destination"],
+        start_date=source["start_date"], end_date=source["end_date"], adults=source["adults"],
+        budget=source["budget"], currency=source["currency"], cover_image_url=source["cover_image_url"],
+        summary=source["summary"], itinerary_text=source["itinerary_text"], flight=source["flight"],
+        hotel=source["hotel"], total_price=source["total_price"], is_template=False,
+    )
+    return created
+
+
+@router.get("/trip-plans/{plan_id}/pdf")
+async def trip_plan_pdf(plan_id: int, user: CurrentUser = Depends(require_agency_user)):
+    plan = await _get_owned_trip_plan(plan_id, user.agency_id)
+    agency = await repo.get_agency(user.agency_id)
+    pdf_bytes = await proposal_pdf.render_trip_plan_pdf(plan, agency)
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes), media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{plan["title"][:60] or "trip-plan"}.pdf"'},
+    )
+
+
+@router.post("/trip-plans/{plan_id}/send-email")
+async def send_trip_plan_email(plan_id: int, req: TripPlanSendEmailRequest, user: CurrentUser = Depends(require_agency_user)):
+    if not settings.smtp_enabled:
+        raise HTTPException(status_code=409, detail="Email isn't configured for this platform yet.")
+    plan = await _get_owned_trip_plan(plan_id, user.agency_id)
+    to_email = req.to_email
+    if not to_email and plan["lead_id"]:
+        lead = await repo.get_agency_lead(user.agency_id, plan["lead_id"])
+        to_email = lead and lead.get("email")
+    if not to_email:
+        raise HTTPException(status_code=422, detail="No email address on file for this trip plan — enter one to send it.")
+
+    agency = await repo.get_agency(user.agency_id)
+    share_url = f"{settings.frontend_base_url.rstrip('/')}/tp/{plan['share_token']}"
+    try:
+        html = email_templates.trip_plan_shared_html(plan, agency, share_url=share_url)
+        await email_gateway.send_email(
+            to_email, f"Your trip plan from {agency['name']}: {plan['title']}",
+            f"Here's your trip plan from {agency['name']}: {plan['title']}\n\n{share_url}",
+            html=html, from_name=agency["name"], reply_to=agency.get("contact_email"),
+        )
+    except email_gateway.EmailSendError as e:
+        raise HTTPException(status_code=502, detail="Could not send that email — please try again.") from e
+    return {"sent_to": to_email}
+
+
+@router.post("/trip-plans/{plan_id}/send-whatsapp")
+async def send_trip_plan_whatsapp(plan_id: int, req: TripPlanSendWhatsAppRequest, user: CurrentUser = Depends(require_agency_user)):
+    plan = await _get_owned_trip_plan(plan_id, user.agency_id)
+    to_phone = req.to_phone
+    if not to_phone and plan["lead_id"]:
+        lead = await repo.get_agency_lead(user.agency_id, plan["lead_id"])
+        to_phone = lead and lead.get("phone")
+    if not to_phone:
+        raise HTTPException(status_code=422, detail="No phone number on file for this trip plan — enter one to send it.")
+
+    channel = await repo.get_whatsapp_channel_by_agency(user.agency_id)
+    if channel is None or not channel["is_active"]:
+        raise HTTPException(status_code=409, detail="Your WhatsApp channel isn't connected.")
+    wa_id = re.sub(r"\D", "", to_phone)
+    if not wa_id:
+        raise HTTPException(status_code=422, detail="That phone number isn't usable for WhatsApp.")
+
+    agency = await repo.get_agency(user.agency_id)
+    share_url = f"{settings.frontend_base_url.rstrip('/')}/tp/{plan['share_token']}"
+    price_line = f"\n{plan['currency']} {float(plan['total_price']):,.2f} estimated total" if plan.get("total_price") is not None else ""
+    text = (
+        f"Here's your trip plan from {agency['name']}: {plan['title']}"
+        f"{price_line}\n\nView the full plan: {share_url}"
+    )
+    try:
+        access_token = crypto.decrypt_secret(channel["access_token_encrypted"])
+        await send_text_message(phone_number_id=channel["phone_number_id"], access_token=access_token, to=wa_id, text=text)
+    except (WhatsAppSendError, ValueError) as e:
+        raise HTTPException(status_code=502, detail="Could not send that message on WhatsApp — please try again.") from e
+    return {"sent_to": to_phone}
+
+
+@router.post("/trip-plans/ai-generate")
+async def ai_generate_trip_plan(req: TripPlanAiGenerateRequest, user: CurrentUser = Depends(require_agency_user)):
+    """Drafts a trip plan via the same flight/hotel search + itinerary-
+    writing building blocks the client-facing chat planner uses (see
+    trip_plans.ai_generate_trip_plan), one shot, no conversation. Returns a
+    TripPlanCreate-shaped draft for the agency to review/edit in the same
+    editor as a manually-started plan — nothing is saved here."""
+    try:
+        draft = await trip_plans.ai_generate_trip_plan(
+            origin=req.origin, destination=req.destination, start_date=req.start_date, end_date=req.end_date,
+            adults=req.adults, budget=req.budget, currency=req.currency, preferences=req.preferences,
+            wants_flights=req.wants_flights, wants_hotels=req.wants_hotels,
+        )
+    except Exception:  # noqa: BLE001 — the agency can still build the plan by hand if AI drafting fails outright
+        logger.exception("AI trip plan generation failed for agency_id=%s", user.agency_id)
+        raise HTTPException(status_code=502, detail="Couldn't generate a draft right now — please try again or build it by hand.")
+    return draft
+
+
+@router.post("/trip-plans/ai-generate-from-text")
+async def ai_generate_trip_plan_from_text(req: TripPlanAiFromTextRequest, user: CurrentUser = Depends(require_agency_user)):
+    """The free-text entry point: "Plan a 7-day trip to Japan for 2
+    adults" in, a full draft out — parses the sentence into the same
+    structured fields the form above collects, then runs the identical
+    search-and-draft pipeline. A ValueError here means the text genuinely
+    didn't name a destination, not a transient failure, so it's a 422
+    asking for a clearer request rather than the 502 "try again" below."""
+    try:
+        draft = await trip_plans.ai_generate_trip_plan_from_text(
+            req.request, wants_flights=req.wants_flights, wants_hotels=req.wants_hotels,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except LLMNotConfigured as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except Exception:  # noqa: BLE001 — the agency can still build the plan by hand if AI drafting fails outright
+        logger.exception("AI trip plan generation from text failed for agency_id=%s", user.agency_id)
+        raise HTTPException(status_code=502, detail="Couldn't generate a draft right now — please try again or build it by hand.")
+    return draft
+
+
+@router.post("/trip-plans/from-planner", status_code=201)
+async def create_trip_plan_from_planner(req: TripPlanFromPlannerRequest, user: CurrentUser = Depends(require_agency_user)):
+    """Saves the result of a conversational agency-ai-planner session
+    (routers/agency_planner.py) — once that chat reaches its "approval"
+    step, the frontend posts the interrupt's own trip_request/selected
+    flight/selected hotel/itinerary straight here. Converted the same way
+    the one-shot ai-generate path is (see
+    trip_plans.trip_plan_fields_from_planner), so a plan looks identical
+    either way it was built."""
+    if req.lead_id is not None and await repo.get_agency_lead(user.agency_id, req.lead_id) is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    raw_fields = trip_plans.trip_plan_fields_from_planner(
+        trip_request=req.trip_request, selected_flight=req.selected_flight,
+        selected_hotel=req.selected_hotel, itinerary_text=req.itinerary_text,
+    )
+    # Routed through TripPlanCreate for the same string->date coercion the
+    # regular create route gets for free — raw_fields' start_date/end_date
+    # are still plain ISO strings from the interrupt payload, and asyncpg
+    # (unlike Pydantic) never implicitly parses those for a DATE column.
+    validated = TripPlanCreate(lead_id=req.lead_id, is_template=req.is_template, **raw_fields)
+    created = await repo.create_trip_plan(
+        agency_id=user.agency_id, created_by=user.id, lead_id=validated.lead_id, source="ai_chat", title=validated.title,
+        origin=validated.origin, destination=validated.destination, start_date=validated.start_date,
+        end_date=validated.end_date, adults=validated.adults, budget=validated.budget, currency=validated.currency,
+        cover_image_url=validated.cover_image_url or None, summary=validated.summary,
+        itinerary_text=validated.itinerary_text, flight=validated.flight.model_dump() if validated.flight else None,
+        hotel=validated.hotel.model_dump() if validated.hotel else None, total_price=validated.total_price,
+        is_template=validated.is_template,
+    )
+    return created
+
+
+@router.post("/trip-plans/ai-itinerary")
+async def trip_plan_itinerary_assist(req: TripPlanItineraryAssistRequest, user: CurrentUser = Depends(require_agency_user)):
+    """Drafts/revises just the day-by-day itinerary field using whatever
+    is already filled in on the form — no flight/hotel search (contrast
+    with ai_generate_trip_plan above, which searches from scratch). Lets
+    an agency fill in dates/destination/flight/hotel by hand first, then
+    have AI write the day-by-day plan around exactly that."""
+    try:
+        text = await trip_plans.draft_itinerary_from_fields(
+            title=req.title, origin=req.origin, destination=req.destination, start_date=req.start_date,
+            end_date=req.end_date, adults=req.adults, summary=req.summary,
+            flight=req.flight.model_dump() if req.flight else None, hotel=req.hotel.model_dump() if req.hotel else None,
+            brief=req.brief, current_itinerary=req.current_itinerary,
+        )
+    except LLMNotConfigured as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except Exception:  # noqa: BLE001
+        logger.exception("trip plan itinerary assist failed for agency_id=%s", user.agency_id)
+        raise HTTPException(status_code=502, detail="Couldn't draft the itinerary right now — please try again or write it yourself.")
+    return {"itinerary_text": text}
+
+
+# --- feedback -----------------------------------------------------------------
+
+@router.get("/feedback")
+async def feedback(
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user: CurrentUser = Depends(require_agency_user),
+):
+    """Traveler end-of-chat ratings/comments collected over WhatsApp (see
+    routers/whatsapp.py's feedback flow) — collected since that work
+    shipped but never surfaced on the dashboard until now."""
+    rows, total = await repo.list_agency_feedback(user.agency_id, limit=limit, offset=offset)
+    summary = await repo.agency_feedback_summary(user.agency_id)
+    return {"feedback": rows, "total": total, **summary}
 
 
 @router.post("/leads/{lead_id}/whatsapp/resume-ai")

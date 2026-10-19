@@ -418,6 +418,83 @@ def itinerary_ready_html(lead: dict, agency: dict, *, pdf_url: str) -> str:
     return _wrap(f"Your itinerary from {agency['name']}", body)
 
 
+def custom_proposal_shared_html(proposal: dict, agency: dict, *, share_url: str) -> str:
+    """To the traveler — an agency-authored custom proposal (see
+    notifications/routers/agency.py's send_custom_proposal_email),
+    distinct from the AI-generated tier proposals' own email. Links to
+    the public share page rather than attaching/linking a PDF directly,
+    since that page also offers the PDF download alongside the live
+    content."""
+    price_line = ""
+    if proposal.get("price") is not None:
+        price_line = f'<p style="margin:0 0 18px 0;font:700 15px Arial,Helvetica,sans-serif;color:{_INK};">{_esc(proposal["currency"])} {float(proposal["price"]):,.2f}</p>'
+    body = f"""
+    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">{_esc(proposal["title"])}</h1>
+    <p style="margin:0 0 10px 0;color:{_MUTED};">{_esc(agency["name"])} put together a trip proposal for you{f' — {_esc(proposal["destination"])}' if proposal.get("destination") else ""}.</p>
+    {price_line}
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px 0;">
+      <tr>
+        <td style="border-radius:10px;background:{_BRAND};" align="center">
+          <a href="{_esc(share_url)}" target="_blank" style="display:inline-block;padding:11px 22px;font:700 13px Arial,Helvetica,sans-serif;color:#ffffff;text-decoration:none;border-radius:10px;">
+            View your proposal &rarr;
+          </a>
+        </td>
+      </tr>
+    </table>
+    """
+    return _wrap(f"Your trip proposal from {agency['name']}", body)
+
+
+def trip_plan_shared_html(plan: dict, agency: dict, *, share_url: str) -> str:
+    """To the traveler — an agency-authored or AI-drafted trip plan (see
+    routers/agency.py's send_trip_plan_email), mirroring
+    custom_proposal_shared_html above."""
+    price_line = ""
+    if plan.get("total_price") is not None:
+        price_line = f'<p style="margin:0 0 18px 0;font:700 15px Arial,Helvetica,sans-serif;color:{_INK};">{_esc(plan["currency"])} {float(plan["total_price"]):,.2f} estimated total</p>'
+    body = f"""
+    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">{_esc(plan["title"])}</h1>
+    <p style="margin:0 0 10px 0;color:{_MUTED};">{_esc(agency["name"])} put together a trip plan for you{f' — {_esc(plan["destination"])}' if plan.get("destination") else ""}.</p>
+    {price_line}
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px 0;">
+      <tr>
+        <td style="border-radius:10px;background:{_BRAND};" align="center">
+          <a href="{_esc(share_url)}" target="_blank" style="display:inline-block;padding:11px 22px;font:700 13px Arial,Helvetica,sans-serif;color:#ffffff;text-decoration:none;border-radius:10px;">
+            View your trip plan &rarr;
+          </a>
+        </td>
+      </tr>
+    </table>
+    """
+    return _wrap(f"Your trip plan from {agency['name']}", body)
+
+
+def trip_search_followup_html(trip_search: dict, agency: dict, *, continue_url: str) -> str:
+    """To the traveler — a nudge about a trip they were planning (or
+    finished planning) on the agency's own website widget, sent from the
+    "Generated via website" tab's follow-up action (routers/agency.py's
+    send_trip_search_followup). `continue_url` is the agency's own
+    planner link (same `?agency=<public_key>` pattern as every other
+    "continue planning" link) so the traveler picks the conversation back
+    up — there's no PDF/share link for an in-progress search the way a
+    finished trip plan or custom proposal has one."""
+    destination = (trip_search.get("trip_request") or {}).get("destination")
+    body = f"""
+    <h1 style="margin:0 0 4px 0;font:700 19px Arial,Helvetica,sans-serif;color:{_INK};">Still thinking about your trip{f' to {_esc(destination)}' if destination else ""}?</h1>
+    <p style="margin:0 0 18px 0;color:{_MUTED};">{_esc(agency["name"])} noticed you were planning a trip and wanted to check in — pick up right where you left off, or ask us anything.</p>
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px 0;">
+      <tr>
+        <td style="border-radius:10px;background:{_BRAND};" align="center">
+          <a href="{_esc(continue_url)}" target="_blank" style="display:inline-block;padding:11px 22px;font:700 13px Arial,Helvetica,sans-serif;color:#ffffff;text-decoration:none;border-radius:10px;">
+            Continue planning &rarr;
+          </a>
+        </td>
+      </tr>
+    </table>
+    """
+    return _wrap(f"Still planning your trip? — {agency['name']}", body)
+
+
 def new_lead_notification_html(lead: dict, agency: dict, *, dashboard_url: str | None) -> str:
     """To the agency itself (lead_notification_email, falling back to
     contact_email) — fired once per brand-new lead (see

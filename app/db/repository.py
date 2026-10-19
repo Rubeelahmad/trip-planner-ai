@@ -34,7 +34,8 @@ def _row_to_dict(row) -> dict[str, Any]:
 # --- threads ----------------------------------------------------------------
 
 async def create_thread(
-    title: str | None = None, *, agency_id: int | None = None, visitor_id: str | None = None
+    title: str | None = None, *, agency_id: int | None = None, visitor_id: str | None = None,
+    is_agency_internal: bool = False,
 ) -> dict:
     thread_id = uuid.uuid4()
     pool = get_pool()
@@ -43,10 +44,13 @@ async def create_thread(
     # alongside the raw visitor_id purely so agency-facing analytics can
     # join threads <-> events by the safe value; the raw visitor_id column
     # itself is unchanged and is never returned by any agency/admin API.
+    # `is_agency_internal` is True only for routers/agency_planner.py's own
+    # internal AI chat planner (an agency admin, not a real visitor) — see
+    # schema.sql's column comment for why that distinction matters.
     row = await pool.fetchrow(
         """
-        INSERT INTO threads (id, title, agency_id, visitor_id, visitor_ref)
-        VALUES ($1, COALESCE($2, 'New trip'), $3, $4, $5)
+        INSERT INTO threads (id, title, agency_id, visitor_id, visitor_ref, is_agency_internal)
+        VALUES ($1, COALESCE($2, 'New trip'), $3, $4, $5, $6)
         RETURNING id, title, agency_id, visitor_id, created_at, updated_at
         """,
         thread_id,
@@ -54,6 +58,7 @@ async def create_thread(
         agency_id,
         visitor_id,
         visitor_ref(agency_id, visitor_id) if visitor_id else None,
+        is_agency_internal,
     )
     return _row_to_dict(row)
 

@@ -9,8 +9,18 @@ import pytest
 import respx
 
 from app.config import settings
+from app.platform import repo
 from app.tools import duffel_client
-from app.tools.flights import get_fare_options, search_flights
+from app.tools.flights import (
+    confirm_order_cancellation,
+    create_order,
+    get_fare_options,
+    get_offer,
+    pay_for_held_order,
+    quote_order_cancellation,
+    search_flights,
+)
+from app.tools.flights import _is_nonstop, _select_results
 from app.tools.hotels import search_hotels
 
 
@@ -78,6 +88,19 @@ def _duffel_test_key(monkeypatch):
     monkeypatch.setattr(settings, "duffel_api_key", "duffel_test_abc123")
 
 
+@pytest.fixture(autouse=True)
+def _provider_always_enabled(monkeypatch):
+    """search_flights/search_hotels both check the platform-wide
+    provider kill switch (repo.get_provider_status) before ever touching
+    Duffel — see repo.KNOWN_PROVIDERS. This file is meant to be fully
+    offline (HTTP-mocked only, no DB), so stub it out rather than require
+    a live Postgres pool just to answer "is this provider enabled"."""
+    async def _enabled(_provider):
+        return {"enabled": True, "message": None}
+
+    monkeypatch.setattr(repo, "get_provider_status", _enabled)
+
+
 @respx.mock
 async def test_search_flights_transforms_duffel_offer_shape():
     respx.get("https://api.duffel.com/places/suggestions").mock(
@@ -101,11 +124,14 @@ async def test_search_flights_transforms_duffel_offer_shape():
     assert itinerary["duration"] == "PT14H30M"  # unchanged, _duration_minutes parses this exact format
     segment = itinerary["segments"][0]
     assert segment == {
+        "id": None,
         "from": "JFK", "to": "NRT", "from_country": "US", "to_country": "JP",
+        "origin_terminal": None, "destination_terminal": None,
         "departure": "2027-01-01T09:00:00", "arrival": "2027-01-01T23:30:00",
         "carrier": "DA", "carrier_name": "Duffel Airways",
         "carrier_logo_url": "https://assets.duffel.com/img/airlines/for-light-background/full-color-logo/DA.svg",
         "flight_number": "123", "aircraft": "Airbus A320",
+        "included_baggage": [],
     }
     assert "test-mode" in result["note"]
     assert offer["offer_id"] == "off_1"
@@ -115,6 +141,31 @@ async def test_search_flights_transforms_duffel_offer_shape():
     assert offer["change_fee"] == "45.00"
     assert offer["refundable"] is False
     assert offer["passport_required"] is False
+
+
+@respx.mock
+async def test_search_flights_surfaces_terminals_and_included_baggage():
+    offer = _offer("off_1", "650.00", "Basic")
+    segment = offer["slices"][0]["segments"][0]
+    segment["origin_terminal"] = "4"
+    segment["destination_terminal"] = "1"
+    segment["passengers"][0]["baggages"] = [{"type": "checked", "quantity": 1}, {"type": "carry_on", "quantity": 1}]
+
+    respx.get("https://api.duffel.com/places/suggestions").mock(
+        side_effect=[
+            httpx.Response(200, json={"data": [{"iata_code": "JFK", "name": "JFK"}]}),
+            httpx.Response(200, json={"data": [{"iata_code": "NRT", "name": "NRT"}]}),
+        ]
+    )
+    respx.post("https://api.duffel.com/air/offer_requests").mock(
+        return_value=httpx.Response(200, json={"data": {"offers": [offer]}})
+    )
+
+    result = await search_flights("New York", "Tokyo", "2027-01-01")
+    out_segment = result["offers"][0]["itineraries"][0]["segments"][0]
+    assert out_segment["origin_terminal"] == "4"
+    assert out_segment["destination_terminal"] == "1"
+    assert out_segment["included_baggage"] == [{"type": "checked", "quantity": 1}, {"type": "carry_on", "quantity": 1}]
 
 
 @respx.mock
@@ -256,3 +307,219 @@ async def test_resolve_place_returns_none_for_no_matches():
     respx.get("https://api.duffel.com/places/suggestions").mock(return_value=httpx.Response(200, json={"data": []}))
 
     assert await duffel_client.resolve_place("Nowhereville") is None
+
+
+@respx.mock
+async def test_search_flights_surfaces_requires_instant_payment_flag():
+    """Hold-order eligibility (app/platform/routers/public.py's
+    _hold_flight_offer) hinges entirely on this per-offer Duffel flag —
+    never inferred or assumed true/false by this app."""
+    respx.get("https://api.duffel.com/places/suggestions").mock(
+        side_effect=[
+            httpx.Response(200, json={"data": [{"iata_code": "JFK"}]}),
+            httpx.Response(200, json={"data": [{"iata_code": "NRT"}]}),
+        ]
+    )
+    offer = _offer("off_1", "650.00", "Basic")
+    offer["payment_requirements"] = {"requires_instant_payment": False, "payment_required_by": "2027-01-01T06:00:00Z"}
+    respx.post("https://api.duffel.com/air/offer_requests").mock(
+        return_value=httpx.Response(200, json={"data": {"offers": [offer]}})
+    )
+
+    result = await search_flights("New York", "Tokyo", "2027-01-01")
+
+    assert result["offers"][0]["requires_instant_payment"] is False
+    assert result["offers"][0]["payment_required_by"] == "2027-01-01T06:00:00Z"
+
+
+@respx.mock
+async def test_get_offer_refetches_live_price():
+    offer = _offer("off_1", "725.50", "Basic")  # price moved up from a hypothetical earlier quote
+    respx.get("https://api.duffel.com/air/offers/off_1").mock(return_value=httpx.Response(200, json={"data": offer}))
+
+    result = await get_offer("off_1")
+
+    assert result["price"] == "725.50"
+    assert result["offer_id"] == "off_1"
+
+
+@respx.mock
+async def test_get_offer_returns_none_for_expired_offer():
+    respx.get("https://api.duffel.com/air/offers/off_gone").mock(
+        return_value=httpx.Response(404, json={"errors": [{"code": "not_found"}]})
+    )
+
+    assert await get_offer("off_gone") is None
+
+
+@respx.mock
+async def test_get_offer_reraises_non_404_errors():
+    respx.get("https://api.duffel.com/air/offers/off_1").mock(return_value=httpx.Response(500, text="boom"))
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await get_offer("off_1")
+
+
+@respx.mock
+async def test_create_order_instant_includes_payment():
+    route = respx.post("https://api.duffel.com/air/orders").mock(
+        return_value=httpx.Response(200, json={"data": {"id": "ord_1", "booking_reference": "ABC123"}})
+    )
+    passenger = {
+        "title": "mr", "gender": "m", "given_name": "Jane", "family_name": "Doe",
+        "born_on": "1990-01-01", "email": "jane@example.com", "phone_number": "+15551234567",
+    }
+
+    order = await create_order("off_1", ["pas_1"], [passenger], "650.00", "USD")
+
+    assert order == {"id": "ord_1", "booking_reference": "ABC123"}
+    body = __import__("json").loads(route.calls.last.request.content)
+    assert body["data"]["type"] == "instant"
+    assert body["data"]["payments"] == [{"type": "balance", "amount": "650.00", "currency": "USD"}]
+
+
+@respx.mock
+async def test_create_order_hold_sends_no_payment():
+    """A hold order IS the booking action itself — nothing is charged yet,
+    so the request must not include a `payments` array at all (Duffel
+    would reject/misinterpret an instant-shaped hold request)."""
+    route = respx.post("https://api.duffel.com/air/orders").mock(
+        return_value=httpx.Response(200, json={"data": {
+            "id": "ord_hold_1", "booking_reference": "HOLD1",
+            "payment_requirements": {"payment_required_by": "2027-01-01T06:00:00Z"},
+        }})
+    )
+    passenger = {
+        "title": "mr", "gender": "m", "given_name": "Jane", "family_name": "Doe",
+        "born_on": "1990-01-01", "email": "jane@example.com", "phone_number": "+15551234567",
+    }
+
+    order = await create_order("off_1", ["pas_1"], [passenger], "650.00", "USD", order_type="hold")
+
+    assert order["id"] == "ord_hold_1"
+    body = __import__("json").loads(route.calls.last.request.content)
+    assert body["data"]["type"] == "hold"
+    assert "payments" not in body["data"]
+
+
+@respx.mock
+async def test_pay_for_held_order():
+    route = respx.post("https://api.duffel.com/air/payments").mock(
+        return_value=httpx.Response(200, json={"data": {"order_id": "ord_hold_1"}})
+    )
+
+    result = await pay_for_held_order("ord_hold_1", "650.00", "USD")
+
+    assert result == {"order_id": "ord_hold_1"}
+    body = __import__("json").loads(route.calls.last.request.content)
+    assert body["data"] == {"order_id": "ord_hold_1", "payment": {"type": "balance", "amount": "650.00", "currency": "USD"}}
+
+
+@respx.mock
+async def test_get_offer_with_services_surfaces_baggage_only():
+    """Seat selection isn't a real available_services entry Duffel
+    supports the same way — only baggage-typed entries should ever be
+    surfaced, never fabricated for other types."""
+    offer = _offer("off_1", "650.00", "Basic")
+    offer["available_services"] = [
+        {"id": "ser_bag_1", "type": "baggage", "total_amount": "25.00", "total_currency": "USD",
+         "maximum_quantity": 2, "metadata": {"type": "checked"}, "segment_ids": ["seg_1"], "passenger_ids": ["pas_1"]},
+        {"id": "ser_seat_1", "type": "seat", "total_amount": "15.00", "total_currency": "USD"},
+    ]
+    respx.get("https://api.duffel.com/air/offers/off_1").mock(return_value=httpx.Response(200, json={"data": offer}))
+
+    result = await get_offer("off_1", with_services=True)
+
+    assert result["baggage_services"] == [{
+        "id": "ser_bag_1", "price": "25.00", "currency": "USD", "maximum_quantity": 2,
+        "baggage_type": "checked", "segment_ids": ["seg_1"], "passenger_ids": ["pas_1"],
+    }]
+
+
+@respx.mock
+async def test_quote_order_cancellation():
+    respx.post("https://api.duffel.com/air/order_cancellations").mock(
+        return_value=httpx.Response(200, json={"data": {
+            "id": "ocn_1", "refund_amount": "580.00", "refund_currency": "USD", "expires_at": "2027-01-01T00:00:00Z",
+        }})
+    )
+
+    quote = await quote_order_cancellation("ord_1")
+
+    assert quote == {"id": "ocn_1", "refund_amount": "580.00", "refund_currency": "USD", "expires_at": "2027-01-01T00:00:00Z"}
+
+
+@respx.mock
+async def test_confirm_order_cancellation():
+    route = respx.post("https://api.duffel.com/air/order_cancellations/ocn_1/actions/confirm").mock(
+        return_value=httpx.Response(200, json={"data": {"id": "ocn_1", "status": "confirmed"}})
+    )
+
+    result = await confirm_order_cancellation("ocn_1")
+
+    assert result == {"id": "ocn_1", "status": "confirmed"}
+    assert route.called
+
+
+def _fake_offer(price: str, stops: int, key: str) -> dict:
+    return {
+        "price": price,
+        "itinerary_key": key,
+        "itineraries": [{"segments": [{} for _ in range(stops + 1)]}],
+    }
+
+
+def test_select_results_always_includes_cheapest_nonstop_flights():
+    # 12 one-stop offers that are all cheaper than the only 2 nonstop ones —
+    # a plain "first 10 by price" would drop both nonstops.
+    offers = [_fake_offer(str(100 + i), 1, f"s{i}") for i in range(12)]
+    offers += [_fake_offer("900", 0, "n1"), _fake_offer("950", 0, "n2")]
+    chosen = _select_results(offers, 10)
+    assert len(chosen) == 10
+    assert sum(1 for o in chosen if _is_nonstop(o)) == 2
+    prices = [float(o["price"]) for o in chosen]
+    assert prices == sorted(prices)
+
+
+def test_select_results_returns_everything_sorted_when_under_the_limit():
+    offers = [_fake_offer("300", 1, "a"), _fake_offer("200", 0, "b")]
+    assert [o["price"] for o in _select_results(offers, 10)] == ["200", "300"]
+
+
+@respx.mock
+async def test_search_flights_sends_max_connections_and_reports_counts():
+    respx.get("https://api.duffel.com/places/suggestions").mock(
+        side_effect=[
+            httpx.Response(200, json={"data": [{"iata_code": "JFK", "name": "JFK"}]}),
+            httpx.Response(200, json={"data": [{"iata_code": "NRT", "name": "NRT"}]}),
+        ]
+    )
+    route = respx.post("https://api.duffel.com/air/offer_requests").mock(
+        return_value=httpx.Response(200, json=_OFFER_REQUEST_RESPONSE)
+    )
+
+    result = await search_flights("New York", "Tokyo", "2027-01-02", max_stops=0)
+
+    import json as _json
+    sent = _json.loads(route.calls.last.request.content)["data"]
+    assert sent["max_connections"] == 0
+    assert result["total_found"] >= 1
+    assert result["nonstop_found"] <= result["total_found"]
+
+
+@respx.mock
+async def test_search_flights_defaults_to_one_connection_when_not_requested():
+    respx.get("https://api.duffel.com/places/suggestions").mock(
+        side_effect=[
+            httpx.Response(200, json={"data": [{"iata_code": "JFK", "name": "JFK"}]}),
+            httpx.Response(200, json={"data": [{"iata_code": "NRT", "name": "NRT"}]}),
+        ]
+    )
+    route = respx.post("https://api.duffel.com/air/offer_requests").mock(
+        return_value=httpx.Response(200, json=_OFFER_REQUEST_RESPONSE)
+    )
+    await search_flights("New York", "Tokyo", "2027-01-03")
+    import json as _json
+    sent = _json.loads(route.calls.last.request.content)["data"]
+    assert "max_connections" in sent  # the default (1) is sent explicitly so cache keys line up
+    assert sent["max_connections"] == 1

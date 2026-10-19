@@ -24,6 +24,7 @@ from app.platform import crypto, notifications, proposal_pdf, proposals, repo, s
 from app.platform.whatsapp_gateway import (
     FEEDBACK_PROMPT,
     FEEDBACK_THANKS,
+    SKIP_ROW_ID,
     WhatsAppSendError,
     download_whatsapp_media,
     format_interrupt_message,
@@ -555,10 +556,17 @@ async def _run_ai_and_reply(
             pending_interrupt = snapshot.interrupts[0].value if snapshot.interrupts else None
             if pending_interrupt is not None:
                 if raw_option_id is not None and pending_interrupt.get("type") in ("flight_selection", "hotel_selection"):
-                    # A tap on the interactive list menu (see
-                    # selection_list_rows) — the exact option_id the
-                    # traveler picked, not a guess from free text.
-                    resume_value = {"option_id": raw_option_id}
+                    if raw_option_id == SKIP_ROW_ID:
+                        # The list menu's always-present "Skip this step"
+                        # row (see selection_list_rows) — not a real
+                        # option_id, so resume with the skip sentinel
+                        # select_flight/select_hotel actually check for.
+                        resume_value = {"skip": True}
+                    else:
+                        # A tap on the interactive list menu (see
+                        # selection_list_rows) — the exact option_id the
+                        # traveler picked, not a guess from free text.
+                        resume_value = {"option_id": raw_option_id}
                 else:
                     resume_value = parse_resume_value(pending_interrupt, message or "")
 

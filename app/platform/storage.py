@@ -205,7 +205,9 @@ async def fetch_bytes(url: str | None) -> bytes | None:
     try:
         import httpx
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        from app.tools.http import new_client
+
+        async with new_client(timeout=10.0) as client:
             resp = await client.get(url)
         if resp.status_code == 200:
             return resp.content

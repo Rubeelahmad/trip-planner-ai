@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -90,12 +91,56 @@ class Settings(BaseSettings):
     # Granted automatically when a super admin approves a new agency that
     # has no credits yet, so it can try the widget before buying a plan.
     trial_credits: int = 25
-    # --- B2B platform: booking commission ---
+    # --- B2B platform: booking commission (legacy — manually-marked-booked leads) ---
     # Charged as a one-off invoice the first time an agency records a
     # booking value against a lead (see repo.update_agency_lead) — this is
     # the platform's cut of the actual sale, on top of search credits.
     # Basis points: 500 = 5%. 0 disables commission invoicing entirely.
+    # Unrelated to booking_platform_fee_bps/booking_markup_* below, which
+    # govern a REAL flight purchase's own pricing (app/platform/
+    # booking_pricing.py) — this one stays scoped to a lead an agency
+    # marks "booked" by hand (a sale made entirely outside the platform).
     booking_commission_bps: int = 500
+
+    # --- B2B platform: real-booking pricing (provider price / agency markup / platform fee) ---
+    # Three distinct financial concepts, modeled separately per the
+    # product's own business rules — never combined into one ambiguous
+    # field. See app/platform/booking_pricing.py for the actual
+    # calculation and its docstring for why the platform fee's base was
+    # chosen explicitly (provider price) rather than assumed.
+    #
+    # The platform's own cut of a real flight booking, in basis points of
+    # the PROVIDER's own price (not the customer-facing total, and not
+    # the agency's markup) — charged on every independent agency's
+    # bookings today; there's no "main agency" concept yet to exempt (see
+    # HISTORY.md), so this applies uniformly until that's built.
+    booking_platform_fee_bps: int = 100  # 1%
+    # An agency's own customer-facing markup when it hasn't configured one
+    # itself (agencies.booking_markup_bps) — the middle of the permitted
+    # range below, matching this project's pre-existing flat 5% default
+    # so existing pricing behavior doesn't silently jump to the edge of
+    # the range the first time this ships.
+    booking_markup_default_bps: int = 500  # 5%
+    booking_markup_min_bps: int = 300  # 3%
+    booking_markup_max_bps: int = 1000  # 10%
+
+    # Which gateway collects a TRAVELER's real-money flight payment
+    # (app/platform/routers/public.py's book_flight) — a separate concern
+    # from agency SaaS billing's own primary-gateway toggle
+    # (repo.get_primary_payment_gateway), which only governs plan/credit-
+    # pack invoices. Paddle is primary for now (no registered business
+    # entity Stripe would require yet); flipping this one setting to
+    # "stripe" is the whole migration once that's in place — no code
+    # change needed either way, both gateways' booking-payment paths stay
+    # implemented and tested.
+    booking_payment_gateway: Literal["paddle", "stripe"] = "paddle"
+
+    # How far a freshly-revalidated Duffel offer price may drift from what
+    # the traveler saw on the fare-options page before checkout refuses to
+    # proceed and asks them to confirm the new price instead (see
+    # public.py's book_flight) — covers ordinary quote-to-quote cent
+    # rounding noise, not a real fare change. 100 = 1%.
+    booking_price_tolerance_bps: int = 100
 
     # --- B2B platform: Stripe (plan/credit-pack checkout) ---
     # Get a free TEST secret key at https://dashboard.stripe.com/test/apikeys

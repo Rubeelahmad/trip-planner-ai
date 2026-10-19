@@ -289,8 +289,21 @@ def test_selection_list_rows_hotel_includes_name_and_price():
 def test_selection_list_rows_skips_options_without_an_id():
     payload = {"type": "flight_selection", "options": [{"price": 100}, {"option_id": "1", "price": 200, "currency": "USD"}]}
     rows = selection_list_rows(payload)
-    assert len(rows) == 1
+    # The malformed option (no option_id) is dropped, but the always-
+    # present "skip this step" row still appears at the end.
+    assert len(rows) == 2
     assert rows[0][0] == "1"
+    assert rows[1][0] == "skip"
+
+
+def test_selection_list_rows_always_offers_a_skip_row():
+    payload = {
+        "type": "hotel_selection",
+        "options": [{"option_id": "0", "name": "Tokyo Central", "price": "150.00", "currency": "USD"}],
+    }
+    rows = selection_list_rows(payload)
+    assert [r[0] for r in rows] == ["0", "skip"]
+    assert "hotel" in rows[-1][2].lower()
 
 
 def test_verify_signature_accepts_matching_hmac():
@@ -390,6 +403,12 @@ def test_parse_resume_value_selection_by_keyword():
         ],
     }
     assert parse_resume_value(payload, "I want the cheapest one") == {"option_id": "0"}
+
+
+def test_parse_resume_value_selection_skip():
+    payload = {"type": "flight_selection", "options": [{"option_id": "0"}]}
+    assert parse_resume_value(payload, "skip") == {"skip": True}
+    assert parse_resume_value(payload, "No thanks, I'll sort my own flight") == {"skip": True}
 
 
 def test_parse_resume_value_approval_affirmative():
