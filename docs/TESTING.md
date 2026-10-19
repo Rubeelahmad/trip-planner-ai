@@ -1,0 +1,121 @@
+# Testing
+
+State of automated and manual testing, as read from the repo on 2026-10-19. Counts come from `./venv/Scripts/python.exe -m pytest tests --collect-only -q`, which reported **224 tests collected**. I collected the tests but did not execute them for this document, so pass/fail status is not asserted here.
+
+## How to run
+
+```bash
+# from the repo root, with the project venv (Windows paths as used here)
+./venv/Scripts/python.exe -m pip install -r requirements-dev.txt
+./venv/Scripts/python.exe -m pytest tests            # all tests
+./venv/Scripts/python.exe -m pytest tests/test_platform.py -q
+./venv/Scripts/python.exe -m pytest tests --collect-only -q   # list and count
+```
+
+- [requirements-dev.txt](../requirements-dev.txt) pulls in `requirements.txt` plus `pytest>=8.3`, `pytest-asyncio>=0.24` and `respx>=0.21`.
+- [pytest.ini](../pytest.ini): `asyncio_mode = auto`, `testpaths = tests`. Async tests need no decorator.
+- No Postgres, Redis, API key or network access is needed (see the next section).
+
+## Fixtures and test doubles
+
+All shared setup is in [tests/conftest.py](../tests/conftest.py):
+
+- `FakeChatModel`, `StructuredFake` and `_BoundToolsFake` stand in for the LLM. They script the extractor (`ExtractedTripDetails`), the supervisor routing (`SupervisorDecision`) and worker tool calls. The topical-relevance classifier always answers on-topic. The clarify path is simulated as failing so the deterministic fallback is what gets asserted.
+- `fake_llm_env` monkeypatches every `get_llm` reference and stubs the geocode, weather, flights and hotels tool coroutines with canned data (`FAKE_*`). `FlightsOverride` and `HotelsOverride` let a test swap in multi-offer results.
+- `compiled_graph` builds the LangGraph with an `InMemorySaver`, so there is no database.
+- `resume_past_selection()` is a helper that auto-accepts flight and hotel selection interrupts, so tests about later steps can skip them.
+- HTTP mocking uses `respx` directly in test modules (for example [tests/test_duffel.py](../tests/test_duffel.py)).
+- Platform tests ([tests/test_platform.py](../tests/test_platform.py)) use `monkeypatch` on `settings` and on `repo` functions. Nothing opens a connection pool.
+
+## Test file inventory
+
+| File | Tests | What it covers |
+|---|---:|---|
+| [tests/test_booking_pricing.py](../tests/test_booking_pricing.py) | 7 | `app/platform/booking_pricing.py`: provider price, agency markup and platform fee kept separate. Markup clamped to the platform range. Platform fee is never a share of the customer total. |
+| [tests/test_clarify_llm.py](../tests/test_clarify_llm.py) | 4 | LLM-generated clarifying question: success path, quote stripping and truncation, `None` on LLM failure or empty output. |
+| [tests/test_dates.py](../tests/test_dates.py) | 4 | `resolve_dates`: fills start and end dates from duration, keeps explicit dates, default duration. |
+| [tests/test_duffel.py](../tests/test_duffel.py) | 25 | Duffel flights and hotels client with `respx`: offer-shape transformation, baggage and terminals, cheapest fare per flight, fare options, IATA lookup skipping, mock fallback when unconfigured, test-mode hotel location. |
+| [tests/test_extractor.py](../tests/test_extractor.py) | 7 | Pure domain-scope detection (hotels only, flights only, both, widening on later messages). |
+| [tests/test_graph.py](../tests/test_graph.py) | 22 | Compiled LangGraph end to end with fakes: happy path to approval, domain scoping, destination pivot, revise without re-running workers, approve, clarify and selection interrupts, resumability by thread id. |
+| [tests/test_guardrails.py](../tests/test_guardrails.py) | 10 | `check_input`: empty, jailbreak, overlong, normal input, PII redaction, topical check failing open. Output guardrail checks. |
+| [tests/test_itinerary_prompt.py](../tests/test_itinerary_prompt.py) | 12 | Itinerary prompt builders: sections and rules depend on whether a flight or hotel exists. |
+| [tests/test_location.py](../tests/test_location.py) | 20 | IP-based origin auto-fill in the graph, `is_public_ip`, `locate_ip` fallbacks. No live network. |
+| [tests/test_platform.py](../tests/test_platform.py) | 40 | Security and platform units: scrypt hash and salting, malformed hashes, JWT roundtrip, tamper and expiry, production secret checks, `clean_visitor_id`, agency key resolution and statuses, public key format, `SlidingWindowLimiter`, CSV formula injection, `_build_update` allowlist and parameterisation, signup normalisation, lead scoring, schema validators (brand color, packages, credits, invoices, plan code, enquiry), `visitor_ref` stability and cross-agency unlinkability. |
+| [tests/test_popular_counts.py](../tests/test_popular_counts.py) | 5 | Popular Searches rollup keys per event type (flight, trip, hotel), ignoring malformed events, trending needs a floor and a real jump. |
+| [tests/test_popular_swr.py](../tests/test_popular_swr.py) | 4 | Stale-while-revalidate for the Popular Searches bundle: instant serve while building, stale served during refresh, a single background build under concurrency, no refresh when fresh. |
+| [tests/test_proposal_pdf.py](../tests/test_proposal_pdf.py) | 10 | Proposal PDF generation: valid bytes, missing flight, hotel or branding, HTML escaping, bad logo bytes, Unicode normalisation, planner link present or absent. |
+| [tests/test_proposals.py](../tests/test_proposals.py) | 5 | Proposal tier building (cheapest, middle, priciest, dedupe, flights only, empty) and message formatting. |
+| [tests/test_whatsapp.py](../tests/test_whatsapp.py) | 49 | WhatsApp: inbound payload parsing (text, button, list, audio), interactive menu payloads, media download, voice transcription, selection list rows, HMAC signature verification, interrupt formatting, reply parsing for selection, approval, booking and review choices, long-reply truncation, Fernet encrypt and decrypt. |
+| **Total** | **224** | |
+
+Not in the table: `tests/__init__.py` and `tests/conftest.py` contain no tests.
+
+## What is NOT covered
+
+Verified by listing `tests/` and the frontend tree:
+
+- **No database-backed tests.** No test opens an asyncpg pool or applies [app/db/schema.sql](../app/db/schema.sql). SQL in `repo.py` (about 3,000 lines) is untested apart from the pure `_build_update` helper. Tenant isolation in queries, `activity_events` writes, `_bump_popular_counts` and migrations are not exercised.
+- **No HTTP-level API tests.** I found no FastAPI `TestClient` or `httpx.ASGITransport` usage. Auth dependencies (`get_current_user`, role gates), `_require_thread`, upload endpoints and CORS are tested only through their helper functions, if at all.
+- **No webhook endpoint tests** for Stripe or Paddle. WhatsApp signature verification is tested, but the router flow is not. Paddle's `verify_webhook_signature` has no tests.
+- **No payment or booking integration tests.** `booking_pricing` is covered. The `/flights/book` flow, Stripe and Paddle gateways, refunds and hold orders are not.
+- **No tests for** storage (`storage.py` type and size checks), `crypto` beyond what `test_whatsapp.py` covers, email templates, notifications, analytics, Google Calendar, Redis caching (`cache.py`), `ws_manager`, or the agent runner and selection modules except through the graph tests.
+- **No real LLM or live provider tests.** Everything is faked or mocked (by design).
+- **No frontend tests.** There is no Jest, Vitest, Playwright or Cypress config, no `*.test.*` or `*.spec.*` files under `frontend/`, and `package.json` has no `test` script.
+- No coverage measurement is configured (no `pytest-cov` in [requirements-dev.txt](../requirements-dev.txt)).
+- No load, security or accessibility testing found.
+
+## Frontend quality gates
+
+Configured in [frontend/package.json](../frontend/package.json):
+
+| Gate | Command | Status |
+|---|---|---|
+| Lint | `npm run lint` (script is `eslint`, config in [frontend/eslint.config.mjs](../frontend/eslint.config.mjs)) | Configured |
+| Build | `npm run build` (`next build`, which also type-checks) | Configured |
+| Type check | `npx tsc --noEmit` | **Not a script.** `typescript` and a `tsconfig.json` exist, and the `tsc` binary is in `node_modules/.bin`, so the command works but nothing runs it for you. Add it as a script. |
+| Unit and e2e tests | none | Not found in code |
+
+## CI
+
+There is **no CI configuration**: `.github/` does not exist, and I found no other pipeline file in the repo root. The Dockerfile defines the backend container only, and runs no tests.
+
+Recommended pipeline (for example GitHub Actions on pull requests and pushes to `master`):
+
+1. **backend-test**: set up Python (match the `venv` version), `pip install -r requirements-dev.txt`, `pytest tests -q`. Add `pytest-cov` with a floor (start low and ratchet up).
+2. **backend-security**: `pip-audit -r requirements.txt` and `bandit -r app` (both new additions).
+3. **frontend-quality**: `cd frontend && npm ci && npm run lint && npx tsc --noEmit && npm run build`.
+4. **frontend-audit**: `npm audit --omit=dev` (non-blocking at first).
+5. **db-integration** (new): a Postgres service container, apply `app/db/schema.sql`, run API tests against it using `TestClient`. Start with tenant-isolation and auth tests (see the gaps in [SECURITY.md](SECURITY.md)).
+6. **docker-build**: build both Dockerfiles on pull requests, with no push.
+7. Gate merges on 1 and 3. Use a secrets-free environment: the tests need no keys.
+
+## Manual verification checklist
+
+Run against a dev stack: backend with Postgres (and Redis if `REDIS_URL` is set), frontend on `http://localhost:3000`, Duffel and Stripe or Paddle in test or sandbox mode. Duffel Stays currently returns 403, so hotel search runs on the mock fallback until access is granted (project memory).
+
+### Booking flow (flights)
+
+- [ ] Search flights on an agency widget (`?agency=<public key>`). Results load and prices show in the expected currency.
+- [ ] Open a flight's details page. Fare options, baggage and terminals show.
+- [ ] Choose passenger counts: invalid mixes (for example more infants than adults) are rejected with a clear message.
+- [ ] Enter passenger details. A route that requires a passport blocks submission without passport number, expiry and country. Bad email and phone are rejected.
+- [ ] Price shown at checkout matches the server quote: provider price plus agency markup, and the markup stays inside the platform range even if you edit the request.
+- [ ] Instant booking: the checkout opens (Stripe redirect or Paddle overlay). Pay with a test card. The success page appears, the lead is marked booked and a booking reference is stored. Confirmation email arrives.
+- [ ] Cancel at checkout: you return to the cancel URL, no booking is created and the lead is not marked paid.
+- [ ] Webhook replay: re-send the same Stripe or Paddle event. Nothing is double-applied. Send a request with a bad signature and get 400.
+- [ ] Hold order: place a hold, confirm the hold expiry shows, pay it before expiry, and check that an expired hold fails cleanly.
+- [ ] Agency dashboard: the booking appears under the right agency only. Cancellation quote, refund request and status emails work. Log in as a second agency and confirm you cannot see the first agency's booking (expect 404).
+- [ ] Feature flag: switch off `flights` for an agency as super admin. The widget hides the tab and the API returns 403.
+- [ ] Rate limit: hammer the search endpoint and confirm a 429 after the limit.
+
+### Popular Searches
+
+- [ ] Open `/popular-searches` on the platform site and on an agency widget. Cards render quickly (served from rollups while the background build runs).
+- [ ] First load with an empty cache: the page shows curated or rollup rows and fills in without a long blank state.
+- [ ] Run a few flight, hotel and trip searches, then reload. Counts increase. Trending badges appear only when both the floor and the jump are met.
+- [ ] Agency scope: an agency's page shows its own searches. The platform page shows platform-wide data. Counts do not leak between agencies.
+- [ ] With Redis down or `REDIS_URL` blank, the page still loads (cache degrades to direct reads).
+- [ ] A stale bundle is served immediately and refreshed once in the background. Check the backend log shows one build, not many, under concurrent page loads.
+- [ ] Disabling the `popular_searches` feature for an agency hides the page and returns 403 from its API.
+- [ ] `/quick` redirects to `/popular-searches`.
+- [ ] After a backend restart on Windows, confirm in `backend_err.log` that the restart completed (see project memory on the uvicorn reload stall).

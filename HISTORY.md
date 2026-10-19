@@ -6,6 +6,1987 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-10-19 (cont. 9) — Documentation set, AGENTS.md, link checker
+
+**Docs.** Full evidence-based documentation under `docs/` (index, quick start, setup,
+architecture, API reference, integrations, AI agents, platform, flight booking, Popular
+Searches, security, testing, deployment, troubleshooting, workflow, decisions, design
+system, glossary). Each document cites source files and says "Not found in code" rather
+than guessing. `docs/DOCUMENTATION_PROGRESS.md` is the final report.
+
+**For AI assistants.** Root `AGENTS.md` (rules, commands, gotchas) with `CLAUDE.md`
+importing it. README now links to `docs/INDEX.md`.
+
+**Tooling.** `scripts/check_docs.py` verifies every relative link and heading anchor.
+
+**Findings surfaced (not fixed here).** Unauthenticated `/plan-trip`, `/tools/*`, `/mcp`;
+optional WhatsApp signature check; plaintext passenger data; no Paddle timestamp
+tolerance; in-process rate limits; uploads committed; no CI, frontend or DB tests. See
+`docs/SECURITY.md`.
+
+**Also in this batch.** Popular Searches card layout fixed (equal-height cards, code and
+city split, clearer empty-price messages).
+
+---
+
+## 2026-10-19 (cont. 8) — Flight-booking hero, logo refresh, planner bot, Popular Searches card fixes
+
+**Flights hero.** New `flight` scene in `HeroScene` (dusk sky in the brand palette, a
+plane on a dotted route between two glowing airports with a contrail, soft cloud
+banks, sun through the clouds) replaces the generic night landscape for Flights and
+for the fare-options / checkout banners (`TripBanner`). `SearchHero` gained a
+`highlights` chip row (Live airline fares, Nonstop to multi-stop, Fare rules shown
+upfront, Hold fares where offered — each backed by real behaviour) shown on the full
+hero only. Scene artwork was rendered to PNG during development to check it.
+
+**Logos.** Brand mark redrawn (pin with a paper plane cut out in negative space on
+the brand-gradient squircle, gold spark; favicon `app/icon.svg` matches) and the
+wordmark refined ("Plan To" semibold serif, "Travel" italic with a brand→coral
+gradient, tagline with a gradient rule). The AI planner mark is now a friendly bot
+(white head, visor with glowing eyes, antenna carrying a tiny paper plane) used for
+the "Plan with AI" tab, welcome screen and reply avatars — chosen after the globe,
+compass and constellation versions read as clip-art or as a stock chart.
+
+**AI planner window.** The scenic background now stays behind the whole chat pane
+(it used to vanish once a conversation started, replaced by a header strip, which was
+removed); conversation content sits in a frosted panel so it stays readable in both
+themes. The empty-state auto-scroll bug (it jumped to the bottom and hid the top of
+the welcome screen behind the header) is fixed in `ChatWindow`. Trip-style widgets
+(Honeymoon, Family, Corporate, Groups, Solo, Friends, Luxury, Adventure).
+
+**Popular Searches cards.** Cards are equal height with pinned footers; titles show
+the airport codes large with the city names beneath instead of truncating
+("Dubai (DXB) → Newa…"); a card with no preview price shows a short explanation
+instead of an empty "COMBINED FROM —".
+
+---
+
+## 2026-10-19 (cont. 7) — One hero system for every tab, trip-style widgets, premium nav icons
+
+**Consistent heroes.** Flights, Hotels, Packages, Popular Searches and the AI
+planner now all sit under the same scenic hero (`SearchHero` + `HeroScene`), each
+with its own relevant scene: Flights *night*, Hotels *city*, Packages *ocean* (new,
+with per-scene palettes), Popular Searches *sunset*, AI planner *dawn*. Flights used
+to drop its hero once results appeared and Popular Searches had a one-off hero;
+`SearchHero` gained a `compact` variant (same scene/chip/title, no subtitle, less
+height) used while results are showing, and the Flights "Edit search" summary is now a
+glass bar inside it. The planner shows its full-bleed scene when empty and a slim
+scenic title band once a chat is running.
+
+**AI planner widgets.** "Choose a trip style" grid — Honeymoon, Family, Corporate,
+Groups & organisations, Solo, Friends, Luxury, Adventure & nature — each sending a
+ready prompt; the old examples became "Or try asking" pills. **Header.** Nav icons
+are now gradient tiles (planner mark for "Plan with AI", flame for Popular
+searches) instead of thin outline icons. All new copy in EN + AR.
+
+---
+
+## 2026-10-19 (cont. 6) — Popular Searches: precomputed daily counters, durable snapshot, lazy-mounted sections
+
+**Counters.** New `popular_daily_counts` table (day x event type x scope x
+route/city; scope 0 = platform-wide). `repo._bump_popular_counts` increments it in
+the *same transaction* that records each `flight_search` / `hotel_search` /
+`trip_combo_viewed` event, so a counter can't drift from its event. The three
+`get_popular_*` rollups now sum a 30-day window of these small rows (trending =
+last 7 days vs the 7 before, day granularity) instead of `GROUP BY` over raw
+`activity_events` — cost no longer grows with total searches. Verified on the dev
+DB: 1,197 events -> 121 rows, rankings identical to the old raw-event query for
+every scope, ~1 ms per read. `backfill_popular_counts` seeds the table once at
+startup when it is empty (advisory-locked); to rebuild after suspected drift:
+`TRUNCATE popular_daily_counts` and restart. Raw events are untouched (still the
+source of truth, no retention change).
+
+**Snapshot.** `popular_snapshots` stores the last built bundle per cache key
+(durable "last known good" behind Redis). Redis flushed + process restarted:
+first response 0.26s with all prices (marked `stale`), refreshed in the background.
+
+**Page.** `LazyMount` renders hotels/trips carousels only near the viewport (and
+unmounts them far away, holding their height) and the Leaflet map only when
+approached; card photos use `loading="lazy"`.
+
+Restart the backend to activate (it creates the tables and backfills).
+
+---
+
+## 2026-10-19 (cont. 5) — Popular Searches: no more 10-20s loads (stale-while-revalidate) + the real cause, a blocking SSL context per HTTP call
+
+**Diagnosis (measured, not assumed).** The warm endpoint was already ~8ms and the
+rollups over `activity_events` take ~0.2s; the 10-20s was a *cache miss*, where
+the unlucky visitor's own request ran the whole bundle build (20 live Duffel/
+Stays searches, 12-14s) and every section arrived together. Profiling the build
+showed why it was so slow: every outbound call created a fresh `httpx.AsyncClient`,
+and building its SSL context (loading the CA bundle) costs ~0.5s of CPU **on the
+event loop** — 28 clients = ~14s of whole-server stalls, so concurrent requests
+(not just this page) waited too.
+
+**Fixes.** (1) `app/tools/http.py`: the SSL context is built once at startup and
+shared by `new_client()`; all 19 per-call clients in `app/` now use it (full cold
+build 16.2s -> 4.6s, worst event-loop stall 3.1s -> 0.4s; test suite 26s -> 11s).
+(2) `routers/public.py`: the request path never builds the bundle any more —
+process memory -> fresh Redis copy -> last-known-good Redis copy (7-day TTL,
+`popular_previews:<agency>:stale`) -> rollups-only cards flagged `pending`;
+anything not fresh triggers a single-flight background refresh
+(`_schedule_popular_refresh`). (3) The page shows the cards immediately and
+re-checks every 3s (max 8x) while `pending`. Cold start from an empty Redis:
+first response 0.6s, prices in ~3s, then 6-10ms. Tests: `tests/test_popular_swr.py`.
+Backend restart required. Not done (deliberately, measure first): durable
+counters/outbox tables for lifetime counts — the 30-day rollup is cached and cheap
+at current volume; revisit when `activity_events` grows into the millions.
+
+---
+
+## 2026-10-19 (cont. 4) — Stops preference sent to Duffel, nonstop flights guaranteed in results, "N flights found"
+
+**Stops.** The flight search form now has a stops control (Nonstop / Up to 1 stop /
+Up to 2 stops) passed to Duffel as `max_connections` (`max_stops` on
+`/api/public/flights/search`, part of the cache key). Verified against Duffel's
+sandbox: omitting the field behaves exactly like `max_connections=1`, so "Up to
+1 stop" is the default; `0` returns only nonstop flights. **Result selection.**
+`search_flights` used to keep the *first 10 offers Duffel returned* (unsorted),
+which could drop both the cheapest fares and the few nonstop flights on a route.
+`_select_results` now reserves up to half the list for the cheapest nonstop
+flights, fills the rest with the cheapest others, and sorts by price. The
+response also carries `total_found`/`nonstop_found` (counted before trimming);
+the results header reads e.g. "15 flights found · 4 nonstop · showing 10".
+**Travelers field** now shows the cabin class on its own line. Tests added for
+the selection and the `max_connections` payload (25 Duffel tests passing).
+Backend must be restarted to pick this up (a no-reload dev server keeps old code).
+
+---
+
+## 2026-10-19 (cont. 3) — For-agencies page: WhatsApp 24/7 up top, draggable features, richer tour
+
+WhatsApp automation moved to the first section after the hero and rebuilt as a
+dark, highlighted "24/7" block (always-on badge, example night-in-the-life
+timeline, chips, the phone mock, four capability cards). Feature rows are now a
+JS-driven `DragMarquee` (faster; mouse drag, touch swipe and trackpad scroll
+all work, pauses on hover/focus/open dialog; four repeated copies keep the loop
+seamless). Problems detail panel now stretches to the rail's height (problem →
+fix, big index numeral). Product tour is a dark showcase: per-screen "what you
+get" bullets, traveller → you step, autoplay progress bar, and a new Bookings
+& payments screen. `SectionHeading` gained `onDark`. EN + AR copy added.
+
+---
+
+## 2026-10-19 (cont. 2) — For-agencies landing redesign, new logo and brand copy, traveler labels, map fix
+
+**Landing page.** Features are now two continuously moving rows of cards
+(opposite directions, paused on hover/focus/open dialog, scrollable under
+reduced-motion); clicking a card opens a detail dialog ("what it does",
+"best for", sign-up CTA). Added a **Use cases** section (agencies, tour
+operators, corporate desks, WhatsApp-first agencies, networks, independent
+advisors) and a dark **Built for production** section whose claims are all
+real (tenant isolation, scrypt/JWT, encrypted WhatsApp tokens, Duffel
+inventory, Paddle/Stripe + append-only ledger, guardrails, PostgreSQL
+checkpointing, EN/AR + RTL). The placeholder testimonials and "Partner One…"
+logo strip were taken off the page (components kept) until real ones exist.
+All new copy exists in English and Arabic (`forAgencies.featureDetails`,
+`useCases`, `production`).
+
+**Branding.** New logo mark (plum squircle, pin, dotted flight arc, champagne
+spark — `Logo.tsx` + `app/icon.svg`), serif wordmark with italic "Travel" and
+tagline "AI travel platform"; page title/description and hero/footer copy
+reworded around "the AI travel platform for agencies".
+
+**Also.** `travelersPhrase` now drives every traveler label (full
+adults/children/infants mix); past searches store children/infants/cabin;
+infants capped at adults when adults is lowered; Popular Destinations map no
+longer calls `flyTo` during render (setState-in-render error).
+
+---
+
+## 2026-10-19 (cont.) — Premium visual redesign: hero scenery, serif display type, plum dark theme, Popular Searches rebuilt
+
+Design came from a canvas mockup; implemented in the real frontend in layers.
+**Foundations:** Fraunces added as the display face (`font-display`; Arabic falls
+back to Cairo), warmer light palette, and the dark theme moved from brownish to
+deep plum (`globals.css`). **`HeroScene.tsx`:** layered SVG scenery (sunset/night/
+city/dawn) used as hero backgrounds — pure artwork, no image files; swap its
+output for real photography when available. Applied to the Flights/Hotels/
+Packages search heroes (`SearchHero`), the for-agencies hero, the sign-in/
+sign-up panel (`AuthLayout`), the fare-options title banner, the chat empty
+state, and every dashboard `PageHeader`. **Dashboards:** dark plum sidebar,
+serif numerals on `StatCard`/credits. **UI kit:** softer card shadows, pill
+tabs, stronger primary button, focus rings, tinted table headers. **Popular
+Searches:** new scenic hero with live indicator and counts, titled sections,
+flight cards with a gradient route header, hotel cards with image overlay and
+gradient fallback, dark gradient trip cards, rounded map container.
+**Also:** shared `FlightSearchForm` (used by results and fare-options "Edit
+search"), traveler-count draft resync on a new search, and extra-baggage
+pricing/labels (per passenger and leg) in the checkout total.
+
+Verified: `tsc --noEmit` clean; every changed public page returns 200 against
+the dev server. Not browser-checked: visual result, dark theme, authenticated
+dashboards.
+
+---
+
+## 2026-10-19 — Fix: added travelers reverted on navigation; checkout summary enriched to match fare-options
+
+**Root cause of "added travelers disappear when I move between pages".**
+`FareOptionsView`'s traveler counts were initialized from the *original*
+flight selection (`readSelectedFlight`'s stored `SelectedFlightDetail`),
+which is never updated once a count is changed on that page. So
+navigating away (to checkout, or back to results) and back to
+fare-options remounted the component, re-derived `counts` from that
+stale original record, silently reverted the count to the original
+search's, and then the passenger-array-resize logic — which keys off a
+length match against that (now wrong) count — fell back to a fresh blank
+array, wiping whatever had just been added. Fixed by extending
+`TravelerDraft` (`detailStorage.ts`) to carry `adults`/`children`/
+`infants` alongside the passengers it belongs to, and having
+`FareOptionsView` prefer the draft's own counts (when one exists) over
+the stale original selection. `FlightCheckoutView` passes its own
+(non-editable there) counts through when persisting, so the draft always
+reflects whichever page last touched it.
+
+**Checkout's summary sidebar brought up to fare-options' level of
+detail**, per request: swapped the compact `SelectedFlightSummary` for
+the same rich, collapsible `ItineraryDetail` component fare-options uses
+(real carrier logos, terminals, included baggage, per-leg dropdowns —
+previously checkout's version was a flatter, less detailed summary of
+the same flight). Also added the one-way/round-trip label and full
+traveler-count breakdown (adults/children/infants) to the sidebar header,
+matching fare-options' header line.
+
+Verified: `tsc --noEmit` and `eslint` clean on every touched file; full
+backend suite (211) passing; `/flights/fare-options` and
+`/flights/checkout` both render without errors against the running dev
+server.
+
+---
+
+## 2026-10-16 (cont. 5) — Fix duplicate-key crash on one-way searches, one-way/round-trip label, adjustable traveler counts
+
+**React "two children with the same key" crash on one-way searches.**
+Root cause: the search form keeps whatever return date was last typed
+even after switching to "one way" (it just stops sending it to the
+backend) — so re-running a one-way search after a round-trip one, same
+route/dates/passengers, produced a history entry carrying a leftover
+return date identical to the earlier round-trip entry's, and the two
+entries only differed in `oneWay`, which the rendered list key
+(`FlightSearchHistoryPanel.tsx`) didn't include. Fixed at the source:
+`addFlightSearchHistoryEntry` (`flightSearchHistory.ts`) now normalizes
+`ret` to empty for a one-way entry before dedup/storage, so a one-way
+search is never stored carrying a return date that doesn't apply to it.
+Also hardened the list key itself to include `oneWay` and the always-
+unique `searchedAt`, so this class of collision can't recur even if some
+other field-shape bug shows up later.
+
+**Fare-options page now shows one-way vs. round trip.** Added next to the
+route header and in the sidebar summary (`roundTrip` derived from
+`flight.itineraries.length > 1`, same check already used elsewhere in
+this flow).
+
+**Adjustable traveler counts on fare-options.** Previously the adult/
+child/infant counts were fixed from the original search — changing them
+meant going all the way back to re-search. Added an Adults/Children/
+Infants stepper (`TravelerCountsEditor`) inside the "Edit travelers"
+modal, with the lap-infant rule actually enforced (infants capped at the
+adult count, since Duffel itself would reject an infant-only booking).
+Changing a count **re-fetches fare options for the new passenger count**
+(Duffel's availability and pricing both depend on it — this doesn't just
+relabel the existing cards) and resizes the passenger-detail form to
+match, keeping whichever passenger slots still exist untouched. The
+carried-forward `params` (to checkout) now reflects the live counts, not
+the original search's.
+
+Verified: `tsc --noEmit` and `eslint` clean (including fixing two
+`react-hooks/set-state-in-effect` violations introduced along the way,
+using this repo's existing `queueMicrotask`/combined-handler idioms for
+that rule); full backend suite (211) passing; `/flights` and
+`/flights/fare-options` render without errors against the running dev
+server.
+
+## 2026-10-16 (cont. 4) — Fare-options: dedupe double network calls, real carrier icons, selectable fares with a persisted traveler sidebar
+
+**Duplicate `fare-options?...` network calls.** The user's DevTools
+screenshot showed two identical requests per page load. Root cause: React
+Strict Mode (on by default in Next.js dev) intentionally double-invokes
+effects in development to surface side-effect bugs — the fetch itself
+isn't idempotent, so each invocation fired its own request. Fixed with a
+module-scoped request-dedup cache in `FareOptionsView.tsx`
+(`fetchFareOptionsDeduped`): concurrent/rapid calls for the same
+route+dates+passengers+itinerary key now share one in-flight promise for
+2 minutes, so Strict Mode's double-invocation (and quick back-and-forth
+navigation between fare-options and checkout) only ever hits the network
+once. This is a short-lived, same-tab guard layered on top of the
+backend's own longer-lived Redis cache from the previous entry, not a
+replacement for it.
+
+**Real Duffel carrier icons everywhere.** The collapsed itinerary
+dropdown's header badge was a hardcoded generic plane icon even when a
+real airline logo was available (`ItineraryAccordion` in
+`bookingFlowShared.tsx`). Extracted the logo-with-fallback logic that
+`ItinerarySegment` already had into a shared `CarrierBadge` component and
+used it in both places — the collapsed summary row now shows the actual
+airline's logo (Duffel's `carrier_logo_url`), falling back to a generic
+icon only for a carrier Duffel has no logo art for.
+
+**Fare-options sidebar rebuilt as a live, persisted summary.** Previously
+the sidebar only existed on checkout; fare-options was a flat list of
+fare cards with no running summary. Now:
+- Fare cards are selectable (not an immediate navigate-away) — clicking
+  one highlights it and updates a new sticky sidebar showing that exact
+  fare's brand, cabin, change/refund policy, and price, defaulting to
+  the cheapest fare so the sidebar is never empty.
+- A "Travelers" section in the sidebar shows a one-line summary (name
+  once entered, otherwise "N adults") with an **Edit** button opening a
+  modal with the full contact + per-passenger form.
+- That form is `TravelerDetailsForm`, extracted out of
+  `FlightCheckoutView.tsx` into `bookingFlowShared.tsx` so fare-options
+  and checkout share one implementation instead of two copies.
+- **Persistence**: a new `TravelerDraft` (`detailStorage.ts`,
+  sessionStorage-backed like the rest of this flow's state) is written on
+  every keystroke from BOTH fare-options' edit modal and checkout's form,
+  and read by both on mount. Filling in travelers on fare-options carries
+  straight through to checkout pre-filled; a page refresh, browser
+  back/forward, or closing and reopening the tab (same session) never
+  loses what was typed. Deliberately sessionStorage, not localStorage —
+  passport numbers/DOB shouldn't quietly outlive the search they were
+  entered for the way a traveler's name/email reasonably can.
+- "Continue to checkout" now requires a fare actually be selected (always
+  true once fares load, since one is auto-selected) before stashing it
+  and navigating — the fare carried to checkout is exactly the one shown
+  in the sidebar the traveler was just looking at.
+
+Verified: `tsc --noEmit` and `eslint` clean on every touched file; full
+backend suite (211) still passing (no backend changes this round);
+`/flights/fare-options` and `/flights/checkout` both render without
+errors against the running dev server.
+
+## 2026-10-16 (cont. 3) — Fare-options page speed (Redis caching) + included baggage/terminal info
+
+**Performance.** `get_fare_options` (3 parallel Duffel searches — economy/
+premium_economy/business — every single page load) was the actual source
+of the page's slowness, not the frontend. It's now wrapped in the same
+`search_cache.cached_search` Redis read-through cache `search_flights`
+already used — same safety model: TTL is capped at the soonest returned
+fare's own `expires_at` (`_soonest_expiry_ttl`, refactored out of the
+former `_flight_cache_ttl` so both share it), and `book_flight`'s own
+fresh revalidation (`_revalidate_flight_offer`) re-fetches the chosen
+offer from Duffel immediately before ever charging anyone regardless of
+whether its offer_id came from a cache hit — so this cannot produce an
+incorrect booking, only rarely a "this fare just expired" message instead
+of a successful one. Measured: **2.35s cold → 0.08s cached** for a repeat
+view of the same flight's fare options. Updated a code comment in
+flights.py that previously (and now incorrectly) promised fare-options
+was "always uncached" — it documents the real, still-safe behavior now.
+Also started the project's local Redis (`docker start trip-planner-redis`)
+which wasn't running, so this actually takes effect in dev.
+
+**More of Duffel's own offer data surfaced**, per the user's ask to go
+through what Duffel actually returns and not leave usable fields out:
+- `origin_terminal`/`destination_terminal` on each segment (Duffel: plain
+  strings like `"B"`/`"5"`, null where the airport has none) — shown
+  next to each departure/arrival in the itinerary detail.
+- `included_baggage` — the baggage allowance already INCLUDED in the fare
+  (Duffel's `segment.passengers[].baggages`: `{type, quantity}`), shown as
+  e.g. "1 checked bag, 1 carry-on included". Verified via Duffel's own
+  docs before implementing: Duffel does NOT return a weight figure for
+  this (only type+count), so no "x kg" is shown/invented, unlike the
+  Emirates reference screenshot's "2 x 23 kg" — that number isn't data
+  this API exposes. Kept clearly distinct from the pre-existing
+  `baggage_services` (purchasable EXTRA baggage, a different Duffel
+  concept entirely).
+- New test `test_search_flights_surfaces_terminals_and_included_baggage`;
+  existing exact-shape segment assertion updated for the two new fields.
+
+Verified: full backend suite (211 tests, 1 new) passing; `tsc --noEmit`
+and `eslint` clean on every touched frontend file; live backend
+round-trip confirms both the speedup and the new fields appearing in a
+real Duffel response.
+
+## 2026-10-16 (cont. 2) — Fare-options page: collapsible itinerary dropdowns, lowest-price badge
+
+Polish pass on the fare-options page layout, per the user comparing it
+to Emirates' own fare-comparison page: the full outbound/return
+itinerary cards (added in the previous entry) always rendered fully
+expanded, taking up most of the screen before any fare was even visible.
+
+- `bookingFlowShared.tsx`'s `ItineraryDetail` is now a dropdown/accordion
+  per leg (`ItineraryAccordion`) — collapsed to one line (route, times,
+  duration, stop count) by default, with only the outbound leg open on
+  load; clicking expands to the full per-segment breakdown (carrier,
+  flight number, aircraft). This was the explicit ask — a dropdown on
+  outbound/return showing flight details.
+- `FareOptionsView.tsx`'s fare cards now highlight the cheapest option
+  with a "Lowest price" badge and a brand-colored ring, and show "Total
+  for all travelers" above the price for clarity — comparison cues
+  Emirates' own page uses, adapted to this app's existing card layout
+  rather than rebuilding it as a side-by-side benefits table (a much
+  larger change not requested).
+
+Verified: `tsc --noEmit` and `eslint` clean; `/flights/fare-options`
+still renders without errors.
+
+## 2026-10-16 (cont.) — Merged flight details into fare options: booking is now 2 screens, not 3
+
+At the user's request to cut down on steps/screens without losing any
+required information or booking correctness: collapsed the separate
+"flight details" page into the fare-options page, since it was mostly
+re-showing the same itinerary the results list and the fare-options page
+already had.
+
+- Clicking a result now goes straight to `/flights/fare-options`
+  (`FlightsView.tsx`'s `onViewDetails`), not `/flights/details`.
+- `FareOptionsView.tsx` now renders the full per-segment itinerary
+  breakdown (carrier, flight number, aircraft, local times — everything
+  the old details page showed) above the fare cards, via a new shared
+  `ItineraryDetail` component in `bookingFlowShared.tsx`.
+- Deleted the now-unreferenced `/flights/details` route and
+  `FlightDetailsView.tsx` — nothing else pointed to them (confirmed via
+  `tsc --noEmit`, which reported no broken imports after removal).
+
+Booking is now: **Results → Fare options (flight detail + fare tiers) →
+Checkout (policies, pay-now/hold, contact, passengers, extras, payment —
+all still on one page, per the previous revert)**. Two screens to
+complete a booking after picking a flight, three counting the results
+list itself — nothing from the old details page was dropped, it moved
+up a level.
+
+Verified: `tsc --noEmit` and `eslint` clean; `/flights/details` now
+404s, `/flights/fare-options` and `/flights/checkout` still 200 and
+render without errors.
+
+## 2026-10-16 — Reverted the review-step split: back to Duffel's single-page checkout layout
+
+The previous entry's `Details → Review → Fare options → Checkout` split
+was tried at the user's request, but once seen live it diverged too far
+from the reference Duffel screenshot (which keeps policies, pay-now/hold,
+contact and full passenger details — including passport fields — all on
+one consolidated checkout page). Reverted to
+`Details → Fare options → Checkout`:
+
+- Deleted `/flights/review` and `FlightReviewView.tsx`.
+- `FlightDetailsView.tsx`'s "Book now" goes straight to `/flights/fare-options` again.
+- `FareOptionsView.tsx` reads `SelectedFlightDetail` directly again (no
+  intermediate draft) and stashes `{params, fare}` on fare selection.
+- `FlightCheckoutView.tsx` is back to the single full-page form: policy
+  cards, pay-now/hold toggle, contact details, full passenger forms
+  (including conditional passport fields), baggage extras, and the
+  fare/tax/total breakdown + pay button — all on one page, matching the
+  reference screenshot's layout.
+- `detailStorage.ts`'s `FlightReviewDraft`/`stashFlightReview`/
+  `readFlightReview` and `SelectedFareDetail`'s extra fields were
+  removed; `bookingFlowShared.tsx`'s step indicator is back to 4 steps
+  (Search/Results/Fare options/Checkout).
+- The shared extraction from that entry (`bookingFlowShared.tsx`,
+  `passengerForm.ts`) was kept — it was good cleanup independent of the
+  flow-order question, and `FlightCheckoutView.tsx` now imports from
+  those rather than duplicating the code inline again.
+
+Also fixed/clarified this round: `/flights/checkout` returning "Booking
+isn't available outside an agency's planner" is expected behavior, not a
+bug — booking requires an agency tenant context
+(`?agy=<slug>`, e.g. `sunshine-holidays`), since there's no "main agency"
+entity yet for direct platform-site bookings (tracked as a known gap from
+the earlier audit).
+
+Verified: `tsc --noEmit` and `eslint` clean on every touched file;
+`/flights/details`, `/flights/fare-options`, `/flights/checkout` all
+return 200, `/flights/review` now correctly 404s.
+
+## 2026-10-15 (cont. 6) — Reordered the flight booking flow: a review step now comes before fare selection
+
+At the user's explicit request, changed the booking flow from
+`Details → Fare options → Checkout` to `Details → Review → Fare options
+→ Checkout`:
+
+- **New `/flights/review` page** (`FlightReviewView.tsx`): right after
+  picking a flight, collects contact details, all passenger info, and
+  the pay-now/hold choice — evaluated against that flight's own default
+  fare (the one the results list already priced), not a separately
+  fetched tier. Stashed as a new `FlightReviewDraft`
+  (`detailStorage.ts`).
+- **Fare options** (`FareOptionsView.tsx`) now requires that draft to
+  exist (redirects back if it doesn't) and, once a tier is picked,
+  merges the draft's contact/passenger/pay-when choice into
+  `SelectedFareDetail` alongside the chosen fare.
+- **Checkout** (`FlightCheckoutView.tsx`) is now a final confirm-and-pay
+  step only — no more re-asking for contact/passenger details or the
+  pay-now/hold choice. It shows a read-only recap (with an "Edit
+  traveler details" link back to Review, which now also re-opens
+  pre-filled rather than blank), extras, the fare/tax/total breakdown,
+  and the pay button. One edge case handled explicitly: if the fare
+  tier chosen on the next step requires a passport but the *default*
+  fare reviewed earlier didn't, checkout surfaces a small inline
+  passport-only form for just that gap, rather than silently submitting
+  an incomplete booking request. The pay-now/hold choice is also
+  re-validated per the final fare (a pricier tier isn't guaranteed to
+  still support holding, even if the default fare did).
+- Shared UI (step indicator, policy cards, itinerary summary, baggage
+  extras) extracted out of `FlightCheckoutView.tsx` into
+  `bookingFlowShared.tsx`; passenger form types/helpers extracted into
+  `passengerForm.ts` — both now used by Review and Checkout alike
+  instead of being duplicated.
+
+Verified: `tsc --noEmit` and `eslint` clean on every touched file; all
+four routes (`/flights/details`, `/flights/review`,
+`/flights/fare-options`, `/flights/checkout`) return 200 and render
+without build/runtime errors against the running dev server.
+
+## 2026-10-15 (cont. 5) — Fix: fare-options/book_flight rejected real city-name searches with a 422
+
+Root cause of "unable to see the new checkout UI at all" — not a cache/HMR
+issue as first suspected. The search form stores whatever the traveler
+typed (e.g. `"Dubai (DXB)"`, up to 80 chars per `FlightsView.tsx`), and
+`get_fare_options`/`resolve_iata_code` already resolve that to an IATA
+code internally (`app/tools/flights.py:301-302`) — but
+`GET /flights/fare-options`'s `origin`/`destination` query params, and
+`FlightBookingRequest.origin`/`destination`, were both capped at
+`max_length=10`, rejecting the request with a 422
+("String should have at most 10 characters") before it ever reached that
+resolution step. Every other origin/destination field in `schemas.py`
+already used 80-200 chars — this pair was the one outlier. Raised both to
+80, matching the frontend's own cap. Verified with a live request
+(`origin=Dubai (DXB)` → 200, previously 422) and the full backend suite
+(210 passing).
+
+## 2026-10-15 (cont. 4) — Flight booking Phases 4-5 wrap-up: hold-payment, cancellations, baggage extras, and checkout UI parity
+
+Finishes the Duffel flight-booking task. Phases 1-3 (price revalidation,
+hold orders, Paddle as primary booking gateway, bookings dashboards,
+provider/markup/platform-fee split) are covered in the entry below.
+
+**Phase 4 — hold-payment completion, cancellations, real baggage extras.**
+- `POST /flights/holds/{order_request_id}/pay` — starts a checkout for the
+  amount stored when the hold was created (never recomputed client-side);
+  on completion, `pay_held_order_if_pending` calls Duffel's `POST
+  /air/payments` and marks the order `booked`.
+  `app/platform/booking_payments.py`'s `complete_flight_order_if_pending`
+  dispatches between this and the original instant-order path so both
+  Stripe and Paddle webhooks (plus the Paddle sync-fallback) share one
+  completion routine.
+- `POST /agency/bookings/{lead_id}/cancel/quote` and `.../cancel/confirm` —
+  a two-step flow. Quote re-fetches Duffel's cancellation quote
+  (`POST /air/order_cancellations`); confirm re-quotes immediately before
+  confirming (Duffel's quotes go stale fast), then issues a *proportional*
+  refund to whatever the traveler actually paid
+  (`refund_ratio = duffel_refund / original_provider_base`, applied to the
+  customer-facing amount which included agency markup) via
+  `paddle_gateway.refund_transaction`/`stripe_gateway.refund_payment`, and
+  writes a `reversed` ledger entry referencing the original `earned` row.
+  Confirm is gated to `require_agency_admin` (irreversible financial
+  action); quote only requires `require_agency_user`.
+- Real baggage extras: `GET /flights/offers/{offer_id}/extras` surfaces
+  Duffel's `return_available_services` (baggage only — seat selection is
+  not a capability Duffel exposes the same way and was never fabricated).
+  Selected bags are validated server-side against a *fresh* offer fetch
+  and folded into `provider_base` before markup/fee are computed, never
+  taken from client input.
+
+**Phase 5 — checkout UI brought in line with the reference screenshots.**
+`FlightCheckoutView.tsx` gained: a consumer-facing step indicator (Search →
+Results → Fare options → Checkout, deliberately not copying Duffel's own
+"Orders > New order" internal-tool breadcrumb onto a traveler page), a
+per-itinerary/per-segment "Selected flights" summary, a Fare / Fare taxes /
+Total breakdown using the new `base_price`/`tax_price` fields, an "Add
+extras" baggage picker (quantity steppers respecting each service's
+`maximum_quantity`, submitted as `selected_baggage`), and a "Pay now"
+button on the hold-confirmation screen wired to the new hold-payment
+endpoint. Added a Cancel-booking UI to `/agency/bookings` (quote-then-confirm
+modal, confirm button hidden for non-admins per the backend's role gate).
+
+Hotel real fulfillment remains deliberately out of scope for this round —
+Duffel Stays API access is still pending (see prior project notes); hotel
+bookings continue to run through the mock fallback until that access is
+granted, same as before this task started.
+
+Verified: full backend suite (210 tests) passing, `tsc --noEmit` and
+`eslint` clean on every touched frontend file, backend boots and serves
+`/health` after restart.
+
+## 2026-10-15 (cont. 3) — Flight booking Phases 2-3: bookings dashboards, and real agency markup + platform fee
+
+Continues directly from the previous entry's Phase 1 (price revalidation,
+hold orders, Paddle as primary booking gateway).
+
+**Phase 2 — bookings dashboards (agency + admin).** Previously, a real
+booking was only visible as fields on a lead record — no dedicated list,
+no financial reporting. Added:
+- `repo.list_agency_bookings`/`list_all_bookings` — a "booking" is a lead
+  whose `source` is a direct-purchase flow (`flight_booking`/
+  `flight_booking_hold`/`hotel_booking`) or manually marked `status='booked'`,
+  LEFT JOIN LATERAL'd to its most recent `flight_order_requests` row (a
+  hotel booking or a hand-marked one has none — shows as null, not an error).
+  A computed `booking_status` (`pending`/`on_hold`/`booked`/`failed`) folds
+  together the lead's own payment status and the Duffel order's lifecycle
+  into one filterable column.
+- Routes: `GET /agency/bookings[/{id}][/totals]`, `GET /admin/bookings[/totals]`
+  (admin: cross-agency, `agency_id` optional filter, same convention as
+  the existing admin leads list).
+- Pages: `/agency/bookings`, `/admin/bookings` — search/filter/paginate,
+  by-currency financial totals (never summed across currencies), a
+  booking-reference/hold-deadline column. Added to both dashboards' nav.
+
+**Phase 3 — separating provider price, agency markup, and platform fee.**
+The single most consequential gap: a traveler was being charged *exactly*
+the Duffel price, no markup at all — the business model's actual revenue
+mechanism didn't exist yet. Implemented `app/platform/booking_pricing.py`,
+a pure, single authoritative pricing function:
+- `provider_base` — the real Duffel/airline price, the ONLY amount ever
+  sent to Duffel (`create_order`'s `payments`, `pay_for_held_order`).
+- `agency_markup` — a percentage of `provider_base` (`agencies.booking_markup_bps`,
+  new column; null = platform default), always clamped server-side to
+  `[booking_markup_min_bps, booking_markup_max_bps]` (3%-10%) regardless
+  of what's stored.
+- `platform_fee` — `booking_platform_fee_bps` (1%) of `provider_base`
+  specifically (not the customer-facing total, not the agency markup) —
+  chosen and documented explicitly since the repo had no existing rule to
+  follow here.
+- `customer_facing = provider_base + agency_markup` — what Stripe/Paddle
+  actually charges.
+- `book_flight`/`_hold_flight_offer` now compute this quote right after
+  revalidating the offer, charge `customer_facing`, and pass `provider_base`
+  through to the Duffel order exactly as before.
+- New `booking_ledger_entries` table — an auditable, append-only ledger
+  (never edited/deleted; a refund will write a separate `reversed` row
+  referencing the original). Written only once a Duffel order is
+  genuinely confirmed (`booking_payments.create_duffel_order_if_pending`'s
+  success path) — a payment that clears but whose order creation then
+  fails has nothing to take a margin on, so no entry is written for it.
+- **Caught and fixed before shipping**: the fare-options/checkout pages
+  were still displaying the raw provider price while the backend would
+  charge the marked-up customer-facing one — a traveler would see one
+  number and be charged a different, higher one at checkout. Fixed by
+  having `/flights/fare-options` and the 409 "price changed" response
+  both surface a separate `customer_price` alongside the provider
+  `price` (the latter stays what revalidation/the Duffel order use
+  internally), and updating `FareOptionsView`/`FlightCheckoutView` to
+  always display `customer_price`.
+- `booking_markup_bps` is super-admin-only (`AdminAgencyUpdate`), same
+  convention as `refund_eligible`/`enabled_features` in this codebase —
+  not agency-self-service, even though the server-side clamp makes that
+  safe either way. No dedicated admin UI input yet (settable via the
+  existing generic agency-update API) — flagged as a small follow-up.
+- 7 new unit tests (`tests/test_booking_pricing.py`) — markup clamping
+  (both directions), the platform fee staying pinned to provider_base
+  regardless of markup, rounding. Full suite: 207/207 passing.
+
+**Explicitly still deferred** (Phase 4/5, not started this entry):
+completing a *held* booking's payment (holding is implemented; there's no
+"pay off this hold" checkout flow yet — `pay_for_held_order` the Duffel
+tool call exists, unused by any route), cancelling/refunding an actual
+Duffel order (Stripe/Paddle money refund exists; nothing voids the PNR
+or writes a `reversed` ledger entry yet), hotel real-order fulfillment
+and its own markup (hotels have no Duffel order step at all), baggage/
+seat extras, and a dedicated admin UI for `booking_markup_bps`.
+
+## 2026-10-15 (cont. 2) — Phase 1 recap (gateway-field bug fix + Paddle sandbox credentials)
+
+Two follow-ups right after Phase 1 shipped: a self-caught bug where the
+frontend read `payment_gateway.primary` (the agency-SaaS-billing gateway
+toggle) instead of the new `payment_gateway.booking_gateway` for
+deciding how to checkout a real flight/hotel purchase — both happened to
+be "paddle" so it worked by coincidence, not correctness, fixed by
+exposing `booking_gateway` explicitly. And: `PADDLE_WEBHOOK_SECRET` was
+blank in `.env`, meaning the webhook route 404s — added a "sync right
+after the browser reports completion" fallback
+(`paddle_gateway.sync_lead_booking_transaction`, `POST
+/bookings/sync-paddle`) so a Paddle booking can still be confirmed
+without a configured webhook or a publicly-reachable server, same
+pattern the existing agency-billing invoice flow already used.
+
+---
+
+## 2026-10-15 (cont.) — Flight booking Phase 1: server-side price revalidation, hold orders, Paddle as the primary booking-payment gateway
+
+Scoped from a much larger spec (full booking lifecycle: fare selection
+through payment, Duffel orders, agency/admin dashboards, commission
+ledger, refunds, notifications). An audit found this was NOT greenfield
+— flight search, fare-tier selection (`get_fare_options`, already wired
+to a real route+page), Stripe-funded real Duffel order creation
+(`flights.create_order`, webhook-driven via `flight_order_requests`),
+and failure alerting all already existed and worked. Implemented Phase 1
+only — the correctness/security fixes to that existing live path, plus
+the explicit Paddle-primary directive — and stopped there rather than
+attempting the full spec unverified in one pass; see the chat for the
+full gap list against the rest of the spec (dashboards, commission
+ledger, extras, cancellation/refund-of-order workflow, hotel
+fulfillment).
+
+**Server-side price/offer revalidation (was trusting the client).**
+`book_flight` previously charged whatever `total_amount` the client
+submitted — the docstring claimed otherwise but the code never actually
+re-checked it. Added `flights.get_offer()` (`GET /air/offers/:id`,
+confirmed against Duffel's own docs) and a `_revalidate_flight_offer`
+step that re-fetches the offer before any payment starts: 410 if it's
+gone/expired, 409 (with the live price, for the frontend's "price
+changed, confirm?" prompt) if it moved beyond
+`settings.booking_price_tolerance_bps`, 422 if the (now-current) offer
+requires passport details the traveler didn't provide. The ACTUAL
+charge now always uses the freshly-revalidated price, never the raw
+client value.
+
+**Hold orders — real, not fabricated.** Verified against Duffel's
+"Holding Orders and Paying Later" docs that this is a genuine per-offer
+capability (`payment_requirements.requires_instant_payment`), not
+something to build generically. Added `requires_instant_payment`/
+`payment_required_by` to the transformed offer shape, `create_order`'s
+`order_type` param (`hold` sends no `payments` array at all — nothing is
+charged), and `pay_for_held_order()` (`POST /air/payments`) for the
+pay-later step. `book_flight(hold=true)` is rejected with a clear 422 if
+the specific offer doesn't support it — never silently downgraded or
+silently granted.
+
+**Paddle as the primary traveler-booking gateway.** Per explicit
+instruction: Paddle collects real-money flight/hotel payments now
+(`settings.booking_payment_gateway`, default `"paddle"`); Stripe stays
+fully implemented in parallel as the documented future switch-over —
+flipping that one setting is the whole migration. Added
+`paddle_gateway.create_lead_booking_transaction` (mirrors
+`stripe_gateway.create_lead_booking_checkout_session`), Paddle webhook
+handling for `custom_data.booking_lead_id` (routers/paddle_webhook.py),
+and factored the "apply a cleared booking payment" logic (mark lead
+booked, create the real Duffel order, send confirmations) out of
+stripe_webhook.py into a new shared `app/platform/booking_payments.py`
+so both gateways' webhooks call the same code, not a duplicate. Frontend:
+Paddle's inline checkout overlay (`lib/paddle.ts`, extended to report
+`booking_lead_id` alongside the existing `invoice_id` case) is used
+instead of a redirect when Paddle is primary, in both `FlightCheckoutView`
+and the shared `BookingModal` (hotels) — falling back to Paddle's own
+hosted checkout link if the overlay script hasn't loaded yet.
+
+**Schema**: `flight_order_requests` gained `payment_gateway`,
+`paddle_transaction_id`, `order_type`, `hold_expires_at`, and a
+`revalidated_amount/currency/at` audit trail (proving the charged price
+was actually re-checked against Duffel, not just trusted from the
+client) — `stripe_checkout_session_id` is now nullable (a hold has
+neither reference). `leads.payment_collected_by` gained
+`'platform_paddle'` alongside `'platform_stripe'`, plus a
+`paddle_transaction_id` column.
+
+**Checkout UI** (`FlightCheckoutView.tsx`) rewritten to match the
+provided Duffel screenshots: order change/refund policy cards, a
+"Paying now, or later?" toggle (hold disabled with an explanation when
+the offer doesn't support it), and a price-changed confirmation banner.
+Proposals-page button-layout fix is the entry above this one.
+
+**Tests**: 7 new respx-mocked tests (`tests/test_duffel.py`) —
+`get_offer` revalidation (price moved, 404→None, non-404 reraises),
+`create_order` instant-vs-hold payload shape, `pay_for_held_order`, and
+`requires_instant_payment` surfaced through search. Full suite:
+200/200 passing (193 pre-existing + 7 new).
+
+**Explicitly deferred, not forgotten** — see the chat for the full
+accounting: agency/admin bookings dashboards, the separate agency-markup
++ platform-fee ledger (today's commission stays the existing flat global
+`booking_commission_bps`), hotel real-order fulfillment (still
+payment-only), baggage/seat extras, and a Duffel-order-level
+cancellation/refund workflow (Stripe/Paddle refund already exists;
+nothing cancels the airline PNR itself yet).
+
+## 2026-10-15 — Proposals page header layout fix + return-flight support everywhere a flight is shown
+
+**Layout bug.** The Proposals page header had 3 action buttons crammed
+together, one wrapping its own label text across 3 lines inside a
+squeezed pill. Root cause: `<Link href=...><Button>...</Button></Link>`
+— the `Button` component has `shrink-0` on the `<button>` itself, but the
+`<a>` Next's `Link` renders around it had no such sizing, so when three
+buttons competed for space in one flex row, that unstyled anchor (not the
+button inside it) was what got compressed by the flex layout, wrapping
+its text mid-word. Fixed by adding `shrink-0` to each `Link` wrapper and
+`flex-wrap` to the actions row, plus clearer, shorter button labels so
+each one's purpose is unambiguous: "AI Proposal Chat" (the live
+conversational generator), "Generate for a Lead" (from a lead's existing
+search), "New Custom Proposal" (the manual block-based editor) — each
+also carries a `title` tooltip spelling out what it does.
+
+**Return flights.** `SelectedFlightCard` (the live AI search/approval
+flow) already rendered every itinerary a round-trip search returned, so
+that path was never missing the return leg. The gap was everywhere a
+flight gets converted down to a flat, one-way-shaped record for storage:
+`trip_plans._flight_to_detail` (the adapter used both when an AI-drafted
+proposal tier is saved as a trip plan, and by the one-shot "Generate with
+AI" trip-plan path) only ever read `itineraries[0]` — the outbound leg —
+and had nowhere to put a return leg even if it had read it, since
+`TripPlanFlightDetail` had no fields for one.
+
+- `TripPlanFlightDetail` (schemas.py + the matching TS interface) gained
+  optional `return_airline`/`return_flight_number`/`return_departure`/
+  `return_arrival`/`return_depart_at`/`return_arrive_at` fields — blank
+  for a one-way flight, same convention as every other optional field
+  there.
+- `_flight_to_detail` now also extracts `itineraries[1]`'s first segment
+  into those fields when a round-trip search result has one.
+- `build_proposal_pdf`'s flight section (still working with the raw
+  multi-itinerary shape, not the flat one) now also renders a return
+  route/departs/arrives/flight-number if the tier's flight has a second
+  itinerary.
+- `build_trip_plan_pdf`'s flight section renders the new flat
+  `return_*` fields when present.
+- `TripPlanEditor.tsx`'s manual flight form gained a "Round trip — add a
+  return flight" toggle revealing the same return fields, so an agency
+  can fill one in by hand for a hand-typed/custom trip plan — unchecking
+  it clears any previously-entered return data rather than just hiding
+  it, so a plan never silently keeps stale return-flight info underneath.
+- The public `/tp/{token}` share page renders the return leg (airline +
+  route) under the outbound flight when present.
+- Custom proposals (`CustomProposalEditor`) were deliberately left as-is
+  — they have no structured flight field at all (free-form text/image/
+  link blocks by design), so an agency can already type return-flight
+  details into any text block; adding a dedicated structured field there
+  would be a different, larger architectural change than what was asked.
+
+## 2026-10-14 (cont. 19) — Shareable links now use the platform's canonical base URL, not whatever host the browser is on
+
+Every "Copy share link" button across the dashboard (trip plans,
+proposals, custom proposals, the embed widget snippet, admin's agency
+direct link, team/agency invite links) built its URL from
+`window.location.origin` — the host the admin's *own browser* currently
+happens to be on. That's fine as long as the dashboard is only ever
+reached through the one real public domain, but breaks silently the
+moment it's reached through anything else — a local dev tunnel, a
+staging reverse proxy, an internal/alternate hostname — at which point a
+copied link embeds that wrong host instead of the real one, and looks
+completely fine to whoever copied it until the recipient tries to open
+it.
+
+There's already a canonical base URL meant for exactly this
+(`NEXT_PUBLIC_SITE_URL`, used by `layout.tsx`/`robots.ts`/`sitemap.ts` for
+canonical page URLs) — it just wasn't used for any of these share links.
+Added a small shared helper, `frontend/src/lib/siteUrl.ts`'s
+`getSiteUrl()` (reads `NEXT_PUBLIC_SITE_URL`, falls back to
+`window.location.origin` only if that's somehow unset), and switched
+every share-link builder found via a full `window.location.origin` grep
+to use it: `trip-plans/page.tsx`, `proposals/page.tsx`,
+`CustomProposalEditor.tsx`, `TripPlanEditor.tsx`, `ProposalTierCard.tsx`
+(copy-link + the embed snippet's own `<script src>`,
+`EmbedSection.tsx`), admin's agency direct link (`SideCards.tsx`), and
+the team/agency invite sign-in links (`AddMemberModal.tsx`,
+`CreateAgencyModal.tsx`). Left the public marketing landing page's own
+embed-snippet preview (`portal/marketing/hooks.ts`'s `useOrigin`)
+untouched — that's rendered on the public marketing site itself, where
+the current origin genuinely is the real domain, a different context
+from the agency dashboard. Backend email templates were already
+consistent (`settings.frontend_base_url`), so no backend change was
+needed — this was purely a frontend-side inconsistency.
+
+## 2026-10-14 (cont. 18) — Lead WhatsApp panel's proposals brought up to the same bar as the Proposals page
+
+User asked two things: (1) whether the flight-airline PDF fix was also
+live for "Generate proposals" under a lead's WhatsApp panel
+(`LeadDrawer.tsx`), and (2) to bring that panel's own proposal UI up to
+parity (preview as PDF, copy share link, etc).
+
+On (1): yes, already fixed, no extra work needed — `LeadDrawer.tsx`'s
+"Generate proposals"/"Send as link" calls the same `send_lead_proposal`/
+`send_all_lead_proposals` routes, which call the exact same
+`proposal_pdf.build_proposal_pdf` function fixed in the previous flight-
+PDF entry. Confirmed via `DUFFEL_API_KEY=duffel_test_...` in `.env` — a
+real (sandbox) Duffel API key, not a locally-faked search; "Duffel
+Airways" in the earlier screenshot is literally Duffel's own canonical
+test-mode placeholder airline, confirming real API calls are happening,
+just against their test environment rather than live production
+inventory. Hotels separately still fall back to mock data pending Duffel
+Stays API approval (a known, already-tracked, unrelated limitation).
+
+On (2): `LeadDrawer.tsx`'s proposal section had its own duplicated,
+older tier-card markup (flight/hotel "included" badges but no real
+preview) and a bespoke `ProposalPreviewModal` with a *different*, more
+primitive flight/hotel reader than today's shared one — it read
+`flight.airline`/`flight.carrier` directly, the exact same dead-field-
+name bug just fixed in the PDF builder, just duplicated client-side.
+Replaced the whole block with the shared `ProposalTierCard` (same
+component the Proposals page's lead-picker modal and live proposal
+planner already use) and deleted the bespoke preview modal entirely —
+this lead panel now has the same real PDF preview and "Save as trip
+plan" → "Copy share link" flow as everywhere else, via the new
+`POST /agency/leads/{lead_id}/proposals/save` route from the previous
+entry (no further backend work needed, it already supported this exact
+use case).
+
+## 2026-10-14 (cont. 17) — Proposals get the same "Copy share link" trip plans already have
+
+Trip plans already have both a PDF preview and a "Copy share link"
+button (`/tp/{share_token}`, a public no-auth page); proposals only had
+the PDF preview from the previous entry. Since a saved proposal tier
+already *is* a `trip_plans` row under the hood (source='ai_chat'), it
+already has its own `share_token` and public page — the gap was just
+that nothing surfaced it:
+- The lead-picker generator (`AiProposalGeneratorModal`) never had a
+  "Save as trip plan" action at all — only Email/WhatsApp send, so there
+  was nothing to link to. Added it, via a new route
+  `POST /agency/leads/{lead_id}/proposals/save` (looks up the lead's own
+  stored trip_request server-side, same lookup `generate_lead_proposals`
+  already does, so the frontend doesn't need to carry it).
+- Factored the previous entry's `save_proposal_tier_from_planner` body
+  into a shared `_save_proposal_tier_as_trip_plan` helper, used by both
+  that route and the new lead-based one — same conversion either way,
+  just a different source for `trip_request`.
+- `ProposalTierCard` (shared by the lead-picker modal, the live proposal
+  planner's approval card) gained a `savedShareToken` prop — once a tier
+  is saved, it shows a "Copy share link" button (same `/tp/{token}`
+  pattern as My Trip Plans' own row) right next to "Preview PDF".
+
+## 2026-10-14 (cont. 16) — Fixed: proposal PDF showed blank "Airline: --" for every AI-drafted flight
+
+Found via the new PDF-preview feature from the previous entry — the
+preview surfaced a pre-existing bug nothing had rendered visibly before.
+`proposal_pdf.build_proposal_pdf`'s flight section read
+`flight.get("airline")`/`flight.get("departure_time")` directly, but a
+proposal tier's `flight` is the same labeled-option shape used
+everywhere else in the app (`label_all_flight_options`) — carrier name,
+departure/arrival time and flight number live on the first segment of
+the first itinerary (`flight["itineraries"][0]["segments"][0]`), not as
+flat top-level keys (that flat shape is only what a *saved* trip plan's
+`TripPlanFlightDetail` stores, a different code path). Every AI-drafted
+flight was rendering "Airline: --" with no departure/arrival, regardless
+of which provider returned the data (real Duffel data or the mock
+fallback) — fixed by extracting from the first segment, same pattern
+`trip_plans._flight_to_detail` already uses. Hotel section was never
+affected — hotel option dicts stay flat.
+
+## 2026-10-14 (cont. 15) — Proposal-generator modal polish: real lead contact info, PDF preview, brand scrollbar
+
+Follow-up fixes from screenshot feedback on the lead-picker generator:
+- The lead `<Select>` only showed names — indistinguishable when two leads
+  share a name. Options now read "Name — email or phone", and picking a
+  lead shows its email/phone/last destination in a small info row below
+  the picker (previously invisible until you opened a send modal).
+- "View details" was just an inline flight/hotel/itinerary expand — not
+  what a traveler would actually receive. Added a real "Preview PDF"
+  button (`ProposalTierCard`, shared by both the lead-picker modal and
+  the live proposal planner's approval card) that renders and opens the
+  *exact* PDF that sending would produce — new route
+  `POST /agency/proposals/preview-pdf` reuses `proposal_pdf.build_proposal_pdf`
+  directly (no persistence, same payload shape as the send routes), same
+  blob-fetch-and-`window.open` pattern as `customProposals.previewPdf`/
+  `tripPlans.pdf`.
+- The modal's native scrollbar didn't match the app's theme. Added the
+  app's existing `.scrollbar-brand` utility class (already used
+  elsewhere, just never applied to the shared `Modal` component's
+  scrollable body) — fixes it for every modal in the app, not just this one.
+
+## 2026-10-14 (cont. 14) — Live "proposal planner" chat: 3 priced tiers from a real conversational search
+
+The lead-picker generator from the previous entry only works off a lead's
+*existing* search — the user asked for a fully conversational flow like
+the agency's "Chat with AI planner", but drafting 2-3 priced proposal
+tiers instead of saving one trip plan.
+
+Reused as much of the existing architecture as possible rather than
+forking it:
+- Same thread/turn API (`agencyApi.aiPlanner`), same LangGraph engine,
+  same `is_agency_internal`/`internal=True` flags — the conversational
+  search itself is identical to the trip-plan chat, so no backend chat
+  infra changed at all.
+- `AgencyAiPlannerChat.tsx` gained a `variant: "trip-plan" | "proposal"`
+  prop (default `"trip-plan"`, fully backward compatible). In "proposal"
+  mode, the approval step's "Save to Trip Plans" action is swapped for
+  "Generate 3 proposals" (`AgencyApprovalCard.tsx` gained a matching
+  `mode` prop) — pulls `all_flight_options`/`all_hotel_options` straight
+  off the interrupt payload already in hand client-side, so generating
+  tiers needs no DB lookup or re-search.
+- New route `POST /agency/proposals/from-planner` — added
+  `proposals.generate_proposals_from_labeled_options` (a sibling to the
+  existing `generate_proposals`, refactored to share one
+  `_generate_priced_tiers` body) that takes already-labeled option lists
+  instead of a raw `flights_result`/`hotels_result` dict, since the
+  frontend already has the labeled lists and there's no lead/DB row
+  behind this conversation to re-fetch them from.
+- **Save, reusing Trip Plans wholesale** — rather than inventing a new
+  persisted "proposal" entity (the `trip_plans` table only holds one
+  flight/hotel/price per row, no tiers), each saved tier becomes its own
+  `trip_plans` row (`source='ai_chat'`). New route
+  `POST /agency/proposals/from-planner/save` calls the *exact same*
+  `trip_plans.trip_plan_fields_from_planner` + `repo.create_trip_plan`
+  pipeline `POST /trip-plans/from-planner` already uses, just overriding
+  the generically-derived title/summary/price with the tier's own
+  authoritative (LLM-written, already-priced) ones. This means sending a
+  saved proposal by email or WhatsApp needed zero new code — it's the
+  same per-plan action "My trip plans" already has.
+- New page `/agency/proposals/planner`, a "Live proposal planner" button
+  on the Proposals page page header (alongside the lead-picker's renamed
+  "Generate from a lead" button — kept both, since one drafts from a
+  lead's past search and the other runs a fresh live one).
+- Extracted `ProposalTierCard` (price/pitch/expandable flight-hotel-
+  itinerary preview, caller-supplied actions slot) out of the previous
+  entry's `AiProposalGeneratorModal` so both places render a tier
+  identically instead of duplicating that block a third time.
+
+## 2026-10-14 (cont. 13) — Proposals page: search/sort/pagination parity, plus a live AI proposal generator
+
+**Parity fix.** The Proposals page's two tabs were inconsistent with the
+Trip Plans page's established pattern: "My proposals" had its own local
+search/sort state (`PAGE_SIZE=20`, no inline row with the tab switcher),
+and "Sent (AI-generated)" had no search/sort at all. Lifted both tabs'
+search/sort state to the page, put them inline next to the `Tabs`
+switcher (same `flex flex-col lg:flex-row` row as trip-plans), and
+dropped `PAGE_SIZE` to 5 to match. Added `search`/`sort` support to
+`GET /agency/proposals` and `repo.list_sent_proposals` (title/destination/
+lead-name search; recent/oldest/price_high/price_low/destination sort) —
+the same `conditions`/`values` pattern already used by
+`list_agency_generated_trip_searches`.
+
+**New feature: a live AI proposal generator on the Proposals page
+itself.** Previously, the AI-drafted (budget/comfort/premium) proposal
+flow only existed buried inside a lead's WhatsApp panel
+(`LeadDrawer.tsx`), and only ever sent over WhatsApp — reused as-is from
+`proposals.generate_proposals`/`send_lead_proposal`/`send_all_lead_proposals`,
+no backend change needed for generation itself. Added:
+- A "Generate AI proposal" button in the Proposals page header, opening
+  `AiProposalGeneratorModal` — pick a lead with a completed search, draft
+  tiers, and get a richer preview than the WhatsApp panel ever had: real
+  flight/hotel cards (`SelectedFlightCard`/`SelectedHotelCard`, the same
+  components the traveler-facing approval screen uses) instead of plain
+  text, plus the day-by-day itinerary inline.
+- A new email channel for these proposals, which never existed before
+  (`POST /agency/leads/{id}/proposals/send-email`, `ProposalSendEmail`
+  schema) — reuses `proposal_pdf.build_proposal_pdf` and the existing
+  `proposal_sent_html` email template verbatim.
+- `sent_proposals` gained `channel` (`email`/`whatsapp`, default
+  `'whatsapp'` for existing rows) and `sent_to` columns, so "Sent
+  (AI-generated)" now shows which channel and address/number every send
+  actually went to — all three send routes (WhatsApp single, WhatsApp
+  send-all, new email) now log it.
+
+**Correctness catch during review:** the WhatsApp send route has no
+recipient override — it always sends into the lead's own WhatsApp
+conversation (`_ensure_whatsapp_conversation`), unlike the email route
+which does accept an override address. Initially wired both channels
+through the same reusable `SendModal` (free-text recipient picker); for
+WhatsApp that would have silently ignored whatever the agency typed in
+the box while looking like it was honored. Fixed by only using
+`SendModal` for email (where overriding genuinely works) and sending
+WhatsApp directly to the selected lead with no picker, matching what the
+backend can actually do.
+
+## 2026-10-14 (cont. 12) — Closed the remaining lead-link gap: flight/hotel selection interrupts now carry trip_search_id too
+
+Follow-up to the previous entry's caveat. Turned out smaller than it
+first looked: clarify interrupts genuinely have no `trip_search_id` yet
+(nothing's been extracted to search for at that point), so the only real
+gap was flight_selection/hotel_selection — and those already had
+`trip_search_id` available server-side (`values.get("trip_search_id")`
+in `app/agents/runner.py`), it just never made it into the yielded "final"
+event or the saved message metadata. Added it to both (one line each) —
+no interrupt-payload schema change needed in `app/agents/selection.py`
+at all.
+
+`ChatWindow.tsx`'s auto-link check (added moments earlier) already reads
+`final.trip_search_id` first, so it picks this up for free. Verified
+live: a fresh turn landing on `flight_selection` now returns
+`trip_search_id` at the top level (previously only "approval"/
+"completed" turns had it). Full 193-test backend suite green; frontend
+type-checked and linted clean.
+
+---
+
+## 2026-10-14 (cont. 11) — Closing the "no contact info" gap: the 15-second popup now actually creates a lead
+
+Following up on the "many generated trip searches have no lead at all"
+finding from the follow-up feature: the user pointed out the site already
+asks for name/email/phone 15 seconds into a visit (`RequireLeadInfo.tsx`,
+`POPUP_DELAY_MS = 15_000`) and remembers it via localStorage so the
+traveler isn't asked again. **Verified against the live code rather than
+assuming this already closed the gap** — it didn't: `RequireLeadInfo`'s
+submit handler only ever calls `setStoredLeadInfo(info)`, a plain
+`localStorage.setItem` with zero backend call. It unlocks the gated page
+and pre-fills later modals, but creates no `leads` row and links nothing
+to any `trip_search_id`. The only code that ever did that was
+`ApprovalCard.handleLeadSubmit`, still gated behind the traveler reaching
+an approved itinerary and clicking Book/Enquire — so a visitor who filled
+in the 15-second popup, then quietly browsed or abandoned before
+Book/Enquire, still left every trip_search with no lead at all.
+
+Fixed in `ChatWindow.tsx` (not a new backend endpoint — the existing
+`POST /api/leads` → `upsert_lead` + `link_lead_to_search` already does
+exactly what's needed, including the anti-abuse ownership check): the
+moment a turn's response carries a real `trip_search_id` — either the
+top-level field on a completed turn, or nested in an "approval"
+interrupt's own payload, the two shapes that actually reach the frontend
+today — and complete contact info is already sitting in localStorage
+(from the 15-second popup, or an earlier download), it silently calls
+`submitLead` in the background and remembers that search_id so it's
+never retried redundantly. Also checked on loading an existing
+conversation (`getMessages` on mount), since contact info can be saved
+*after* a thread's last turn already happened. Failures are swallowed —
+same "a lead-persistence hiccup shouldn't look like a failure" convention
+`ApprovalCard` already uses — since the chat turn itself already
+succeeded either way.
+
+This doesn't reach every trip_search (clarify/flight_selection/
+hotel_selection interrupts don't carry a trip_search_id to the frontend
+at all today, so an abandonment before reaching "approval" still leaves
+no lead — a real remaining gap, just a smaller one, and fixing it fully
+would mean threading trip_search_id through every interrupt type, out of
+scope for this pass), but it now closes the gap for every trip that
+reaches an itinerary — the single largest bucket of "no lead" rows.
+
+Frontend type-checked and linted clean; backend untouched so the full
+193-test suite stays green as-is.
+
+---
+
+## 2026-10-14 (cont. 10) — Agency's own planner usage no longer counted as a visitor; AI planner chat now translates
+
+**Investigated before changing anything**, since the user flagged this as
+a "technicality" to get right: could an agency admin using either the
+internal AI chat planner or the public website widget ever get
+miscategorized as a "lead"? Confirmed clean — a `leads` row is only ever
+created via an explicit `POST /api/leads` submission (the lead-capture
+modal) or an inbound WhatsApp message; the graph/runner never creates one
+on its own, so the internal planner was never at risk there. (Separately
+flagged, not fixed: an agency testing their own connected WhatsApp number
+*would* become a "lead" on their first inbound message — that's a
+pre-existing WhatsApp behavior, not something this session touches, and
+there's no reliable way to tell "agency staff testing" from a real
+customer there without a new explicit allowlist.)
+
+What *was* real: an agency's own internal AI chat planner sessions were
+indistinguishable from genuine website traffic once recorded — they'd
+show up as a phantom row in the Visitors tab, in the agency's "Top
+destinations" stat, and (worse) directly in the "Generated via website"
+trip-plans tab, since that query just joins `trip_searches` to any
+thread for the agency with no visitor-vs-admin distinction at all.
+
+Fixed with a new `threads.is_agency_internal` column, set `TRUE` only by
+`routers/agency_planner.py`'s own thread creation:
+- `app/agents/runner.py`'s `run_turn`/`astream_turn` gained an `internal`
+  flag that no-ops `_record_event_best_effort` entirely for these turns —
+  credits still charge the real cost (same paid search either way), but
+  no `activity_events` row is ever written, which is the only thing the
+  Visitors tab reads from — so there's nothing downstream left to filter.
+- `repo.list_agency_generated_trip_searches` / `get_agency_trip_search`
+  and `analytics._top_destinations` now explicitly exclude
+  `is_agency_internal` threads, for the one place (trip_searches itself)
+  that still gets written regardless (the graph's own worker nodes create
+  it as part of normal operation, flag or no flag).
+
+Verified live: ran two full agency-planner conversations end to end —
+the "Generated via website" total stayed at 55 both before and after, and
+the Visitors count for the day stayed at 2 after both sessions. Full
+193-test backend suite green.
+
+**Arabic translation**: the new AI chat planner was shipped with every
+string hardcoded in English, so switching to Arabic only partially
+translated it (the reused pieces — ClarifyPrompt, the flight/hotel
+selection cards, ItineraryView — already called `t(...)`; my own new
+wrapper code didn't), on top of the whole page flipping to `dir="rtl"` —
+producing exactly the mixed broken-looking result reported. Wired both
+new files (`AgencyAiPlannerChat.tsx`, `AgencyApprovalCard.tsx`) through
+`useLanguage()`, reusing already-existing `chat.*`/`approval.*`/
+`common.*` keys wherever the phrasing already matched (the client
+widget's own "Where shall we plan your trip?", suggestion chips, "Pick a
+different flight/hotel", revise placeholder, Send/Cancel, etc.), and
+adding a small new `agencyPlanner.*` namespace (EN + AR) for the handful
+of genuinely new strings (the header title/subtitle, "Save to Trip
+Plans", save/skip/revise status lines).
+
+Also audited the rest of the agency dashboard, since the user asked
+specifically: roughly half of it (8 of 16 `agency/*` pages, including the
+*entire* trip-plans and proposals areas — most of it built earlier this
+session) has zero `useLanguage()`/`t()` calls at all, while leads,
+billing, settings, team, packages, visitors, and overview are already
+properly translated. That's a real, much larger gap than just the
+planner — flagged to the user as a separate decision on how much of it to
+tackle now, rather than guessed at silently.
+
+---
+
+## 2026-10-14 (cont. 9) — Follow up with travelers on their drafted/completed website-generated trips
+
+An agency can now reach out — by email or WhatsApp — about any trip a
+visitor has planned (or started planning) on the "Generated via website"
+tab, whether it's still `awaiting_human` (the visitor never finished) or
+`completed`.
+
+- New `trip_search_followups` log table (agency_id, trip_search_id,
+  channel, sent_to, sent_by, created_at) — every send is recorded, and
+  `list_agency_generated_trip_searches` now aggregates each row's own
+  `followups_total`/`followups_email`/`followups_whatsapp`/
+  `last_followup_at` via a `LEFT JOIN LATERAL`, shown on the row as
+  "Followed up 2× (1 email, 1 WhatsApp) · 3h ago".
+- New `POST /agency/trip-plans/generated/{id}/follow-up` — falls back to
+  the linked lead's own email/phone when the agency doesn't type an
+  override (many of these searches have no lead at all; a lead is only
+  captured at PDF-download time), 422s when neither exists. The message
+  itself just invites the traveler back to the agency's own planner link
+  (`?agency=<public_key>`, the same pattern every other "continue
+  planning" link in this app already uses) — there's no PDF/share link
+  for an in-progress search the way a finished trip plan has one.
+- **Investigated before building anything**, since the request explicitly
+  asked for it: does a visitor deleting their thread actually remove the
+  underlying `trip_searches` row, or leave it (and would a new follow-up
+  log table then need manual cleanup for it)? Confirmed via
+  `repository.delete_thread`'s own docstring and the FK chain
+  (`trip_searches.thread_id REFERENCES threads(id) ON DELETE CASCADE`):
+  deleting a thread already hard-deletes every trip_searches row for it —
+  nothing is retained, by design, already. Giving the new
+  `trip_search_followups.trip_search_id` the same `ON DELETE CASCADE`
+  means a deleted search's follow-up log vanishes with it automatically —
+  there's never a dangling "follow up on this" entry for something that
+  no longer exists, and no separate cleanup job was needed.
+
+Verified live: a follow-up with no lead and no override correctly 422s;
+providing an explicit email sends successfully and the row's
+`followups_total`/`followups_email` counts update on the very next list
+call. Full 193-test backend suite green; frontend type-checked and linted
+clean.
+
+---
+
+## 2026-10-14 (cont. 8) — Trip-plans list: per-tab search, source labels, 5-per-page; chat planner shows real selection cards
+
+- **Selected flight/hotel now render as the real result card in the
+  chat**, not a "Selected flight: USD 450.00" text line — mirrors the
+  client-facing widget's own MessageBubble exactly (`SelectedFlightCard`/
+  `SelectedHotelCard`, same components the approval step already uses).
+- **Saving a trip plan from the chat planner now always lands on the main
+  Trip Plans list** (where the new plan actually shows up), not back at
+  wherever the chat was opened from — Back/Close still return there, only
+  the post-save destination changed.
+- **Each tab's search/sort is now actually scoped to that tab's own
+  data**, not a single shared bar sitting above both: "Generated via
+  website" previously had no search at all (new `search`/`sort` params on
+  `repo.list_agency_generated_trip_searches`, matching the traveler's own
+  typed query or the destination the extractor pulled from it); "My trip
+  plans" already had this. Each tab keeps its own independent search/sort
+  state, so switching tabs doesn't carry one's filter into the other.
+- **Source labels**: every trip-plan row now shows how it was built —
+  "Custom" (built by hand), "AI-drafted" (the quick one-shot generator),
+  or "AI Chat Planner" (the full conversational flow) — previously only
+  the AI cases got a badge at all, and both AI paths looked identical.
+  Needed a third `trip_plans.source` value (`ai_chat`); the column's CHECK
+  constraint already existed on live databases from the narrower
+  `manual`/`ai` version, so it's dropped and re-created (not just edited
+  in the inline `CREATE TABLE IF NOT EXISTS`, which only takes effect on a
+  brand-new table) — same pattern already used elsewhere in schema.sql
+  for exactly this situation (see `invoices.source_check`).
+- **Both tabs show 5 per page** (was 20), with pagination already wired
+  up from the previous round.
+
+Verified live: the new `source=ai_chat` value round-trips through a real
+save; a real-data search for "vietnam" on the generated tab correctly
+found both matching rows (English and Arabic query text). Full 193-test
+backend suite green; frontend type-checked and linted clean.
+
+---
+
+## 2026-10-14 (cont. 7) — AI planner polish: entry points, a real header, toggles that actually suppress auto-fill
+
+Follow-up to the conversational AI planner shipped moments earlier:
+
+- **Entry points cleaned up.** The "Chat with AI planner" button was
+  removed from the trip-plans list page (redundant, cluttered the header)
+  and kept only on the "New trip plan" screen, renamed to "Build it live
+  by chatting with AI" so it's clear it opens a live back-and-forth, not
+  another one-shot generator.
+- **"Generate with AI" (one-shot) now actually respects "no hotel".**
+  The free-text tab had no flight/hotel toggles at all — the LLM inferred
+  `wants_flights`/`wants_hotels` from the sentence alone, defaulting both
+  to true, so a plain "Plan a trip to Lahore for 7 days" always got a
+  hotel silently auto-filled with no way to say otherwise. Added the same
+  "Include flights"/"Include hotels" toggles the structured-fields tab
+  already has; they're now an explicit override on
+  `TripPlanAiFromTextRequest` that always wins over the sentence's own
+  implication. Verified live: toggling hotels off on the exact same
+  request now returns `hotel: null`; leaving both on still auto-fills as
+  before.
+- **The planner page got a real chat-app shell instead of a bare panel in
+  a generic editor-page wrapper.** It now has its own header bar (Back
+  arrow, title, and an explicit "Close" (✕) button — both navigate the
+  same place) instead of relying solely on a plain link above an `<h1>`.
+  The empty "Where shall we plan a trip?" state is now vertically
+  centered within the full chat panel (it was top-anchored before, with a
+  large dead gap of empty scroll area beneath it — what read as
+  "misaligned" in the screenshot).
+- **Back/Close/Save-and-done all return to wherever the agency actually
+  came from**, not a hardcoded page. The planner reads a `?from=` query
+  param (`/agency/trip-plans/planner?from=/agency/trip-plans/new` is
+  what the "New trip plan" screen's button now links to, validated as a
+  same-origin relative path only — never follows an arbitrary external
+  `from` value) and both the header's Back/Close buttons and the "Save to
+  Trip Plans" success path navigate there, instead of unconditionally
+  landing on the trip-plans list or the newly created plan's own detail
+  page.
+
+Full 193-test backend suite green; frontend type-checked and linted
+clean.
+
+---
+
+## 2026-10-14 (cont. 6) — A real conversational AI trip planner for agencies, with actual flight/hotel selection windows
+
+The one-shot "Generate with AI" built earlier only ever showed a finished
+(or silently auto-picked) result — no interactive flight/hotel selection
+step like the client-facing chat widget has, which is what an agency
+actually wanted: build a trip the same way a traveler does, picking from
+real search results along the way, then save it.
+
+Built a second, parallel entry point — a genuine conversational planner —
+rather than extending the one-shot path further:
+
+- **Backend** (`app/platform/routers/agency_planner.py`, new): the exact
+  same LangGraph engine the client widget runs (`app.agents.runner.
+  run_turn`, the exact same clarify/flight_selection/hotel_selection/
+  approval interrupts, skip included), reached via `/api/agency/ai-
+  planner/threads*` instead of `/api/threads*`. The widget's ownership
+  model (`WidgetContext`: anonymous `X-Visitor-Id`/`X-Agency-Key`
+  headers) has no concept of a logged-in user at all, so this is a
+  parallel set of routes under `require_agency_user` instead — ownership
+  is `(agency_id, user.id)`, encoded as a synthetic `visitor_id`
+  (`agencyuser-<id>`) so the existing `threads` table needed no schema
+  change and one admin's planning threads stay private from teammates.
+- Once a conversation reaches its "approval" step, the agency clicks
+  "Save to Trip Plans" instead of the client widget's lead-capture-gated
+  PDF download — a new `POST /agency/trip-plans/from-planner` endpoint
+  converts that interrupt's raw `trip_request`/selected flight/selected
+  hotel/itinerary into a `trip_plans` row, reusing the exact same
+  `_flight_to_detail`/`_hotel_to_detail` adapters the one-shot path uses
+  (`trip_plans.trip_plan_fields_from_planner`), so a plan looks identical
+  regardless of which path built it. Routed through `TripPlanCreate` for
+  the same date-string coercion fixed earlier (raw interrupt dates are
+  plain ISO strings, and asyncpg never implicitly parses those).
+- **Frontend**: a new `/agency/trip-plans/planner` page
+  (`AgencyAiPlannerChat.tsx`) — reuses every presentational piece from the
+  client widget that has no lead-capture/tenant coupling as-is
+  (`ChatInput`, `ClarifyPrompt`, `FlightSelectionCard`/`HotelSelectionCard`
+  — skip buttons included, `ItineraryView`, the flight/hotel result
+  cards), and a new `AgencyApprovalCard` for the final step (same
+  itinerary/flight/hotel review and "ask for changes"/reselect UI as the
+  client widget's `ApprovalCard`, with "Save to Trip Plans" replacing the
+  PDF download). Reachable from both the trip-plans list page and the
+  "New trip plan" editor ("Chat with AI planner", next to the existing
+  one-shot "Generate with AI", which stays for anyone who'd rather fill a
+  quick form than chat).
+
+Verified live end-to-end over raw HTTP: created a thread, got a real
+flight_selection interrupt (3 ranked options from live Duffel data), chose
+one, got hotel_selection, chose one, reached approval with a real day-by-
+day itinerary, and saved it — the resulting trip plan came back with the
+correct title/dates/flight/hotel exactly as the chat had built it. Full
+193-test backend suite green; frontend type-checked and linted clean.
+
+---
+
+## 2026-10-14 (cont. 5) — Live bug: delete showed an error despite succeeding; list pages gain search/sort/send, editors gain a back link
+
+**Bug**: deleting a trip plan or custom proposal showed `Failed to execute
+'json' on 'Response': Unexpected end of json input`, even though the
+delete had actually gone through (confirmed by reloading the list — the
+item was gone). Root cause: both DELETE routes correctly return HTTP 204
+No Content (empty body), but `b2bApi.ts`'s `authJson`/`publicJson` helpers
+unconditionally called `res.json()` on every response, which throws on an
+empty body. Fixed at the root — a new `parseJsonBody` helper returns
+`undefined` for a 204 or any genuinely empty body instead of trying to
+parse one — rather than patching each `remove()` call site individually,
+since any future `authJson<void>` endpoint would have hit the exact same
+bug.
+
+**List pages** (`/agency/proposals`'s "My proposals" tab and
+`/agency/trip-plans`'s "My trip plans" tab) gained:
+- **Search** (title/destination/origin, debounced) and **sort**
+  (recently updated / oldest / price high-low / low-high / destination
+  A–Z) — new `search`/`sort` query params on `repo.list_custom_proposals`
+  and `repo.list_trip_plans` (ILIKE search, a small shared
+  `_LIST_SORT_ORDER` mapping), surfaced via a new shared
+  `ListSearchSortBar` component (`components/agency/insights/shared.tsx`).
+  Pagination was already there.
+- **Send by email/WhatsApp directly from the list row** — previously
+  only available after opening a proposal/plan's own editor. Each row now
+  has Email/WhatsApp buttons that open the same shared `SendModal` (lead
+  picker + PhoneInput) used inside the editors, calling the identical
+  send endpoints.
+
+**Editors** (`CustomProposalEditor.tsx`/`TripPlanEditor.tsx`) gained a
+"← Back to proposals"/"← Back to trip plans" link above the page title,
+for agencies who land on the create/edit page directly and want a way
+back to the list without using the browser's back button (the existing
+Cancel button at the bottom of the form remains for after they've started
+editing).
+
+Verified live: a 204 DELETE no longer throws; `?search=`/`?sort=` on both
+list endpoints return correctly filtered/ordered results. Full 193-test
+backend suite green; frontend type-checked and linted clean.
+
+---
+
+## 2026-10-14 (cont. 4) — Live bug: flight/hotel selection was silently skipped (web + WhatsApp), now always asks with a skip option
+
+Root cause: `app/agents/selection.py`'s `select_flight`/`select_hotel` nodes
+auto-picked the first/only flight or hotel WITHOUT ever interrupting to ask
+whenever the ranked shortlist had 0 OR 1 option — "asking a human to pick
+from a list of one is just friction" was the original reasoning, but in
+practice this meant a traveler regularly never saw a flight (or hotel)
+selection step at all and got one silently pre-picked on their behalf,
+exactly as reported ("no flight options to select and hotels options to
+select were asked and automatically it filled only hotels"). Confirmed
+live against the real Duffel-backed search (London → Paris): a genuine
+single-flight-offer case now correctly interrupts instead of vanishing.
+
+Fixed by only auto-continuing when there are truly ZERO options (nothing
+to ask about) — one real option now still interrupts and asks, same as
+multiple. Every ask also now offers an explicit "skip this step" choice
+(`allow_skip: true` on the interrupt payload, a `{"skip": true}` resume
+value `select_flight`/`select_hotel` both accept) — a traveler may not
+want a flight or hotel booked through us at all (already has one, or
+wants neither), and previously had no way to say so.
+
+This is the identical LangGraph graph/nodes behind BOTH the web chat
+widget and WhatsApp (same `run_turn`/interrupt contract), so both got
+fixed together:
+- Web: `FlightSelectionCard.tsx`/`HotelSelectionCard.tsx` gained a "Skip —
+  I'll sort my own flight/hotel" link beneath the option grid, wired
+  through `ChatWindow.tsx`'s new `handleFlightSkip`/`handleHotelSkip` to
+  resume with `{skip: true}`.
+- WhatsApp: `selection_list_rows` (app/platform/whatsapp_gateway.py) now
+  always appends a tappable "Skip this step" row to the list menu; a
+  tap on it is translated to `{"skip": true}` in routers/whatsapp.py
+  (never treated as a literal option_id). Free-text replies ("skip", "no
+  thanks", "I'll sort my own flight") are now also recognized via a new
+  `_SKIP_RE`/`parse_resume_value` branch, and the plain-text fallback
+  message now mentions the skip option too.
+
+This was a genuinely invasive behavior change for the test suite: many
+existing tests relied on the old "single default fake offer ⇒ silent
+auto-pick, land straight on approval" shortcut to reach the state they
+actually cared about testing. Since flights_agent/hotels_agent run as
+separate sequential supervisor hops, and an interrupt now pauses the
+*entire* astream (not just its own branch) the moment it's hit, a test
+checking anything hotels_agent sets needs to explicitly step past the
+now-asked flight question first. Added a `resume_past_selection` test
+helper (tests/conftest.py) that fast-forwards through any pending
+flight_selection/hotel_selection interrupt (optionally stopping before a
+specific leg a test wants to drive itself), updated ~15 call sites across
+test_graph.py/test_location.py accordingly, replaced the obsolete
+"single-offer auto-selected" test with one asserting it still asks (with
+skip offered), and added new tests covering the skip path end-to-end
+(flight-only, hotel-only, and both) plus WhatsApp's skip row/keyword
+parsing. Full 193-test backend suite green; frontend type-checked and
+linted clean.
+
+Also: the agency trip-plan "Generate with AI" panel now shows a fuller
+"the flow is going on" screen while the one-shot request is in flight —
+a rotating status line through the real stages the pipeline runs
+(reading the request, searching flights, searching hotels, writing the
+itinerary) instead of a bare button spinner, closer to the feel of the
+client-facing chat planner actively working through a request. Per an
+explicit check with the user, the draft still lands back in the editor
+for review/edit before an explicit Save — it is NOT auto-saved straight
+to a detail page, since an AI pick (price, flight, hotel) isn't always
+right and deserves a look first.
+
+---
+
+## 2026-10-14 (cont. 3) — Trip plans: free-text "Plan a 7-day trip to Japan" generation
+
+The "Generate with AI" panel previously required filling in a structured
+form (destination, dates, adults, etc.) before it would run. Added a
+second, now-default mode: type a plain sentence — "Plan a trip to Japan
+for 7 days, 2 adults, leaving from Dubai" — and the AI does the rest, the
+same way a traveler would type it into the client-facing chat planner.
+
+Considered reusing the actual conversational chat widget (`ChatWindow.tsx`)
+for this instead of a one-shot box, but its whole identity model is built
+around an anonymous website visitor (`visitor_id`/agency public key
+headers, `_require_thread`'s ownership check) — there's no code path
+today where a thread is owned by a logged-in agency admin, and the
+lead-capture-gated download step makes no sense for an internal user
+either. Reworking that would be a multi-day effort touching auth
+plumbing on both ends, versus reusing the one-shot `ai-generate`
+infrastructure already built for exactly this (agency-authenticated,
+`trip_plans`-shaped) use case — went with the latter after checking with
+the user.
+
+New `app/platform/trip_plans.py:parse_trip_request_text` does one-shot
+structured extraction (destination, origin, dates, adults, budget,
+preferences, wants_flights/hotels) via an LLM call, then runs the exact
+same `resolve_dates()` the client-side graph uses to fill in a start date
+(or compute an end date from a duration) when none was given — so "Japan
+for 7 days" resolves identically whether typed into the website chat or
+here. `ai_generate_trip_plan_from_text` feeds the parsed fields straight
+into the existing `ai_generate_trip_plan` pipeline, so both entry points
+produce identically-shaped, identically-sourced drafts. New endpoint:
+`POST /agency/trip-plans/ai-generate-from-text` (422 if the text genuinely
+doesn't name a destination, 503 if no LLM is configured).
+
+Also fixed a real bug surfaced while wiring this up: the existing
+structured "Generate with AI" panel's `onDraft` callback only copied
+title/summary/itinerary/currency/flight/hotel/price into the main form —
+the destination, dates, origin, adults and budget the agency had just
+typed into the panel were silently dropped, leaving those fields blank
+on the saved plan unless re-typed a second time. `applyAiDraft` now
+copies every field the draft returns.
+
+Verified live: "Plan a trip to Japan for 7 days, 2 adults, leaving from
+Dubai" produced a correctly dated (resolved via the default 7-day lead
+time), fully priced draft with a real selected flight/hotel and a 7-day
+Markdown itinerary; a nonsense request ("hello there") correctly 422s
+asking for a destination. Full 190-test backend suite green; frontend
+type-checked and linted clean.
+
+---
+
+## 2026-10-14 (cont. 2) — Trip plans: inline itinerary AI-assist, and a full traveler-generated plan history
+
+Two follow-ups to yesterday's trip-plans feature:
+
+- **Inline "AI draft/revise" on the itinerary field itself.** The
+  original "Generate with AI" panel only worked in create mode and always
+  re-searches flights/hotels from scratch. Added a second, narrower AI
+  entry point (`app/platform/trip_plans.py:draft_itinerary_from_fields`,
+  `POST /agency/trip-plans/ai-itinerary`) that writes the day-by-day plan
+  from whatever is ALREADY on the form — destination, dates, and any
+  flight/hotel typed in — with no search at all. Available any time, in
+  both create and edit mode, next to the itinerary textarea. If there's
+  existing itinerary text, it's passed along as a draft to revise (plus
+  an optional one-line brief, e.g. "add a free afternoon on day 2") rather
+  than discarded and rewritten blind.
+- **"Generated via website" tab.** Agencies previously had no single view
+  of what travelers have actually been planning on their own embedded AI
+  chat widget — that history only existed scattered across each lead's
+  own detail page and each visitor's own detail page (both reading the
+  same `trip_searches` table, just narrowly scoped). Added
+  `repo.list_agency_generated_trip_searches` (agency-wide, joins
+  `trip_searches` → `threads` → `leads`) and a new tab on the Trip Plans
+  page showing every one of them — status (completed/awaiting traveler/
+  failed), destination/dates, the lead it's linked to (if any), and a
+  link to the PDF if one was ever generated — alongside the existing "My
+  trip plans" tab for agency-authored/AI-drafted ones.
+
+Verified live: the itinerary-assist endpoint produces a genuine 3-day
+Markdown itinerary from just a destination/dates/flight/hotel, and
+correctly revises an existing draft (kept the existing day, added a new
+snorkeling day) when given a brief; the generated-plans endpoint returns
+the real cross-agency `trip_searches` history (52 rows, mixed statuses,
+WhatsApp and web-widget threads alike) in one paginated call. Full
+190-test backend suite green; frontend type-checked and linted clean.
+
+---
+
+## 2026-10-14 (cont.) — Agency trip plans: manual or AI-drafted structured itineraries, shareable
+
+A new feature parallel to custom proposals but structured rather than
+free-form: agencies can now build a "trip plan" with the concrete fields
+an itinerary needs — origin/destination, dates, party size, an optional
+selected flight and hotel, and a day-by-day Markdown body — either typed
+by hand or drafted in one shot by AI.
+
+The AI path (`app/platform/trip_plans.py:ai_generate_trip_plan`,
+`POST /agency/trip-plans/ai-generate`) deliberately does NOT reuse the
+client-facing chat planner's LangGraph run — that graph is conversational
+and interruptible by design (clarifying questions, flight/hotel selection,
+human-in-the-loop approval), which has no place in an agency asking for
+one finished draft. Instead it composes the same underlying building
+blocks directly: `app/tools/flights.py`/`hotels.py` for real search
+(Duffel-backed, same mock fallback as everywhere else), then
+`app/agents/itinerary.py:draft_itinerary_text` — the exact function the
+graph's own itinerary node calls — to write the day-by-day plan. The
+result is a draft the agency reviews and edits in the same form a manual
+plan uses, before an explicit save; nothing is written to the database by
+the generate step itself.
+
+New `trip_plans` table (schema.sql) mirrors `custom_proposals`'
+share/send mechanics exactly (share_token, lead_id, is_template) but adds
+structured `flight`/`hotel` JSONB columns and an `itinerary_text` column,
+plus a `source` field ('manual'|'ai') just to record which path created
+it — both are equally editable afterwards. Full CRUD, duplicate, PDF
+preview/download, and email/WhatsApp send were built the same way as
+custom proposals (`app/platform/proposal_pdf.py:build_trip_plan_pdf`,
+routers/agency.py, routers/public.py's `/trip-plans/{token}` +
+`/trip-plans/{token}/pdf`), reusing the already-fixed hero price band
+layout.
+
+Frontend: `TripPlanEditor.tsx` (new "Trip plans" nav item, between
+Proposals and Feedback), a list page, and a public share page at
+`/tp/[token]` that renders the itinerary with the same `ItineraryMarkdown`
+component already used for AI-generated proposals elsewhere in the
+dashboard. The send-to-any-lead modal was extracted from
+`CustomProposalEditor.tsx` into a shared `SendModal.tsx` component so both
+editors use the exact same picker/PhoneInput logic rather than drifting
+apart.
+
+Verified end-to-end over raw HTTP with a minted JWT: create, list, get,
+patch, duplicate, delete, both PDF routes, the public unauthenticated GET,
+send-email/send-whatsapp validation (422 with no address on file) and a
+real send, and the AI-generate endpoint producing a genuine Markdown
+itinerary from a plain destination + preferences brief. Full 190-test
+backend suite green throughout; frontend type-checked and linted clean.
+
+---
+
+## 2026-10-14 — Custom proposal editor polish: PDF price, Cancel, WhatsApp number input, send-to-any-lead
+
+Four follow-up fixes to the custom proposal editor shipped the day before:
+
+- **PDF preview price was invisible, then overlapping.** The hero band's
+  price text (`proposal_pdf.py`) reused `styles["price_tag"]`, whose
+  `textColor` is the agency's accent — the SAME color as the hero band's
+  own background, so the amount rendered but was invisible. Confirmed by
+  generating a real test PDF and visually inspecting it. Fixed by
+  overriding `textColor=colors.white` on both `build_proposal_pdf` (the
+  original AI-tier function) and the new `build_custom_proposal_pdf`. That
+  first fix then exposed a second bug: at the original font size, a price
+  like "USD 2,499.99" wrapped onto two lines inside the narrow price
+  column and overlapped the "Total price" label beneath it. Fixed by
+  shrinking the price font slightly, widening the price column (42mm →
+  52mm, narrowing the title column to match), and adding a small spacer
+  between the price and its label. Verified across three rounds of
+  generating and visually reading real test PDFs.
+- **No way to cancel out of the editor.** Added a "Cancel" button next to
+  Save/Create that navigates back to `/agency/proposals` without saving.
+- **"Link to a lead" was unclear.** Reworded the hint to say plainly what
+  it does: pre-fills the Send modal with that person's email/phone so you
+  don't have to type it, while still letting you send to anyone else.
+- **WhatsApp send had a bare text input — no country code.** Swapped it
+  for the existing `PhoneInput` component (country-code dropdown, E.164
+  output) already used elsewhere in the app, so a number can't be saved
+  without a country code and silently fail downstream the way a bare
+  local number does in `whatsapp_gateway.py`.
+- **Send was locked to whichever lead the proposal was linked to at
+  creation.** `SendModal` now takes the agency's full lead list and a
+  "Send to" picker — choosing a lead auto-fills their email/phone (with a
+  warning if that lead has none on file), while "Type manually" still
+  allows sending to anyone not yet in the pipeline.
+
+Type-checked (`tsc --noEmit`) and linted clean; page verified to render.
+
+---
+
+## 2026-10-13 (cont. 4) — Live bug: custom proposal "valid until" date crashed the backend
+
+A "Could not reach the API" error on the frontend turned out to be a
+red herring — the backend was up throughout; the real problem (found in
+its logs) was `asyncpg.exceptions.DataError: invalid input for query
+argument $9: '2026-01-15' ('str' object has no attribute 'toordinal')`,
+thrown while creating/updating a custom proposal with a "valid until"
+date set. `CustomProposalCreate`/`CustomProposalUpdate` (schemas.py)
+typed `valid_until` as plain `str`, so the ISO date string from the
+frontend's `<input type="date">` reached asyncpg completely unconverted
+— unlike some drivers, asyncpg needs an actual `date`/`datetime` object
+for a DATE column parameter, it never implicitly parses an ISO string.
+Changed both fields to Pydantic's `date` type instead, which parses the
+same "YYYY-MM-DD" JSON string into a real `date` for free at the request-
+validation layer — no frontend change needed. Verified live (create with
+a real date now returns 201, not a 500) and the full 190-test backend
+suite is still green.
+
+---
+
+## 2026-10-13 (cont. 3) — Custom proposal editor: build-your-own trip proposals, AI-assisted, shareable, sent by email/WhatsApp/link
+
+The existing proposal flow only ever generated a proposal from a lead's
+own flight/hotel search (see proposals.py). This is a parallel,
+independent path: an agency builds a proposal entirely by hand — a small
+page-builder editor (title, destination, price, cover photo, a summary,
+then an ordered list of text/image/link blocks it can freely mix) — with
+AI help on any text field, a live PDF preview, a public share link, and
+send-by-email/WhatsApp, with or without an existing lead attached.
+
+**New table**: `custom_proposals` (schema.sql) — `blocks` is a JSONB
+array of `{type: "text"|"image"|"link", ...}` rather than a rigid schema,
+so an agency can tell the story in whatever order/mix fits the trip.
+`lead_id` is nullable (a proposal can be shared via its public link
+before any lead exists for the recipient); `is_template` marks a reusable
+starting point to duplicate per traveler instead of rebuilding from
+scratch — the "built-in custom plans ... upload them and share them"
+ask. `share_token` (not the numeric id) is the public lookup key, same
+model as an agency's own `public_key`.
+
+**Backend**: full CRUD + duplicate under `/api/agency/proposals/custom`,
+`POST /api/agency/proposals/ai-assist` (a new `proposals.
+rewrite_proposal_text` — writes fresh copy from a brief, or improves a
+draft while keeping its substance, reusing the same `get_llm()` the rest
+of the app already depends on — this codebase had no prior "plain
+prompt → plain text" LLM helper, everything else used structured output),
+and `send-email`/`send-whatsapp` endpoints that fall back to the linked
+lead's email/phone on file but don't require one — sending to a raw
+address/number the agency types in works too, including over WhatsApp
+with no pre-existing lead or conversation at all (a lower-level send,
+bypassing the thread/message bookkeeping the lead-attached flow uses).
+`GET /api/public/proposals/{token}` and `.../pdf` in routers/public.py
+are fully unauthenticated — the random token itself is the access
+control. PDF rendering reuses the existing reportlab-based proposal_pdf.py
+chrome (header band, footer, logo) via a new `build_custom_proposal_pdf`
++ a shared async `render_custom_proposal_pdf` helper (fetches cover/block
+image bytes, used identically by both the agency-authenticated preview
+route and the public share page's PDF, so they're always byte-identical).
+
+**Frontend**: `CustomProposalEditor` (shared by the create and edit
+routes), a block editor with up/down reordering and per-type fields, an
+"AI assist" popover on every text field, and — once saved — a PDF
+preview, copy-share-link, and send-by-email/WhatsApp action bar. The
+`/agency/proposals` list page gained a second tab ("My proposals") next
+to the existing AI-generated send log. New standalone public route
+`app/p/[token]/` (its own minimal metadata-only layout, no dashboard
+chrome or tenant context — modeled on the existing `privacy/`/
+`refund-policy/` standalone pages) renders the proposal with the
+agency's own branding for the traveler who opens the link.
+
+Found and fixed one real bug while testing live: `list_custom_proposals`
+built its `WHERE` clause once and reused it against both a plain count
+query and a `custom_proposals JOIN leads` query — `agency_id` exists on
+both tables, so the unqualified reference in the joined query was
+ambiguous (`asyncpg.exceptions.AmbiguousColumnError`). Fixed by qualifying
+every condition with the `p.` alias from the start. Verified every
+endpoint (create/list/get/update/duplicate/delete/both PDF routes/AI
+assist/both send routes/the public GET) against the real database over
+raw HTTP with a minted test JWT, then cleaned up the test rows. Full
+backend suite (190 tests) still green.
+
+---
+
+## 2026-10-13 (cont. 2) — Three agency-dashboard additions: account settings, feedback, proposal history
+
+Picked from a brainstorm of "what's a good add-on for the agency side" —
+all three were chosen because the backend either already had the data or
+the gap was concrete, not speculative.
+
+- **Personal account settings** (`/agency/account`) — admin had one
+  (`/admin/account`: profile photo, password, language/theme) and agency
+  didn't; an agency user had no way to change their own password without
+  going through an admin. Turned out the backend (`/api/auth/me*`) was
+  already fully role-agnostic (by design — see its own docstrings), so
+  this was purely a frontend gap. Extracted the admin page's content into
+  a shared `AccountSettingsView` component instead of duplicating it, and
+  mounted it at both `/admin/account` and the new `/agency/account`.
+- **Feedback** (`/agency/feedback`) — the WhatsApp end-of-chat
+  rating/comment collection (`whatsapp_feedback` table) has existed since
+  the WhatsApp humanization work, but was write-only: no repo function or
+  endpoint ever read it back, so an agency had no way to see what
+  travelers said. Added `repo.list_agency_feedback`/
+  `agency_feedback_summary`, a new `GET /api/agency/feedback`, and a page
+  with a star-rating list, an average-rating summary card, and a link
+  back to the originating lead.
+- **Proposal history** (`/agency/proposals`) — sending a priced proposal
+  PDF over WhatsApp (`send_lead_proposal`/`send_all_lead_proposals`) had
+  no durable record at all beyond a chat message with a `pdf_url` buried
+  in its metadata — nothing queryable or listable. Added a new
+  `sent_proposals` table (a price/label/title *snapshot*, not a foreign
+  key into a persisted "proposal" — proposals are generated fresh each
+  time and never stored until actually sent), wired both send endpoints
+  to log a row, and added `GET /api/agency/proposals` + a list page.
+
+While verifying, ran the full backend suite and found 8 pre-existing
+failures in `tests/test_duffel.py` (`search_flights`/`search_hotels` both
+check the provider kill switch via a real DB call — `test_duffel.py` is
+supposed to be fully offline/HTTP-mocked, never touches Postgres, and
+nothing had stubbed that check out since the kill switch was added).
+Added an autouse fixture stubbing `repo.get_provider_status` instead of
+requiring a live pool. All 190 backend tests pass now.
+
+---
+
+## 2026-10-13 (cont.) — Dashboard shell redesign, mobile/responsive audit and fixes
+
+**Dashboard shell (DashboardShell.tsx) — sidebar/header redesign**, driven by
+live feedback against screenshots of the super admin console:
+- Added a branded `Tooltip` component (components/ui/index.tsx) — portal-
+  rendered so a scrolling ancestor's `overflow-y-auto` can't clip it (the
+  sidebar nav would have), replacing plain unstyled browser `title=`
+  tooltips on every icon-only sidebar control.
+- Collapsed (icon-only) sidebar: every nav icon now reveals its label via
+  that tooltip on hover/focus instead of relying on the native tooltip,
+  and hovering the whole collapsed rail temporarily widens it exactly like
+  clicking the expand toggle does (header/main content are flex siblings,
+  so they reposition for free — an earlier version rendered the hover
+  state as a floating overlay instead, which looked like an overlap bug
+  since the content never actually moved).
+- Replaced the generic slate/indigo "Super Admin" badge + a near-duplicate
+  full-width "Super Admin Console" banner repeated on every admin page
+  with ONE profile card at the top of the sidebar: avatar, the signed-in
+  admin's actual name and email, a "Super Admin Console" badge, and
+  sign-out — all in the product's own brand color instead of an unrelated
+  blue, and clickable through to `/admin/account`. Removed the now-
+  redundant "Settings" nav item (pointed at the same page).
+- Language/theme toggles moved out of the sidebar entirely into a
+  persistent top-right spot in the main content column (matching the
+  public site's own Header.tsx) — they previously lived inside the
+  sidebar footer, where their position shifted every time the sidebar
+  collapsed, expanded or hover-peeked.
+- The collapse/expand toggle itself went through two iterations: first a
+  small floating circle on the sidebar's border (Notion-style), which
+  looked inconsistent and could show its hover tooltip detached from the
+  button during the width transition; replaced with a full-width row
+  docked to the very bottom of the sidebar — same spot and style whether
+  expanded or collapsed, in normal document flow (no more transition-
+  timing edge case).
+
+**Mobile/responsive audit** — dispatched a dedicated read-only sweep across
+the public portal, both dashboards and auth pages for concrete anti-
+patterns (fixed widths, ungated multi-column grids, unwrapped tables,
+oversized/undersized modals, sub-32px touch targets). Most of the app was
+already solid (every table funnels through a shared `Table` wrapper with
+`overflow-x-auto`, every modal through a shared responsive `Modal`
+primitive, admin/agency list pages degrade to column-hiding `divide-y`
+rows rather than rigid tables). Fixed what wasn't:
+- The AI chat planner's trip-history sidebar was `hidden md:flex` with
+  *no* mobile equivalent at all — a phone visitor had no way to switch
+  trips, browse history, or even start a new one. Added a mobile top bar
+  (hamburger + current trip title) and a slide-in drawer reusing
+  `ThreadSidebar` itself (new `variant="drawer"` prop).
+- The Popular Destinations map's floating detail card used a fixed 190px
+  edge margin tuned for a desktop-width map, which could place the card
+  partway off a phone-width map's edge. Replaced with a continuous pixel
+  clamp against the map's actual measured width.
+- The public header's Sign In link was `hidden` below the `sm` breakpoint
+  with no mobile equivalent anywhere — now always visible (icon-only on
+  the narrowest screens).
+- Bumped six icon-only touch targets that were 20-28px (passenger-count
+  steppers, the "notify me" bell on search cards, the in-chat "change this
+  pick" pencil, the WhatsApp widget's two dismiss buttons, the admin
+  account avatar-edit badge) up to 32-36px.
+
+**Follow-up from a live report**: the audit's "every table already scrolls
+horizontally via a shared wrapper" finding was half-right — the wrapper's
+`overflow-x-auto` genuinely works, but `components/ui/index.tsx`'s shared
+`Table` forced every table to an unconditional `min-w-[640px]` floor (plus
+two call sites overriding it even higher, to 720-1040px, and one markdown-
+rendered itinerary table at 420px) regardless of how little width the
+actual columns needed. On a phone that doesn't overflow past the screen
+edge exactly, but it does pad every table out with dead blank space and
+force more horizontal scrolling than the real content requires — which is
+what actually prompted this. Gated all four behind `sm:` instead of
+removing them outright, so desktop/tablet keep the wider, more
+comfortable minimum and a phone gets each table's own natural
+(`whitespace-nowrap`-driven) width. Also added a defensive `min-w-0` to
+DashboardShell's `<main>` flex item, belt-and-suspenders against the same
+class of bug from any future wide content.
+
+**Second follow-up**: a report that "some modals aren't responsive on
+mobile" turned up one genuine bypass of the shared `Modal` primitive —
+`components/chat/LeadCaptureModal.tsx` (the delayed lead-capture popup)
+is a hand-rolled dialog with no `max-height`/scroll escape hatch at all,
+unlike every other modal in the app. On a short viewport, or once the
+on-screen keyboard opens while filling one of its three fields, the card
+could overflow the screen with the submit button left unreachable. Added
+`max-h-[90dvh] overflow-y-auto` to its card, matching the shared Modal's
+own pattern. Also found and fixed one ungated `grid-cols-2` inside the
+admin Plans modal (`PlanFormModal.tsx` — Included credits/Sort order)
+squeezing two labeled number inputs into unreadably narrow columns on a
+phone; now `grid-cols-1 sm:grid-cols-2`. Checked every other `<Modal>`/
+`<Drawer>` consumer's content for the same ungated-grid or oversized-
+fixed-width patterns — nothing else turned up.
+
+**Third follow-up**: a screenshot of `/admin/agencies` showed the whole
+PAGE scrolling horizontally (a full-width scrollbar under the sidebar
+too, not just the table), on top of the sidebar's own (legitimate)
+vertical scroll and the table's own (legitimate) horizontal scroll —
+three scrollbars at once reading as broken/cluttered even though two of
+them were correct. Root cause: nothing stops a stray wide element
+anywhere on a page from dragging the whole document into horizontal
+scroll once ANY content exceeds the viewport, including the sidebar
+alongside it, which has no reason to ever move sideways. Added
+`overflow-x: hidden` on `html`/`body` as a global guard — doesn't affect
+any element's own local `overflow-x-auto` (the table keeps scrolling
+exactly as before), it only removes the redundant page-level scrollbar.
+Also gave the scroll affordances that ARE legitimate (the table's
+horizontal scroll, the sidebar nav's vertical scroll when it's taller
+than the viewport) a brand-colored scrollbar instead of the default OS
+gray — generalized the existing horizontal-only `.h-scroll-visible` CSS
+into an axis-agnostic `.scrollbar-brand` class.
+
+**Fourth follow-up**: with the stray scrollbar gone, a follow-up
+screenshot on a wide desktop monitor showed the opposite problem — a wide
+gutter of unused space on the right of the content column while the
+SAME page's table still needed horizontal scrolling to see its last
+column or two. The dashboard shell capped every page's content at
+`max-w-6xl` (1152px), the same cap the client-facing portal's own
+reading-width pages (search results, marketing content) use — reasonable
+for text/cards, wasteful for data-dense tables that could easily use
+more room on a wide screen. Widened the dashboard shell's cap to 1600px
+(portal pages untouched — capping THEIR width is intentional, a search
+results page sprawling edge-to-edge on an ultra-wide monitor would be
+worse, not better). Audited for the obvious regression risk this
+creates — a single-column form page now stretching its cards/inputs
+edge-to-edge across the wider column — and found one real instance
+(`admin/account`'s profile/security/preferences form), given its own
+`max-w-2xl` self-cap.
+
+**Fifth follow-up — removed the collapsible sidebar entirely.** The
+collapse/hover-expand rail had gone through three redesigns this session
+(a floating border toggle, then a hover-to-peek overlay, then a docked
+bottom toggle) chasing a string of visual bugs — a hover tooltip
+detaching from the toggle mid-width-transition, header/content not
+repositioning during the hover-peek overlay, and finally a live-reported
+rendering glitch (garbled, ghosted text in the browser's own scrollbar
+gutter) that pointed to the width transition interacting badly with
+Chromium's compositing of the sticky sidebar. Rather than chase a fourth
+fix for a feature that wasn't load-bearing, removed it outright per
+direct instruction: the sidebar is now a plain fixed `w-64` with no
+collapse state, no toggle, no hover behavior, and nothing that ever
+animates its own width — eliminating the entire class of bug rather than
+patching the latest symptom. `DashboardShell.tsx` dropped ~70 lines of
+collapse/hover-expand state and conditional rendering as a result.
+
+**Sixth follow-up — the actual root cause of the sidebar misbehaving.**
+Removing the collapse feature didn't fully fix it: the sidebar still
+scrolled away with the page instead of staying pinned (visible as its top
+— logo, profile card, first couple of nav items — disappearing off-screen
+while scrolling a long list). Root cause was the "Third follow-up" fix
+above: `overflow-x: hidden` had been set on BOTH `html` and `body`. Per
+the CSS spec, the root element's overflow governs the actual viewport
+scrollport as long as it isn't `visible` — setting it on `body` too turns
+`body` into its OWN nested scroll container (a real structural change,
+not just styling), which is exactly what broke the sidebar's
+`position: sticky`: it started sticking relative to `body`'s own new
+scroll context instead of the true viewport. Moved the rule to `html`
+only — still catches any stray horizontal overflow at the root, without
+turning `body` into an extra scrolling container that didn't exist
+before.
+
+**Seventh follow-up**: a report of a list page's search box rendering as
+a lone icon with no input box, clipped at the content area's right edge.
+Found the general-purpose shape of the bug — every admin/agency list page
+follows the same `flex ... lg:justify-between` layout (a `Tabs` group on
+the left, a status `Select`/search `Input` group on the right), and NONE
+of the six pages using it guarded against the standard flexbox
+"automatic minimum size" gotcha: a flex item defaults to never shrinking
+below its own content's natural width, so at some `lg:`-range window
+width the two groups' combined natural width could exceed the row and
+get silently clipped by the surrounding `Card`'s `overflow-hidden`
+instead of shrinking the way `flex-1`/`w-64` implied they would. Added
+`min-w-0` to both the `Tabs` and the search-field wrapper on all six:
+`admin/leads`, `admin/invoices`, `admin/packages`, `admin/agencies`,
+`agency/leads`, plus the one other page sharing the same filter-row shape
+closely enough to check (`admin/audit-log`, `admin/demo-requests` —
+neither actually at risk, since both only have a single fixed-width
+`Select`, nothing that needs to shrink).
+
+**Eighth follow-up — tooltip clipping + dashboard overview grid gap +
+header/sidebar parity for agency.**
+- The Sign out tooltip (and any other `side="top"` tooltip) could render
+  partly above the viewport when its trigger sits right under the sticky
+  header, with no room left to flip into. `Tooltip` now checks available
+  space at show-time and flips to below automatically — general fix, not
+  specific to one button.
+- `/admin`'s overview page had a large dead gap inside the "Top agencies"
+  card: it and `ApprovalsQueue` sit in the same CSS Grid row, and Grid's
+  default `align-items: stretch` makes both cells match whichever is
+  taller — `ApprovalsQueue`'s empty-state illustration is taller than a
+  short 2-row agencies table, so the shorter card got stretched into
+  blank space instead of just being its own natural height. Added
+  `items-start` to all three of that page's grid rows, and the same two
+  on `/agency` (same risk, same fix, pre-emptively).
+- Gave the agency dashboard the same header/sidebar restructuring admin
+  got two entries up: the tenant badge (agency name + plan) and the
+  identity+sign-out block both moved out of the sidebar and into a new
+  sticky `/agency` header (tagline, language/theme, avatar+name+role,
+  sign-out) — mirroring admin's "Super Admin Console" header exactly,
+  just with agency-appropriate copy instead of platform-wide copy. The
+  sidebar's `Sidebar` component gained an optional `user`/`onSignOut`
+  pair used ONLY by the mobile drawer now (the one surface with no header
+  of its own to hold sign-out instead).
+
+**Ninth follow-up**: a report that /admin/providers was missing a kill
+switch for flight search — only hotels ("Duffel Stays") had one, and its
+own code comment said exactly why: `KNOWN_PROVIDERS` only ever had that
+one entry, and flights.py never checked it. Added `duffel_flights` to
+`KNOWN_PROVIDERS` (repo.py) and wired the identical enforcement check
+into `flights.py`'s `_search_flights_uncached` that hotels.py already had
+— disabling it returns a clear traveler-facing message with no silent
+mock-data fallback, exactly mirroring the hotels behavior. Live-verified:
+disabling blocks real search with the admin's custom message, re-enabling
+immediately restores it. Considered (but didn't add) kill switches for
+WhatsApp, currency conversion and email — none have an existing
+enforcement hook to wire into, and a toggle with nothing listening to it
+is the exact anti-pattern `KNOWN_PROVIDERS`'s own comment warns against.
+
+---
+
 ## 2026-10-13 — Refunds/Paddle billing, end-to-end email automation, Popular Searches scaling, map UX
 
 A long session covering several independent arcs, committed together as

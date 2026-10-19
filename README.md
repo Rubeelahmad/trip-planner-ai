@@ -25,6 +25,9 @@ A production-style, multi-agent AI trip planner:
 - A **chat UI** (Next.js) where you can just type *"Plan for me a trip for
   7 days to Japan"* and watch the supervisor route through agents live.
 
+**Documentation:** start at [docs/INDEX.md](docs/INDEX.md) (quick start, architecture,
+API, security, deployment). AI coding assistants: read [AGENTS.md](AGENTS.md).
+
 A legacy single-shot planner (`/plan-trip`) from an earlier iteration is
 kept for backward compatibility and as MCP tools — see
 [Legacy endpoint](#legacy-single-shot-endpoint) below.
