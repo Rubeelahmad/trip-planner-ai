@@ -6,6 +6,27 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-10-19 (cont. 12) — Premium footer, redesigned email templates
+
+**Footer.** New `PortalFooter`: call-to-action card, Explore / For agencies / Legal / Contact
+columns, trust strip, utility bar (language, theme, back to top); two columns on phones.
+Agencies get their own compact footer (their branding and contact details, only the tabs
+they enabled, small "Powered by"). Contact details read from `NEXT_PUBLIC_CONTACT_EMAIL` /
+`NEXT_PUBLIC_CONTACT_PHONE` so the domain mailbox can be swapped in without code changes.
+
+**Emails.** One shared shell for all 25 templates: gradient brand header, serif hero title,
+bulletproof buttons, info cards, callouts, "what happens next" steps, hidden preheader,
+responsive block, light-only colour scheme, real footer (links, support and company
+address). Traveler-facing emails now carry the agency's name, logo and contact details with
+a small "Powered by"; platform emails keep ours. Content upgraded: receipts show the amount
+prominently, lead alerts have reply-by-email and WhatsApp buttons, demo and enquiry emails
+say what happens next. Three new emails: agency signup acknowledgement, agency approved,
+password-changed security notice (wired into signup, approval and change-password). New
+settings `EMAIL_LOGO_URL`, `EMAIL_SUPPORT_EMAIL`, `EMAIL_COMPANY_ADDRESS`; preview every
+email with `python scripts/preview_emails.py`.
+
+---
+
 ## 2026-10-19 (cont. 11) — Premium header + mobile menu, WhatsApp trip styles, agency use cases
 
 **Header.** Desktop tabs are now a quiet segmented bar with a soft brand-tinted active pill

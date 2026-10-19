@@ -129,7 +129,9 @@ Which gateway handles new agency plan checkouts is a live admin toggle (Super Ad
 | `SMTP_HOST` | empty | No | Email is on only with host and from-address. |
 | `SMTP_PORT` | `587` | No | |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | empty | No | |
-| `SMTP_FROM_EMAIL` | empty | With host | |
+| `SMTP_FROM_EMAIL` | empty | With host | Use the domain mailbox once it exists, with SPF, DKIM and DMARC published. |
+| `EMAIL_LOGO_URL` / `EMAIL_SUPPORT_EMAIL` / `EMAIL_COMPANY_ADDRESS` | empty / empty / Dubai line | No | Email header logo (hosted PNG), "Need help?" address, footer line. |
+| `NEXT_PUBLIC_CONTACT_EMAIL` / `NEXT_PUBLIC_CONTACT_PHONE` | dev defaults | No (frontend, rebuild) | Public contact details in the site footer. |
 | `DEMO_REQUEST_NOTIFY_EMAIL` | empty | No | Falls back to `SUPER_ADMIN_EMAIL`. |
 | `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET`, `GOOGLE_CALENDAR_REFRESH_TOKEN` | empty | No | All three give automatic Meet links. Setup steps are in the comment in `config.py`. |
 
@@ -248,6 +250,7 @@ Redis itself is optional but strongly advised: without it every Popular Searches
 - [ ] `DUFFEL_API_KEY` is a live key, or mock data is accepted. Duffel Stays returns 403 until access is approved, so hotels use the mock fallback with no code change needed once granted.
 - [ ] Paddle: `PADDLE_ENVIRONMENT=production`, API key, client token, webhook secret, and webhook pointed at `/api/paddle/webhook` (subscribe to `transaction.completed`). Stripe likewise if used.
 - [ ] WhatsApp: verify token and Fernet key set; each agency's Meta App points at `https://<api-domain>/api/whatsapp/webhook`.
+- [ ] **After the domain is bought: set up email** — domain mailbox, `SMTP_*`/`SMTP_FROM_EMAIL`, SPF + DKIM + DMARC DNS records, `EMAIL_SUPPORT_EMAIL`, `EMAIL_LOGO_URL`, `NEXT_PUBLIC_CONTACT_EMAIL`/`NEXT_PUBLIC_CONTACT_PHONE` (rebuild the frontend), then a real test in Gmail, Outlook and a phone (see [INTEGRATIONS.md](INTEGRATIONS.md)).
 - [ ] SMTP (and optionally Google Calendar) configured and a test demo request sent.
 - [ ] Single backend instance; `pg_dump` backup scheduled and a restore tested.
 - [ ] `/health` monitored; `backend_err.log` or container logs collected.

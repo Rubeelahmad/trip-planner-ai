@@ -1,6 +1,6 @@
 # Testing
 
-State of automated and manual testing, as read from the repo on 2026-10-19. Counts come from `./venv/Scripts/python.exe -m pytest tests --collect-only -q`, which reported **272 tests collected**; all 272 passed when last run (2026-10-19).
+State of automated and manual testing, as read from the repo on 2026-10-19. Counts come from `./venv/Scripts/python.exe -m pytest tests --collect-only -q`, which reported **314 tests collected**; all 314 passed when last run (2026-10-19).
 
 ## How to run
 
@@ -45,11 +45,12 @@ All shared setup is in [tests/conftest.py](../tests/conftest.py):
 | [tests/test_popular_swr.py](../tests/test_popular_swr.py) | 4 | Stale-while-revalidate for the Popular Searches bundle: instant serve while building, stale served during refresh, a single background build under concurrency, no refresh when fresh. |
 | [tests/test_proposal_pdf.py](../tests/test_proposal_pdf.py) | 10 | Proposal PDF generation: valid bytes, missing flight, hotel or branding, HTML escaping, bad logo bytes, Unicode normalisation, planner link present or absent. |
 | [tests/test_proposals.py](../tests/test_proposals.py) | 5 | Proposal tier building (cheapest, middle, priciest, dedupe, flights only, empty) and message formatting. |
+| [tests/test_email_templates.py](../tests/test_email_templates.py) | 42 | Every email renders as a complete document, traveler emails carry agency branding and platform emails the platform footer, untrusted input is escaped, hidden preheader, responsive block, hosted-logo override, bulletproof buttons, refund maths. |
 | [tests/test_ratelimit.py](../tests/test_ratelimit.py) | 7 | Route classification, 429 with `Retry-After`, per-client isolation, repeat-offender ban, health exemption, multiplier, fail-open on limiter errors. |
 | [tests/test_security_hardening.py](../tests/test_security_hardening.py) | 27 | SSRF guard, upload magic bytes, security headers, body cap, proxy IP handling, log redaction, production config gate, payment amount/currency guards and underpayment block, Paddle replay window, passenger PII encryption roundtrip, passenger and password validation, guardrail normalisation, tool-data and output sanitising. |
 | [tests/test_whatsapp_styles.py](../tests/test_whatsapp_styles.py) | 14 | WhatsApp trip-style menu: row limits, parity with the web planner styles, trip-detail and "surprise me" matchers. |
 | [tests/test_whatsapp.py](../tests/test_whatsapp.py) | 49 | WhatsApp: inbound payload parsing (text, button, list, audio), interactive menu payloads, media download, voice transcription, selection list rows, HMAC signature verification, interrupt formatting, reply parsing for selection, approval, booking and review choices, long-reply truncation, Fernet encrypt and decrypt. |
-| **Total** | **272** | |
+| **Total** | **314** | |
 
 Not in the table: `tests/__init__.py` and `tests/conftest.py` contain no tests.
 

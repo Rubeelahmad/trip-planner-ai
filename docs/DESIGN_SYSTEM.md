@@ -48,6 +48,9 @@ On desktop the header is one segmented pill bar: quiet muted text and a thin lin
 
 Scrollbars are global: 5px, brand-coloured thumb, transparent track (see `globals.css`).
 
+## Footer
+`components/portal/PortalFooter.tsx`. The platform site gets a gradient call-to-action card, five columns (brand, Explore, For agencies, Legal, Contact), a trust strip (secure payments, live fares, real people) and a utility bar with language, theme and back-to-top. Columns collapse to two on phones. An agency's own planner gets a compact footer instead: their name and logo, only the tabs they have enabled, their contact details, and a quiet "Powered by Plan To Travel". Contact email and phone come from `NEXT_PUBLIC_CONTACT_EMAIL` and `NEXT_PUBLIC_CONTACT_PHONE`.
+
 ## Accessibility
 Decorative art is `aria-hidden`; icon-only buttons have labels; popovers close on Escape/outside click; reduced-motion disables auto-scrolling marquees and tours. Contrast of hero text relies on the `shade` overlay — check it when adding a scene.
 
