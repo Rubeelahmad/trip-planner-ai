@@ -194,14 +194,14 @@ def test_build_update_parameterizes_values_and_casts_jsonb():
 
 def test_signup_normalizes_and_validates():
     s = SignupRequest(
-        agency_name="Blue Sky", email="  Ann@Example.COM ", password="12345678", full_name="Ann",
+        agency_name="Blue Sky", email="  Ann@Example.COM ", password="Tr1p-Planner9", full_name="Ann",
         website="bluesky.travel", contact_phone="+1 555 010 0000",
     )
     assert s.email == "ann@example.com"
     assert s.website == "https://bluesky.travel"
     with pytest.raises(ValidationError):
         SignupRequest(
-            agency_name="Blue Sky", email="not-an-email", password="12345678", full_name="Ann",
+            agency_name="Blue Sky", email="not-an-email", password="Tr1p-Planner9", full_name="Ann",
             website="bluesky.travel", contact_phone="+1 555 010 0000",
         )
     with pytest.raises(ValidationError):
@@ -211,9 +211,9 @@ def test_signup_normalizes_and_validates():
         )
     # website and contact_phone are mandatory now — must not be omittable.
     with pytest.raises(ValidationError):
-        SignupRequest(agency_name="Blue Sky", email="a@b.co", password="12345678", full_name="Ann", contact_phone="+1 555 010 0000")
+        SignupRequest(agency_name="Blue Sky", email="a@b.co", password="Tr1p-Planner9", full_name="Ann", contact_phone="+1 555 010 0000")
     with pytest.raises(ValidationError):
-        SignupRequest(agency_name="Blue Sky", email="a@b.co", password="12345678", full_name="Ann", website="bluesky.travel")
+        SignupRequest(agency_name="Blue Sky", email="a@b.co", password="Tr1p-Planner9", full_name="Ann", website="bluesky.travel")
 
 
 def test_lead_score_rewards_engagement_recency_and_pipeline_progress():

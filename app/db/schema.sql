@@ -1199,3 +1199,29 @@ CREATE TABLE IF NOT EXISTS paddle_wallet_ledger (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_paddle_wallet_ledger_created ON paddle_wallet_ledger (created_at DESC);
+
+
+-- --- Query-path indexes (added after a query audit) -----------------------------
+-- Payment webhooks and the leads dashboard read flight_order_requests by lead
+-- and by agency; only the two gateway-reference columns were indexed (via
+-- UNIQUE). The leads list runs a per-row "latest order for this lead"
+-- subquery, which this makes an index lookup instead of a scan.
+CREATE INDEX IF NOT EXISTS idx_flight_orders_lead ON flight_order_requests (lead_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_flight_orders_agency_status ON flight_order_requests (agency_id, status, created_at DESC);
+-- The hold-expiry views only ever look at rows still on hold.
+CREATE INDEX IF NOT EXISTS idx_flight_orders_on_hold ON flight_order_requests (hold_expires_at) WHERE status = 'on_hold';
+-- get_earned_ledger_entry_for_order looks the ledger up by order id.
+CREATE INDEX IF NOT EXISTS idx_booking_ledger_order ON booking_ledger_entries (flight_order_request_id);
+-- "the WhatsApp conversation for this lead" (leads drawer, takeover, booking
+-- confirmation) filters on lead_id alone.
+CREATE INDEX IF NOT EXISTS idx_wa_conversations_lead ON whatsapp_conversations (lead_id) WHERE lead_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_wa_conversations_thread ON whatsapp_conversations (thread_id) WHERE thread_id IS NOT NULL;
+-- Pipeline filter on the agency leads list: tenant first, then status,
+-- newest first — the single-column status/source indexes above can't serve
+-- a tenant-scoped, sorted query.
+CREATE INDEX IF NOT EXISTS idx_leads_agency_status ON leads (agency_id, status, updated_at DESC);
+
+-- Trip-style step of the WhatsApp greeting flow: NULL = not in it,
+-- 'ask' = the style list menu was sent and a tap is awaited, 'style_<key>'
+-- = a style was picked and the traveler's destination/dates are awaited.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS style_stage TEXT;

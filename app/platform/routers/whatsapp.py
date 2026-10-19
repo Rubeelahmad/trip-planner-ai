@@ -53,7 +53,10 @@ router = APIRouter(prefix="/api/whatsapp", tags=["whatsapp"])
 # trip" needs no steering hint since a traveler's first message is already
 # a trip-planning request. A WhatsApp "list" message (not "reply buttons",
 # which hard-cap at 3) so there's room for more than 3 options here.
-_MENU_GREETING = "Hi! 👋 I'm your personal trip planner — what can I help you with today?"
+_MENU_GREETING = (
+    "Hi! 👋 I'm your personal trip planner. I can find live flights and hotels, check the "
+    "weather and build a day-by-day itinerary for you — what would you like to do?"
+)
 _MENU_BUTTON_LABEL = "See options"
 _MENU_ROWS = [
     ("plan_ai", "Plan a new trip", "Flights, hotels & a full day-by-day plan"),
@@ -64,6 +67,34 @@ _MENU_ROWS = [
     ("request_proposal", "Request a proposal", "Get a priced plan to review"),
     ("talk_to_agent", "Talk to a person", "Skip the AI, chat with our team"),
 ]
+# Same eight trip styles as the web planner's "Choose a trip style" cards.
+# Tapping "Plan a new trip" with no trip details yet sends this second menu,
+# then asks for destination / dates / travellers, and tailors the plan to the
+# style — instead of the AI having to guess from a bare "hi".
+_STYLE_PROMPT = "What kind of trip are you planning? Pick a style and I'll tailor the plan to it."
+_STYLE_BUTTON_LABEL = "Trip styles"
+_STYLES = {
+    "style_honeymoon": ("Honeymoon", "Romantic escapes for two", "Plan a 7-night honeymoon for 2 in the Maldives with a private villa"),
+    "style_family": ("Family vacation", "Kid-friendly, stress-free", "Plan a 5-day family holiday for 2 adults and 2 kids in Dubai"),
+    "style_corporate": ("Corporate tour", "Company trips and retreats", "Plan a 4-day corporate retreat for 25 employees in Istanbul"),
+    "style_group": ("Groups & organisations", "Schools, clubs and communities", "Organise a 6-day group tour for 30 people from a community organisation to Turkey"),
+    "style_solo": ("Solo adventure", "Travel your own way", "Plan a 10-day solo trip to Japan on a mid-range budget"),
+    "style_friends": ("Friends getaway", "Weekends away together", "Plan a long weekend in Barcelona for 4 friends"),
+    "style_luxury": ("Luxury escape", "5-star stays and fine dining", "Plan a 7-day luxury trip to Paris with 5-star hotels for 2 people"),
+    "style_adventure": ("Adventure & nature", "Hikes, wildlife, the outdoors", "Plan an 8-day adventure trip in Switzerland with hiking and scenic train rides"),
+}
+_STYLE_ROWS = [(key, title, desc) for key, (title, desc, _example) in _STYLES.items()] + [
+    ("style_other", "Something else", "Describe your own trip idea"),
+]
+_SURPRISE_RE = re.compile(r"^\s*(surprise( me)?|anything|any|you choose|you decide|suggest( something)?)\s*[.!?]?\s*$", re.IGNORECASE)
+
+
+def _has_trip_details(text: str) -> bool:
+    """A real trip request ('plan 5 days in Rome'), as opposed to a bare
+    greeting or filler that carries nothing to plan from."""
+    return len(text.split()) >= 4 and not _MENU_KEYWORDS_RE.match(text)
+
+
 _BUTTON_STEERING = {
     "search_hotels": "Please focus on searching hotels for this trip.",
     "search_flights": "Please focus on searching flights for this trip.",
@@ -320,6 +351,7 @@ async def _handle_message_for_channel(msg: dict, channel: dict) -> None:
         await repo.set_whatsapp_conversation_booking_offer(conversation["id"], False)
         await repo.set_whatsapp_conversation_proposal_selection(conversation["id"], False)
         await repo.set_whatsapp_conversation_awaiting_feedback(conversation["id"], False)
+        await repo.set_whatsapp_conversation_style_stage(conversation["id"], None)
         await repo.set_whatsapp_conversation_menu_pending(conversation["id"], True)
         await _send_reply_via_channel(channel, wa_id, kind="menu")
         return
@@ -364,7 +396,35 @@ async def _handle_message_for_channel(msg: dict, channel: dict) -> None:
         return
 
     message_for_ai = display_text
-    if conversation["menu_pending"]:
+    style_stage = conversation.get("style_stage")
+    if style_stage:
+        await repo.set_whatsapp_conversation_style_stage(conversation["id"], None)
+        if style_stage == "ask":
+            if msg["kind"] == "button" and msg["button_id"] in _STYLES:
+                title, _desc, _example = _STYLES[msg["button_id"]]
+                await repo.set_whatsapp_conversation_style_stage(conversation["id"], msg["button_id"])
+                await _send_reply_via_channel(
+                    channel, wa_id, kind="text",
+                    text=(
+                        f"Lovely — a {title.lower()} trip! ✨ Tell me where you'd like to go, roughly when, "
+                        "and how many of you are travelling. Not sure yet? Reply *surprise me* and I'll suggest a plan."
+                    ),
+                )
+                return
+            if msg["kind"] == "button" and msg["button_id"] == "style_other":
+                await _send_reply_via_channel(
+                    channel, wa_id, kind="text",
+                    text="Of course! Describe your trip in your own words — where, when, who's coming and any budget in mind.",
+                )
+                return
+            # They typed instead of tapping — treat it as their trip request.
+        elif style_stage in _STYLES:
+            title, _desc, example = _STYLES[style_stage]
+            message_for_ai = (
+                example if _SURPRISE_RE.match(display_text)
+                else f"{display_text}\n\n(This is a {title.lower()} trip — tailor the plan to that style.)"
+            )
+    elif conversation["menu_pending"]:
         await repo.set_whatsapp_conversation_menu_pending(conversation["id"], False)
         if msg["kind"] == "button":
             if msg["button_id"] == "talk_to_agent":
@@ -380,6 +440,13 @@ async def _handle_message_for_channel(msg: dict, channel: dict) -> None:
             if msg["button_id"] == "offers_packages":
                 await _start_offers_packages_flow(conversation, channel, agency_id, wa_id)
                 return
+            if msg["button_id"] == "plan_ai":
+                history = await repository.list_messages(conversation["thread_id"])
+                first_user_text = next((m["content"] for m in history if m["role"] == "user"), "")
+                if not _has_trip_details(first_user_text):
+                    await repo.set_whatsapp_conversation_style_stage(conversation["id"], "ask")
+                    await _send_reply_via_channel(channel, wa_id, kind="styles")
+                    return
             # The graph hasn't run yet for this thread — recover the
             # traveler's original first message (already in the transcript,
             # see above) and steer it with what they tapped. A little
@@ -819,6 +886,11 @@ async def _send_reply_via_channel(
                 phone_number_id=channel["phone_number_id"], access_token=access_token, to=wa_id,
                 body_text=_MENU_GREETING, button_label=_MENU_BUTTON_LABEL, rows=_MENU_ROWS,
             )
+        elif kind == "styles":
+            await send_list_menu(
+                phone_number_id=channel["phone_number_id"], access_token=access_token, to=wa_id,
+                body_text=_STYLE_PROMPT, button_label=_STYLE_BUTTON_LABEL, rows=_STYLE_ROWS,
+            )
         elif kind == "itinerary_review":
             await send_list_menu(
                 phone_number_id=channel["phone_number_id"], access_token=access_token, to=wa_id,
@@ -860,6 +932,15 @@ async def _send_reply_via_channel(
                 )
 
 
+def _event_kinds(payload: dict) -> str:
+    """Field names of a webhook payload's changes, for logging — never the
+    payload itself, which carries phone numbers and message text."""
+    try:
+        return ",".join(sorted({c.get("field", "?") for e in payload.get("entry", []) for c in e.get("changes", [])})) or "none"
+    except (AttributeError, TypeError):
+        return "unparseable"
+
+
 @router.post("/webhook")
 async def receive_webhook(request: Request, x_hub_signature_256: str | None = Header(default=None)):
     if not settings.whatsapp_webhook_enabled:
@@ -882,7 +963,8 @@ async def receive_webhook(request: Request, x_hub_signature_256: str | None = He
         # lead/thread is tied to a status update), but logged in full so a
         # "why didn't my message arrive" question can be answered from
         # this app's own logs instead of guessing.
-        logger.info("WhatsApp webhook received a non-message event: %s", json.dumps(payload)[:2000])
+        # Event types only — status payloads carry the recipient's phone number.
+        logger.info("WhatsApp webhook received a non-message event (%s)", _event_kinds(payload))
 
     for msg in messages:
         channel = await repo.get_whatsapp_channel_by_phone_number_id(msg["phone_number_id"])
@@ -893,6 +975,15 @@ async def receive_webhook(request: Request, x_hub_signature_256: str | None = He
             if not verify_signature(app_secret, raw_body, x_hub_signature_256):
                 logger.warning("WhatsApp signature mismatch for phone_number_id=%s — message dropped", msg["phone_number_id"])
                 continue
+        elif settings.environment == "production":
+            # Without the app secret the payload can't be authenticated, so
+            # anyone who learns the webhook URL could forge a traveler's
+            # message. Refuse rather than trust it.
+            logger.error(
+                "WhatsApp channel %s has no app secret stored — unsigned message dropped. Add it in the channel settings.",
+                msg["phone_number_id"],
+            )
+            continue
         # One at a time, not gathered concurrently: astream_turn already
         # serializes per thread_id via its own lock, and a webhook batch is
         # small (Meta typically sends one message per POST) — no need for

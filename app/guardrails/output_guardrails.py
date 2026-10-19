@@ -12,14 +12,49 @@ import re
 
 from pydantic import BaseModel
 
-from app.guardrails.patterns import MAX_OUTPUT_CHARS
+from app.guardrails.patterns import MAX_OUTPUT_CHARS, SECRET_RE
 
 _PRICE_RE = re.compile(r"\$\s?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)")
 _LEAK_MARKERS = (
     "you are an expert ai trip-planning",
     "system prompt:",
     "<system>",
+    "<|im_start|>",
+    "[inst]",
 )
+
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]*)[^)]*\)")
+_HTML_TAG_RE = re.compile(r"</?(script|iframe|object|embed|style|link|meta|form|img)\b[^>]*>", re.IGNORECASE)
+
+
+def sanitize_output(text: str) -> tuple[str, list[str]]:
+    """Makes agent-authored markdown safe to render. Prompt injection via a
+    tool result is the realistic way a model ends up emitting an image or
+    link that quietly sends conversation content to a third party, so:
+    markdown images and raw HTML tags are dropped, links survive only if
+    they are https, and anything shaped like a credential is masked.
+    Returns the cleaned text and what was changed (for the guardrail log)."""
+    changes: list[str] = []
+    cleaned = _MD_IMAGE_RE.sub("", text)
+    if cleaned != text:
+        changes.append("markdown_image_removed")
+    no_html = _HTML_TAG_RE.sub("", cleaned)
+    if no_html != cleaned:
+        changes.append("html_removed")
+    cleaned = no_html
+
+    def _link(m: re.Match) -> str:
+        return m.group(0) if m.group(2).lower().startswith("https://") else m.group(1)
+
+    relinked = _MD_LINK_RE.sub(_link, cleaned)
+    if relinked != cleaned:
+        changes.append("unsafe_link_removed")
+    cleaned = relinked
+    masked = SECRET_RE.sub("[redacted-secret]", cleaned)
+    if masked != cleaned:
+        changes.append("secret_redacted")
+    return masked, changes
 
 
 class OutputGuardrailResult(BaseModel):

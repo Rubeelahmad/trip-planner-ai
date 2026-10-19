@@ -65,11 +65,24 @@ def _optional_url(value: str | None) -> str | None:
     return value
 
 
+_COMMON_PASSWORDS = frozenset({
+    "password", "password1", "password12", "password123", "passw0rd", "qwerty", "qwertyuiop", "qwerty123",
+    "letmein", "welcome", "welcome1", "welcome123", "admin", "administrator", "iloveyou", "monkey", "dragon",
+    "abc123", "abcd1234", "abcdefgh", "11111111", "1234567890", "123456789", "12345678", "0123456789",
+    "changeme", "trustno1", "football", "baseball", "sunshine", "princess", "superman", "travel", "tripplanner",
+})
+
+
 def _password(value: str) -> str:
-    if len(value) < 8:
-        raise ValueError("Password must be at least 8 characters.")
+    if len(value) < 10:
+        raise ValueError("Password must be at least 10 characters.")
     if len(value) > 200:
         raise ValueError("Password is too long.")
+    lowered = value.lower()
+    if lowered in _COMMON_PASSWORDS or len(set(lowered)) < 4:
+        raise ValueError("That password is too easy to guess — choose something less common.")
+    if value.isdigit() or value.isalpha():
+        raise ValueError("Mix letters with numbers or symbols.")
     return value
 
 
@@ -858,6 +871,65 @@ class FlightPassengerInfo(BaseModel):
     passport_country: str | None = Field(default=None, min_length=2, max_length=2)
 
     _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, v: str) -> str:
+        v = v.strip().lower().rstrip(".")
+        if v not in ("mr", "ms", "mrs", "miss", "dr", "mx"):
+            raise ValueError("Choose a valid title.")
+        return v
+
+    @field_validator("gender")
+    @classmethod
+    def _gender(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in ("m", "f"):
+            raise ValueError("Gender must be M or F.")
+        return v
+
+    @field_validator("given_name", "family_name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if not v or not re.fullmatch(r"[^\W\d_]+(?:[ '\-.][^\W\d_]+)*\.?", v, re.UNICODE):
+            raise ValueError("Names may only contain letters, spaces, hyphens and apostrophes.")
+        return v
+
+    @field_validator("born_on")
+    @classmethod
+    def _born_on(cls, v: str) -> str:
+        try:
+            d = date.fromisoformat(v.strip())
+        except ValueError:
+            raise ValueError("Date of birth must be YYYY-MM-DD.")
+        today = date.today()
+        if d >= today or (today.year - d.year) > 120:
+            raise ValueError("Enter a valid date of birth.")
+        return d.isoformat()
+
+    @field_validator("passport_expiry")
+    @classmethod
+    def _passport_expiry(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        try:
+            d = date.fromisoformat(v.strip())
+        except ValueError:
+            raise ValueError("Passport expiry must be YYYY-MM-DD.")
+        if d <= date.today() or d.year > date.today().year + 25:
+            raise ValueError("Passport must not be expired.")
+        return d.isoformat()
+
+    @field_validator("passport_number")
+    @classmethod
+    def _passport_number(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        v = v.strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]{4,20}", v):
+            raise ValueError("Enter a valid passport number.")
+        return v
 
 
 class SelectedBaggageItem(BaseModel):

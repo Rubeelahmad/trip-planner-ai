@@ -13,6 +13,7 @@ import logging
 import httpx
 
 from app.platform import crypto, notifications, repo
+from app.platform.payment_guards import underpayment_reason
 from app.platform.whatsapp_gateway import WhatsAppSendError, send_post_booking_menu, send_text_message
 from app.tools import flights as flights_tool
 
@@ -45,7 +46,9 @@ async def apply_lead_booking_payment(
     if lead is None:
         return
 
-    booking_reference = await complete_flight_order_if_pending(gateway=gateway, reference=reference)
+    booking_reference = await complete_flight_order_if_pending(
+        gateway=gateway, reference=reference, paid_cents=amount_cents, paid_currency=currency,
+    )
 
     try:
         channel = await repo.get_whatsapp_channel_by_agency(lead["agency_id"])
@@ -113,20 +116,46 @@ async def _record_earned_ledger_entry(pending: dict, *, gateway: str, reference:
         logger.exception("booking ledger entry failed for %s reference %s", gateway, reference)
 
 
-async def complete_flight_order_if_pending(*, gateway: str, reference: str) -> str | None:
+async def _reject_if_underpaid(pending: dict, *, gateway: str, reference: str, paid_cents: int | None, paid_currency: str | None) -> bool:
+    """Fail-closed amount check before any money is spent with the airline.
+    A payment that doesn't cover the quote is NOT ticketed: the request is
+    marked failed and the team alerted to refund or follow up manually."""
+    expected = pending.get("customer_facing_amount") or pending.get("total_amount")
+    problem = underpayment_reason(
+        paid_cents=paid_cents, paid_currency=paid_currency,
+        expected_amount=expected, expected_currency=pending.get("currency"),
+    )
+    if problem is None:
+        return False
+    logger.error("payment guard blocked ticketing for %s reference %s: %s", gateway, reference, problem)
+    reason = f"Payment guard: {problem} Not ticketed — review and refund or contact the traveler."
+    await repo.mark_flight_order_failed(pending["id"], reason)
+    await alert_booking_fulfillment_failed(pending, reason)
+    return True
+
+
+async def complete_flight_order_if_pending(
+    *, gateway: str, reference: str, paid_cents: int | None = None, paid_currency: str | None = None,
+) -> str | None:
     """Dispatches to whichever of the two flight-order completion paths
     this payment was actually for — a brand-new instant booking
     (create_duffel_order_if_pending) or paying off a previously-held one
     (pay_held_order_if_pending). Returns None (not an error) if neither
     matches — a hotel booking, or a flight order a retried webhook
     delivery already processed."""
-    booking_reference = await create_duffel_order_if_pending(gateway=gateway, reference=reference)
+    booking_reference = await create_duffel_order_if_pending(
+        gateway=gateway, reference=reference, paid_cents=paid_cents, paid_currency=paid_currency,
+    )
     if booking_reference is not None:
         return booking_reference
-    return await pay_held_order_if_pending(gateway=gateway, reference=reference)
+    return await pay_held_order_if_pending(
+        gateway=gateway, reference=reference, paid_cents=paid_cents, paid_currency=paid_currency,
+    )
 
 
-async def create_duffel_order_if_pending(*, gateway: str, reference: str) -> str | None:
+async def create_duffel_order_if_pending(
+    *, gateway: str, reference: str, paid_cents: int | None = None, paid_currency: str | None = None,
+) -> str | None:
     """If this payment was for a direct, brand-new flight booking (see
     routers/public.py's book_flight), the real Duffel order — an actual
     PNR — is only created now, after payment has genuinely cleared, never
@@ -142,6 +171,10 @@ async def create_duffel_order_if_pending(*, gateway: str, reference: str) -> str
         else await repo.get_pending_flight_order_request_by_paddle_transaction(reference)
     )
     if pending is None:
+        return None
+    if paid_cents is not None and await _reject_if_underpaid(
+        pending, gateway=gateway, reference=reference, paid_cents=paid_cents, paid_currency=paid_currency,
+    ):
         return None
     try:
         order = await flights_tool.create_order(
@@ -166,7 +199,9 @@ async def create_duffel_order_if_pending(*, gateway: str, reference: str) -> str
     return booking_reference
 
 
-async def pay_held_order_if_pending(*, gateway: str, reference: str) -> str | None:
+async def pay_held_order_if_pending(
+    *, gateway: str, reference: str, paid_cents: int | None = None, paid_currency: str | None = None,
+) -> str | None:
     """If this payment was for paying off a previously-held flight order
     (see routers/public.py's pay_flight_hold), completes it now via
     pay_for_held_order — the Duffel order already exists (created at hold
@@ -180,6 +215,10 @@ async def pay_held_order_if_pending(*, gateway: str, reference: str) -> str | No
         else await repo.get_awaiting_hold_payment_by_paddle_transaction(reference)
     )
     if pending is None:
+        return None
+    if paid_cents is not None and await _reject_if_underpaid(
+        pending, gateway=gateway, reference=reference, paid_cents=paid_cents, paid_currency=paid_currency,
+    ):
         return None
     try:
         order = await flights_tool.pay_for_held_order(

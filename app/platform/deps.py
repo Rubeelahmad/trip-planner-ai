@@ -253,4 +253,15 @@ signup_limiter = SlidingWindowLimiter(max_events=15, window_seconds=60 * 60)
 
 
 def client_ip(request: Request) -> str:
+    """The caller's IP for rate limiting. X-Forwarded-For is honoured only
+    when TRUST_PROXY_HEADERS is on (this app is behind a proxy you control
+    that overwrites the header) — taking its last entry, the one the proxy
+    itself appended, never a client-supplied leftmost value."""
+    from app.config import settings  # local import: avoid a cycle at module load
+
+    if settings.trust_proxy_headers:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if parts:
+            return parts[-1][:64]
     return request.client.host if request.client else "unknown"

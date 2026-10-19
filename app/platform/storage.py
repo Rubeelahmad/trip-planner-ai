@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.config import settings
+from app.platform.hardening import UnsafeURL, assert_public_http_url, sniff_content_type
 
 logger = logging.getLogger("trip_planner.platform.storage")
 
@@ -54,16 +55,23 @@ class StorageError(Exception):
     422 (it's not the caller's fault)."""
 
 
-def _validate(content_type: str, size_bytes: int) -> str:
-    ext = ALLOWED_CONTENT_TYPES.get((content_type or "").split(";")[0].strip().lower())
-    if ext is None:
+def _validate(content_type: str, data: bytes) -> tuple[str, str]:
+    """Returns (extension, content type). The type is decided by the file's
+    own magic bytes — the client-declared header is only a hint and must
+    agree with them, so an HTML/script payload can't be uploaded under an
+    image content type."""
+    declared = (content_type or "").split(";")[0].strip().lower()
+    if declared not in ALLOWED_CONTENT_TYPES:
         raise UploadRejected(
             f"Unsupported file type {content_type!r}. Allowed: JPEG, PNG, WEBP, GIF images, or PDF."
         )
     max_bytes = settings.max_upload_mb * 1024 * 1024
-    if size_bytes > max_bytes:
+    if len(data) > max_bytes:
         raise UploadRejected(f"File is too large — the limit is {settings.max_upload_mb} MB.")
-    return ext
+    actual = sniff_content_type(data)
+    if actual is None or actual != declared:
+        raise UploadRejected("The file's contents don't match its declared type.")
+    return ALLOWED_CONTENT_TYPES[actual], actual
 
 
 def _object_key(*, category: str, ext: str, filename_hint: str | None = None) -> str:
@@ -156,7 +164,7 @@ def _key_from_url(url: str) -> str | None:
 def save_bytes(data: bytes, *, content_type: str, category: str, filename_hint: str | None = None) -> str:
     """Validates and stores an upload, returning its public URL. Raises
     UploadRejected (bad type/too large) or StorageError (backend failure)."""
-    ext = _validate(content_type, len(data))
+    ext, content_type = _validate(content_type, data)
     key = _object_key(category=category, ext=ext, filename_hint=filename_hint)
     if settings.storage_enabled:
         return _s3_save(key, data, content_type)
@@ -203,14 +211,28 @@ async def fetch_bytes(url: str | None) -> bytes | None:
         except OSError:
             return None
     try:
-        import httpx
+        import asyncio
 
         from app.tools.http import new_client
 
-        async with new_client(timeout=10.0) as client:
-            resp = await client.get(url)
-        if resp.status_code == 200:
-            return resp.content
+        # External URLs are user-supplied (an agency's own logo host), so
+        # refuse anything that resolves to an internal address (SSRF), never
+        # follow redirects to one, and cap how much is read.
+        await asyncio.to_thread(assert_public_http_url, url)
+        limit = 10 * 1024 * 1024
+        async with new_client(timeout=10.0, follow_redirects=False) as client:
+            async with client.stream("GET", url) as resp:
+                if resp.status_code != 200:
+                    return None
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    buf.extend(chunk)
+                    if len(buf) > limit:
+                        logger.warning("refusing oversized remote file from %s", url)
+                        return None
+                return bytes(buf)
+    except UnsafeURL:
+        logger.warning("blocked fetch of non-public URL %s", url)
     except Exception:  # noqa: BLE001 — a fetch failure just means no logo, not a request failure
         logger.warning("failed to fetch stored file bytes from %s", url, exc_info=True)
     return None

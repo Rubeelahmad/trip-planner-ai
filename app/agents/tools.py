@@ -3,6 +3,7 @@
 stay framework-agnostic (they're also used by the legacy `/plan-trip`
 endpoint and are exposed directly as MCP tools in `app/main.py`)."""
 from langchain_core.tools import tool
+from app.guardrails.input_guardrails import sanitize_untrusted
 
 from app.tools.currency import convert_currency
 from app.tools.flights import search_flights
@@ -15,14 +16,14 @@ from app.tools.weather import get_weather_forecast
 async def geocode_city_tool(city: str) -> dict:
     """Resolve a free-text place/city name to latitude, longitude, and country.
     Call this before get_weather_tool, since weather needs coordinates."""
-    return await geocode_city(city)
+    return sanitize_untrusted(await geocode_city(city))
 
 
 @tool
 async def get_weather_tool(lat: float, lon: float, start_date: str, end_date: str) -> dict:
     """Get the daily weather forecast (max/min temp in C, precipitation, condition)
     for a location and date range. Dates must be YYYY-MM-DD."""
-    return await get_weather_forecast(lat, lon, start_date, end_date)
+    return sanitize_untrusted(await get_weather_forecast(lat, lon, start_date, end_date))
 
 
 @tool
@@ -35,7 +36,7 @@ async def search_flights_tool(
 ) -> dict:
     """Search round-trip or one-way flight offers between two cities/airports.
     origin/destination may be city names or IATA codes. Dates are YYYY-MM-DD."""
-    return await search_flights(origin, destination, departure_date, return_date, adults)
+    return sanitize_untrusted(await search_flights(origin, destination, departure_date, return_date, adults))
 
 
 @tool
@@ -44,7 +45,7 @@ async def search_hotels_tool(
 ) -> dict:
     """Search hotel offers in a city for a given check-in/check-out date range
     (YYYY-MM-DD)."""
-    return await search_hotels(city, check_in, check_out, adults)
+    return sanitize_untrusted(await search_hotels(city, check_in, check_out, adults))
 
 
 @tool

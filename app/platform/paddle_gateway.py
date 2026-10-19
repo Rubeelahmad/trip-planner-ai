@@ -29,6 +29,7 @@ mark_invoice_paid_via_stripe exactly."""
 import hashlib
 import hmac
 import logging
+import time
 
 import httpx
 from app.tools.http import new_client
@@ -397,6 +398,13 @@ def verify_webhook_signature(payload: bytes, signature_header: str) -> bool:
         ts, h1 = parts["ts"], parts["h1"]
     except (KeyError, ValueError):
         return False
-    signed_payload = f"{ts}:{payload.decode('utf-8')}"
+    # Replay protection: a captured, validly-signed webhook is only good
+    # for a few minutes (Paddle's own recommended tolerance is 5).
+    try:
+        if abs(time.time() - int(ts)) > 300:
+            return False
+        signed_payload = f"{ts}:{payload.decode('utf-8')}"
+    except (ValueError, UnicodeDecodeError):
+        return False
     computed = hmac.new(settings.paddle_webhook_secret.encode(), signed_payload.encode(), hashlib.sha256).hexdigest()
     return hmac.compare_digest(computed, h1)

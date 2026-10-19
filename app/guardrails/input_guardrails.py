@@ -16,6 +16,8 @@ from app.guardrails.patterns import (
     MAX_INPUT_CHARS,
     _DISALLOWED_RE,
     _JAILBREAK_RE,
+    SECRET_RE,
+    normalize_text,
     redact_pii,
 )
 
@@ -31,7 +33,7 @@ class GuardrailResult(BaseModel):
 
 def check_input(text: str) -> GuardrailResult:
     flags: list[str] = []
-    stripped = (text or "").strip()
+    stripped = normalize_text(text).strip()
 
     if not stripped:
         return GuardrailResult(allowed=False, reason="Empty message.", flags=["empty"])
@@ -63,7 +65,32 @@ def check_input(text: str) -> GuardrailResult:
             flags=["jailbreak_attempt"],
         )
 
+    # A pasted credential is never useful to the planner and shouldn't be
+    # stored in the thread history or sent to the model provider.
+    if SECRET_RE.search(stripped):
+        flags.append("secret_redacted")
+        stripped = SECRET_RE.sub("[redacted-secret]", stripped)
+
     return GuardrailResult(allowed=True, flags=flags, redacted_text=redact_pii(stripped))
+
+
+_UNTRUSTED_MAX_STR = 600
+
+
+def sanitize_untrusted(value):
+    """Cleans data that came from a third party (hotel names, airline
+    remarks, geocoder labels) before it's put in front of the model — an
+    attacker who controls a listing's text must not be able to smuggle
+    instructions in. Strings are normalised, length-capped, and any
+    instruction-override phrase is replaced; structure is preserved."""
+    if isinstance(value, str):
+        cleaned = normalize_text(value)[:_UNTRUSTED_MAX_STR]
+        return _JAILBREAK_RE.sub("[removed]", cleaned)
+    if isinstance(value, dict):
+        return {k: sanitize_untrusted(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [sanitize_untrusted(v) for v in value]
+    return value
 
 
 _TOPICAL_SYSTEM_PROMPT = """You are a strict topical-relevance classifier for a \

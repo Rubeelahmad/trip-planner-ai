@@ -15,7 +15,7 @@ from typing import Any
 import asyncpg
 
 from app.db.pool import get_pool
-from app.platform import cache, security
+from app.platform import cache, crypto, security
 
 logger = logging.getLogger("trip_planner.platform.repo")
 
@@ -26,6 +26,24 @@ def _row(r) -> dict | None:
 
 def _rows(rs) -> list[dict]:
     return [dict(r) for r in rs]
+
+
+def _order_row(r) -> dict | None:
+    """A flight_order_requests row with its passengers' encrypted identity
+    fields decrypted (see crypto.protect_passengers)."""
+    row = _row(r)
+    if row is not None and row.get("passengers"):
+        row["passengers"] = crypto.reveal_passengers(row["passengers"])
+    return row
+
+
+# Drops the identity-document fields (and their encrypted blob) from every
+# passenger once the airline order exists — Duffel holds them from then on,
+# so we keep only what the dashboard needs (name, email, phone).
+_PURGE_PASSENGER_PII_SQL = (
+    "passengers = COALESCE((SELECT jsonb_agg(p - 'passport_number' - 'passport_expiry' - 'passport_country' - 'born_on' - '_enc') "
+    "FROM jsonb_array_elements(passengers) p), '[]'::jsonb)"
+)
 
 
 def _build_update(table: str, allowed: set[str], fields: dict[str, Any], *, jsonb: set[str] = frozenset()) -> tuple[str, list]:
@@ -993,6 +1011,7 @@ async def backfill_popular_counts() -> int:
     async with get_pool().acquire() as conn:
         async with conn.transaction():
             await conn.execute("SELECT pg_advisory_xact_lock(hashtext('popular_daily_counts_backfill'))")
+            await conn.execute("SET LOCAL statement_timeout = 0")  # one-off rebuild; may scan a long event history
             if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM popular_daily_counts)"):
                 return 0
             written = 0
@@ -2251,7 +2270,7 @@ _WA_CONV_COLUMNS = (
     "awaiting_email, email_asked, pending_ai_message, booking_offer_pending, itinerary_review_pending, "
     "awaiting_reference, awaiting_packages_destination, awaiting_custom_proposal, "
     "awaiting_proposal_selection, pending_proposals, awaiting_feedback, feedback_requested, "
-    "abandonment_nudge_sent_at, last_inbound_at, last_read_at, created_at"
+    "abandonment_nudge_sent_at, last_inbound_at, last_read_at, created_at, style_stage"
 )
 
 
@@ -2350,6 +2369,10 @@ async def set_whatsapp_conversation_email_gate(conversation_id: int, *, awaiting
         """,
         awaiting, pending_message, conversation_id,
     )
+
+
+async def set_whatsapp_conversation_style_stage(conversation_id: int, stage: str | None) -> None:
+    await get_pool().execute("UPDATE whatsapp_conversations SET style_stage = $1 WHERE id = $2", stage, conversation_id)
 
 
 async def set_whatsapp_conversation_booking_offer(conversation_id: int, pending: bool) -> None:
@@ -3017,23 +3040,23 @@ async def create_flight_order_request(
         RETURNING *
         """,
         agency_id, lead_id, payment_gateway, stripe_checkout_session_id, paddle_transaction_id,
-        offer_id, passenger_ids, total_amount, currency, passengers, order_type,
+        offer_id, passenger_ids, total_amount, currency, crypto.protect_passengers(passengers), order_type,
         revalidated_amount, revalidated_currency,
         customer_facing_amount, agency_markup_amount, platform_fee_amount, markup_bps, platform_fee_bps,
         selected_services,
     )
-    return _row(row)
+    return _order_row(row)
 
 
 async def get_pending_flight_order_request_by_stripe_session(session_id: str) -> dict | None:
-    return _row(await get_pool().fetchrow(
+    return _order_row(await get_pool().fetchrow(
         "SELECT * FROM flight_order_requests WHERE stripe_checkout_session_id = $1 AND status = 'pending'",
         session_id,
     ))
 
 
 async def get_pending_flight_order_request_by_paddle_transaction(transaction_id: str) -> dict | None:
-    return _row(await get_pool().fetchrow(
+    return _order_row(await get_pool().fetchrow(
         "SELECT * FROM flight_order_requests WHERE paddle_transaction_id = $1 AND status = 'pending'",
         transaction_id,
     ))
@@ -3041,7 +3064,7 @@ async def get_pending_flight_order_request_by_paddle_transaction(transaction_id:
 
 async def mark_flight_order_booked(request_id: int, duffel_order_id: str, booking_reference: str | None) -> None:
     await get_pool().execute(
-        "UPDATE flight_order_requests SET status = 'booked', duffel_order_id = $2, booking_reference = $3, updated_at = now() WHERE id = $1",
+        f"UPDATE flight_order_requests SET status = 'booked', duffel_order_id = $2, booking_reference = $3, {_PURGE_PASSENGER_PII_SQL}, updated_at = now() WHERE id = $1",
         request_id, duffel_order_id, booking_reference,
     )
 
@@ -3050,9 +3073,10 @@ async def mark_flight_order_on_hold(
     request_id: int, duffel_order_id: str, booking_reference: str | None, hold_expires_at,
 ) -> None:
     await get_pool().execute(
-        """
+        f"""
         UPDATE flight_order_requests
-        SET status = 'on_hold', duffel_order_id = $2, booking_reference = $3, hold_expires_at = $4, updated_at = now()
+        SET status = 'on_hold', duffel_order_id = $2, booking_reference = $3, hold_expires_at = $4,
+            {_PURGE_PASSENGER_PII_SQL}, updated_at = now()
         WHERE id = $1
         """,
         request_id, duffel_order_id, booking_reference, hold_expires_at,
@@ -3060,7 +3084,7 @@ async def mark_flight_order_on_hold(
 
 
 async def get_flight_order_request_for_agency(agency_id: int, order_request_id: int) -> dict | None:
-    return _row(await get_pool().fetchrow(
+    return _order_row(await get_pool().fetchrow(
         "SELECT * FROM flight_order_requests WHERE id = $1 AND agency_id = $2", order_request_id, agency_id,
     ))
 
@@ -3084,13 +3108,13 @@ async def set_flight_order_request_payment_reference(
 
 
 async def get_awaiting_hold_payment_by_stripe_session(session_id: str) -> dict | None:
-    return _row(await get_pool().fetchrow(
+    return _order_row(await get_pool().fetchrow(
         "SELECT * FROM flight_order_requests WHERE stripe_checkout_session_id = $1 AND status = 'on_hold'", session_id,
     ))
 
 
 async def get_awaiting_hold_payment_by_paddle_transaction(transaction_id: str) -> dict | None:
-    return _row(await get_pool().fetchrow(
+    return _order_row(await get_pool().fetchrow(
         "SELECT * FROM flight_order_requests WHERE paddle_transaction_id = $1 AND status = 'on_hold'", transaction_id,
     ))
 
@@ -3122,7 +3146,7 @@ async def get_booked_flight_order_for_agency(agency_id: int, lead_id: int) -> di
     this agency. Callers decide what's actually allowed from 'on_hold'
     (Duffel's own cancellation API works on any order with an id,
     regardless of payment state) vs 'booked'."""
-    return _row(await get_pool().fetchrow(
+    return _order_row(await get_pool().fetchrow(
         """
         SELECT * FROM flight_order_requests
         WHERE agency_id = $1 AND lead_id = $2 AND status IN ('booked', 'on_hold') AND duffel_order_id IS NOT NULL

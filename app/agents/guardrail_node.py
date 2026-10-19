@@ -7,7 +7,7 @@ from langgraph.types import Command
 
 from app.agents.state import AgentState
 from app.config import settings
-from app.guardrails.output_guardrails import check_output
+from app.guardrails.output_guardrails import check_output, sanitize_output
 
 logger = logging.getLogger("trip_planner.guardrails")
 
@@ -32,4 +32,10 @@ async def output_guardrail_node(state: AgentState) -> Command:
             },
         )
 
+    draft = state.get("itinerary_draft") or ""
+    safe_draft, changes = sanitize_output(draft)
+    if changes:
+        logger.warning("output guardrail sanitised the draft: %s", ", ".join(changes))
+        notes = [*notes, *changes]
+        return Command(goto="approval", update={"guardrail_notes": notes, "itinerary_draft": safe_draft})
     return Command(goto="approval", update={"guardrail_notes": notes})

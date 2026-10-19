@@ -76,10 +76,28 @@ async def init_pool() -> asyncpg.Pool:
     await _ensure_database_exists(dsn)
 
     _pool = await asyncpg.create_pool(
-        dsn, min_size=1, max_size=10, init=_init_connection
+        dsn,
+        min_size=settings.db_pool_min_size,
+        max_size=settings.db_pool_max_size,
+        init=_init_connection,
+        # Fails a hung statement instead of holding the connection forever.
+        server_settings={
+            "statement_timeout": str(settings.db_statement_timeout_ms),
+            "idle_in_transaction_session_timeout": "60000",
+            "application_name": "trip-planner-api",
+        },
+        # Recycle idle connections so a restarted/failed-over Postgres or a
+        # firewall that drops quiet sockets doesn't leave dead ones pooled.
+        max_inactive_connection_lifetime=300,
     )
     async with _pool.acquire() as conn:
-        await conn.execute(_SCHEMA_SQL)
+        # Index builds on large tables can legitimately outlast the normal
+        # per-statement ceiling.
+        await conn.execute("SET statement_timeout = 0")
+        try:
+            await conn.execute(_SCHEMA_SQL)
+        finally:
+            await conn.execute("RESET statement_timeout")
     logger.info("postgres pool ready, schema verified")
     return _pool
 

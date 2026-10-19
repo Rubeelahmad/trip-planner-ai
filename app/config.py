@@ -9,6 +9,36 @@ class Settings(BaseSettings):
 
     environment: str = "development"
 
+    # --- Hardening ---
+    # The legacy single-shot /plan-trip and /tools/* routes (and their /mcp
+    # exposure) spend paid LLM/Duffel quota with no authentication. None =
+    # follow the environment (on in development, off in production); set
+    # explicitly to override either way.
+    legacy_tools_enabled: bool | None = None
+    # Only honour X-Forwarded-For when this app really sits behind a
+    # reverse proxy you control — otherwise any client can spoof its IP
+    # and walk around every rate limit.
+    trust_proxy_headers: bool = False
+    # Comma-separated Host headers to accept (e.g. "api.example.com").
+    # Empty = accept any (development).
+    trusted_hosts: str = ""
+    max_request_body_mb: int = 20
+    # Global per-client API rate limiting (see app/platform/ratelimit.py).
+    # The multiplier scales every limit at once (0.5 = twice as strict).
+    rate_limit_enabled: bool = True
+    rate_limit_multiplier: float = 1.0
+    # A client that keeps hitting 429s is blocked outright for this long.
+    rate_limit_ban_seconds: int = 600
+    # Postgres pool sizing and a ceiling on any single statement, so one
+    # runaway query can't pin a connection (and with it the whole API).
+    # Schema bootstrap and the one-off popular-counts backfill are exempt.
+    db_pool_min_size: int = 2
+    db_pool_max_size: int = 10
+    db_statement_timeout_ms: int = 60_000
+    # Hard ceiling on any single online booking charge, in the booking's
+    # own currency — a sanity bound against a tampered or typo'd amount.
+    max_booking_amount: float = 100_000.0
+
     # --- Legacy single-shot planner (kept for backward compat / MCP) ---
     anthropic_api_key: str = ""
     # Amadeus's free Self-Service sandbox (what these pointed at) was
@@ -370,6 +400,16 @@ class Settings(BaseSettings):
             f"postgresql://{auth}@{self.postgres_host}:{self.postgres_port}"
             f"/{self.postgres_db}"
         )
+
+    @property
+    def legacy_tools_active(self) -> bool:
+        if self.legacy_tools_enabled is not None:
+            return self.legacy_tools_enabled
+        return self.environment != "production"
+
+    @property
+    def trusted_hosts_list(self) -> list[str]:
+        return [h.strip() for h in self.trusted_hosts.split(",") if h.strip()]
 
     @property
     def cors_origins_list(self) -> list[str]:

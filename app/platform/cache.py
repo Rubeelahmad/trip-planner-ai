@@ -124,3 +124,49 @@ async def acquire_lock(key: str, ttl_seconds: int) -> bool:
 
 async def release_lock(key: str) -> None:
     await delete(key)
+
+
+async def incr_window(key: str, ttl_seconds: int) -> int | None:
+    """Atomically increments a fixed-window counter and returns the new
+    count, setting the expiry on first hit. Returns None when Redis is
+    unavailable so the caller can fall back to its in-process limiter —
+    rate limiting must degrade, never fail requests."""
+    if not _active():
+        return None
+    try:
+        async with _client.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, ttl_seconds, nx=True)
+            count, _ = await pipe.execute()
+        return int(count)
+    except RedisError:
+        logger.warning("Redis rate-limit counter failed for %s — using in-process limiter", key, exc_info=True)
+        return None
+
+
+async def ttl(key: str) -> int | None:
+    if not _active():
+        return None
+    try:
+        value = await _client.ttl(key)
+        return value if value and value > 0 else None
+    except RedisError:
+        return None
+
+
+async def set_flag(key: str, ttl_seconds: int) -> None:
+    if not _active():
+        return
+    try:
+        await _client.set(key, "1", ex=ttl_seconds)
+    except RedisError:
+        logger.warning("Redis SET failed for %s", key, exc_info=True)
+
+
+async def has_flag(key: str) -> bool:
+    if not _active():
+        return False
+    try:
+        return bool(await _client.exists(key))
+    except RedisError:
+        return False

@@ -31,3 +31,6 @@ Thumbs.db
 uploads/
 cloudflared.exe
 scratch_previews/
+
+# Runtime uploads (agency photos, generated PDFs) — never source
+uploads/

@@ -22,6 +22,7 @@ from app.config import settings
 from app.db import repository
 from app.platform import cache, notifications, paddle_gateway, proposal_pdf, repo, storage
 from app.platform.booking_pricing import quote_booking
+from app.platform.payment_guards import booking_attempts, validated_amount_cents
 from app.platform.deps import (
     SlidingWindowLimiter,
     WidgetContext,
@@ -700,7 +701,7 @@ async def _hold_flight_offer(req: FlightBookingRequest, offer: dict, ctx: Widget
 
 
 async def _start_offer_checkout(
-    *, ctx: WidgetContext, name: str, email: str, phone: str, source: str, note: str,
+    *, request: Request, ctx: WidgetContext, name: str, email: str, phone: str, source: str, note: str,
     description: str, total_amount: str, currency: str, success_path: str, cancel_path: str,
     on_session_created=None,
 ) -> dict:
@@ -720,6 +721,7 @@ async def _start_offer_checkout(
     nothing equivalent yet (see hotels/book) so it just omits the hook."""
     if ctx.agency_id is None:
         raise HTTPException(status_code=400, detail="Booking isn't available outside an agency's planner.")
+    booking_attempts.check(client_ip(request), email)
     gateway = settings.booking_payment_gateway
     gateway_enabled = settings.paddle_enabled if gateway == "paddle" else settings.stripe_enabled
     if not gateway_enabled:
@@ -735,7 +737,7 @@ async def _start_offer_checkout(
             await notifications.notify_new_lead(lead, agency)
         except Exception:  # noqa: BLE001 — the lead is already saved; a notification failure must not block checkout
             logger.exception("new lead email notification failed for lead_id=%s", lead["id"])
-    amount_cents = _amount_cents(total_amount)
+    amount_cents, currency = validated_amount_cents(total_amount, currency)
 
     base = settings.frontend_base_url.rstrip("/")
     success_url = f"{base}{success_path}&session_id={{CHECKOUT_SESSION_ID}}&agency={agency['public_key']}"
@@ -844,7 +846,8 @@ async def flight_offer_extras(offer_id: str):
 
 
 @router.post("/flights/book", status_code=201)
-async def book_flight(req: FlightBookingRequest, ctx: WidgetContext = Depends(get_widget_context)):
+async def book_flight(req: FlightBookingRequest, request: Request, ctx: WidgetContext = Depends(get_widget_context)):
+    booking_attempts.check(client_ip(request), req.email)
     offer = await _revalidate_flight_offer(req, ctx)
 
     if req.hold:
@@ -891,7 +894,7 @@ async def book_flight(req: FlightBookingRequest, ctx: WidgetContext = Depends(ge
         )
 
     return await _start_offer_checkout(
-        ctx=ctx, name=req.name, email=req.email, phone=req.phone,
+        request=request, ctx=ctx, name=req.name, email=req.email, phone=req.phone,
         source="flight_booking", note=note,
         description=f"Flight {trip} — {req.departure_date}",
         # What the traveler is actually charged (provider price + this
@@ -903,7 +906,7 @@ async def book_flight(req: FlightBookingRequest, ctx: WidgetContext = Depends(ge
 
 
 @router.post("/flights/holds/{order_request_id}/pay", status_code=201)
-async def pay_flight_hold(order_request_id: int, ctx: WidgetContext = Depends(get_widget_context)):
+async def pay_flight_hold(order_request_id: int, request: Request, ctx: WidgetContext = Depends(get_widget_context)):
     """Starts a real checkout to pay off a previously-held flight order
     (see book_flight's hold=true path) — charges the SAME customer-facing
     amount (provider price + this agency's markup, extras included)
@@ -940,7 +943,7 @@ async def pay_flight_hold(order_request_id: int, ctx: WidgetContext = Depends(ge
         )
 
     return await _start_offer_checkout(
-        ctx=ctx, name=lead["name"], email=lead.get("email") or "", phone=lead.get("phone") or "",
+        request=request, ctx=ctx, name=lead["name"], email=lead.get("email") or "", phone=lead.get("phone") or "",
         source="flight_booking_hold_payment",
         note=f"Paying off held flight {order_request.get('booking_reference') or order_request_id}",
         description=f"Flight booking {order_request.get('booking_reference') or ''}".strip(),
@@ -951,13 +954,13 @@ async def pay_flight_hold(order_request_id: int, ctx: WidgetContext = Depends(ge
 
 
 @router.post("/hotels/book", status_code=201)
-async def book_hotel(req: HotelBookingRequest, ctx: WidgetContext = Depends(get_widget_context)):
+async def book_hotel(req: HotelBookingRequest, request: Request, ctx: WidgetContext = Depends(get_widget_context)):
     note = (
         f"Direct hotel booking: {req.hotel_name}, {req.city}, {req.check_in} → {req.check_out}, "
         f"{req.adults} adult(s) — {req.currency} {req.total_amount}"
     )
     return await _start_offer_checkout(
-        ctx=ctx, name=req.name, email=req.email, phone=req.phone,
+        request=request, ctx=ctx, name=req.name, email=req.email, phone=req.phone,
         source="hotel_booking", note=note,
         description=f"{req.hotel_name} — {req.check_in} to {req.check_out}",
         total_amount=req.total_amount, currency=req.currency,
