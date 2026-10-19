@@ -61,10 +61,10 @@ export default function PhoneInput({
       value={safeValue as Value}
       onChange={(v) => onChange(v ?? "")}
       placeholder={placeholder}
-      className={`phone-input rounded-lg border bg-background px-3 py-2 text-sm outline-none focus-within:ring-2 ${
+      className={`phone-input rounded-xl border bg-background px-3.5 text-sm outline-none transition hover:border-foreground/25 focus-within:ring-4 ${
         error
-          ? "border-danger focus-within:border-danger focus-within:ring-danger/20"
-          : "border-border focus-within:border-brand focus-within:ring-brand/20"
+          ? "border-danger focus-within:border-danger focus-within:ring-danger/15"
+          : "border-border focus-within:border-brand focus-within:ring-brand/15"
       }`}
       numberInputProps={{ className: "bg-transparent outline-none", onBlur }}
     />

@@ -12,7 +12,7 @@
  * hotel selection cards, ItineraryView) as-is. */
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, ArrowLeft, Bot, Sparkles, User, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Bot, Briefcase, Building2, GraduationCap, Gem, Heart, Landmark, Sparkles, User, Users, UsersRound, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import ChatInput from "@/components/chat/ChatInput";
@@ -99,7 +99,18 @@ export default function AgencyAiPlannerChat({
 }) {
   const router = useRouter();
   const { t } = useLanguage();
-  const SUGGESTIONS = [t("chat.suggestionJapan"), t("chat.suggestionRome"), t("chat.suggestionVietnam")];
+  // Agency use cases — what an agent actually plans for a client, as
+  // opposed to the traveller-facing styles (honeymoon / solo / adventure).
+  const USE_CASES = [
+    { key: "Honeymoon", icon: Heart, tone: "from-[#ff5aa5] to-[#c2105f]" },
+    { key: "Family", icon: Users, tone: "from-[#ffb454] to-[#f2674a]" },
+    { key: "Corporate", icon: Briefcase, tone: "from-[#6aa8ff] to-[#3a56d4]" },
+    { key: "Group", icon: UsersRound, tone: "from-[#4fd1a5] to-[#119a78]" },
+    { key: "Pilgrimage", icon: Landmark, tone: "from-[#7fd4b0] to-[#1c8a6a]" },
+    { key: "Student", icon: GraduationCap, tone: "from-[#b58cff] to-[#6c3fd1]" },
+    { key: "Luxury", icon: Gem, tone: "from-[#ffd37a] to-[#c98a1a]" },
+    { key: "City", icon: Building2, tone: "from-[#7fd4ff] to-[#1b8ab8]" },
+  ];
   const [threadId, setThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<LocalMessage[]>([]);
   const [pendingInterrupt, setPendingInterrupt] = useState<InterruptPayload | null>(null);
@@ -315,26 +326,35 @@ export default function AgencyAiPlannerChat({
         <>
           <div ref={scrollRef} className="flex-1 space-y-4 overflow-y-auto p-4">
             {messages.length === 0 && !pendingInterrupt ? (
-              <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand/10 text-brand">
+              <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center gap-5 py-2 text-center">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand/10 text-brand ring-1 ring-brand/15">
                   <Sparkles className="h-6 w-6" />
                 </div>
                 <div>
-                  <p className="text-sm font-semibold">{t("chat.emptyTitle")}</p>
-                  <p className="mt-1 max-w-sm text-xs text-muted">{t("chat.emptyDescription")}</p>
+                  <p className="font-display text-xl font-semibold tracking-tight">
+                    {variant === "proposal" ? t("agencyUseCases.proposalTitle") : t("agencyUseCases.title")}
+                  </p>
+                  <p className="mx-auto mt-1.5 max-w-md text-sm text-muted">{t("agencyUseCases.subtitle")}</p>
                 </div>
-                <div className="flex flex-wrap justify-center gap-2">
-                  {SUGGESTIONS.map((s) => (
+                <div className="grid w-full grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {USE_CASES.map((c) => (
                     <button
-                      key={s}
+                      key={c.key}
                       type="button"
-                      onClick={() => handleSend(s)}
-                      className="rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium transition hover:border-brand/40 hover:text-brand"
+                      onClick={() => handleSend(t(`agencyUseCases.use${c.key}Prompt`))}
+                      className="group flex flex-col items-start gap-2 rounded-2xl border border-border bg-surface p-3 text-start shadow-sm transition hover:-translate-y-0.5 hover:border-brand/40 hover:shadow-md"
                     >
-                      {s}
+                      <span className={`flex h-9 w-9 items-center justify-center rounded-xl bg-linear-to-br ${c.tone} text-white shadow-sm ring-1 ring-white/25`}>
+                        <c.icon className="h-[18px] w-[18px]" aria-hidden />
+                      </span>
+                      <span>
+                        <span className="block text-[13px] font-semibold leading-tight">{t(`agencyUseCases.use${c.key}Title`)}</span>
+                        <span className="mt-0.5 block text-[11px] leading-snug text-muted">{t(`agencyUseCases.use${c.key}Desc`)}</span>
+                      </span>
                     </button>
                   ))}
                 </div>
+                <p className="max-w-md text-xs text-muted">{t("agencyUseCases.tip")}</p>
               </div>
             ) : (
               <>

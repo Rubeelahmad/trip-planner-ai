@@ -73,12 +73,12 @@ export function Button({
 // --- Form fields -------------------------------------------------------------------
 
 const FIELD_BASE =
-  "w-full rounded-xl border bg-background px-3 text-sm text-foreground outline-none transition placeholder:text-muted/70 focus:ring-2 disabled:opacity-60";
+  "w-full rounded-xl border bg-background px-3.5 text-sm text-foreground outline-none transition placeholder:text-muted/60 hover:border-foreground/25 focus:ring-4 disabled:opacity-60";
 
 function fieldTone(error?: string | null) {
   return error
-    ? "border-danger focus:border-danger focus:ring-danger/20"
-    : "border-border focus:border-brand focus:ring-brand/20";
+    ? "border-danger focus:border-danger focus:ring-danger/15"
+    : "border-border focus:border-brand focus:ring-brand/15";
 }
 
 export function Field({
@@ -99,7 +99,7 @@ export function Field({
   return (
     <div className={className}>
       {label && (
-        <label htmlFor={htmlFor} className="mb-1.5 block text-xs font-semibold text-foreground/80">
+        <label htmlFor={htmlFor} className="mb-1.5 block text-[13px] font-semibold text-foreground/85">
           {label}
         </label>
       )}
@@ -122,12 +122,12 @@ export function Input({
   if (Icon) {
     return (
       <div className="relative">
-        <Icon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-        <input className={clsx(FIELD_BASE, "h-10 pl-9", fieldTone(error), className)} {...props} />
+        <Icon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+        <input className={clsx(FIELD_BASE, "h-11 pl-10", fieldTone(error), className)} {...props} />
       </div>
     );
   }
-  return <input className={clsx(FIELD_BASE, "h-10", fieldTone(error), className)} {...props} />;
+  return <input className={clsx(FIELD_BASE, "h-11", fieldTone(error), className)} {...props} />;
 }
 
 export function Textarea({
@@ -135,7 +135,7 @@ export function Textarea({
   className,
   ...props
 }: React.TextareaHTMLAttributes<HTMLTextAreaElement> & { error?: string | null }) {
-  return <textarea className={clsx(FIELD_BASE, "min-h-[88px] py-2.5", fieldTone(error), className)} {...props} />;
+  return <textarea className={clsx(FIELD_BASE, "min-h-[96px] py-3", fieldTone(error), className)} {...props} />;
 }
 
 export function Select({
@@ -145,7 +145,7 @@ export function Select({
   ...props
 }: React.SelectHTMLAttributes<HTMLSelectElement> & { error?: string | null }) {
   return (
-    <select className={clsx(FIELD_BASE, "h-10 cursor-pointer pr-8", fieldTone(error), className)} {...props}>
+    <select className={clsx(FIELD_BASE, "h-11 cursor-pointer pr-8", fieldTone(error), className)} {...props}>
       {children}
     </select>
   );
@@ -594,6 +594,7 @@ export function Modal({
   children,
   footer,
   size = "md",
+  icon: Icon,
 }: {
   open: boolean;
   onClose: () => void;
@@ -602,6 +603,8 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   size?: "sm" | "md" | "lg";
+  /** Optional glyph shown in a brand-tinted tile beside the title. */
+  icon?: LucideIcon;
 }) {
   const titleId = useId();
   useEscape(onClose, open);
@@ -621,7 +624,7 @@ export function Modal({
   if (!open || !mounted) return null;
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+      className="modal-backdrop fixed inset-0 z-50 flex items-end justify-center bg-[#0e0a1a]/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
       onMouseDown={onClose}
       role="dialog"
       aria-modal="true"
@@ -630,27 +633,37 @@ export function Modal({
       <div
         onMouseDown={(e) => e.stopPropagation()}
         className={clsx(
-          "flex max-h-[92dvh] w-full flex-col rounded-t-2xl border border-border bg-surface shadow-2xl sm:rounded-2xl",
+          "modal-card relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-border bg-surface shadow-2xl shadow-black/30 sm:rounded-3xl",
           { sm: "sm:max-w-sm", md: "sm:max-w-lg", lg: "sm:max-w-2xl" }[size]
         )}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
-          <div>
-            <h2 id={titleId} className="text-base font-semibold">
+        <div aria-hidden className="h-1 w-full shrink-0 bg-gradient-to-r from-brand via-[#ff7a45] to-[#f5b84a]" />
+        <div className="flex items-start gap-3.5 px-6 pb-3 pt-5">
+          {Icon && (
+            <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-brand/10 text-brand ring-1 ring-brand/15">
+              <Icon className="h-5 w-5" />
+            </span>
+          )}
+          <div className="min-w-0 flex-1">
+            <h2 id={titleId} className="font-display text-xl font-semibold leading-snug tracking-tight">
               {title}
             </h2>
-            {description && <p className="mt-0.5 text-xs text-muted">{description}</p>}
+            {description && <p className="mt-1 text-sm leading-relaxed text-muted">{description}</p>}
           </div>
           <button
             onClick={onClose}
             aria-label="Close"
-            className="rounded-lg p-1 text-muted transition hover:bg-foreground/5 hover:text-foreground"
+            className="-mr-1.5 -mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-muted transition hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4.5 w-4.5" />
           </button>
         </div>
-        <div className="scrollbar-brand flex-1 overflow-y-auto px-5 py-4">{children}</div>
-        {footer && <div className="flex justify-end gap-2 border-t border-border px-5 py-3.5">{footer}</div>}
+        <div className="scrollbar-brand flex-1 overflow-y-auto px-6 pb-5 pt-2">{children}</div>
+        {footer && (
+          <div className="flex flex-col-reverse gap-2 border-t border-border bg-foreground/[0.025] px-6 py-4 sm:flex-row sm:items-center sm:justify-end [&>button]:max-sm:w-full">
+            {footer}
+          </div>
+        )}
       </div>
     </div>,
     document.body

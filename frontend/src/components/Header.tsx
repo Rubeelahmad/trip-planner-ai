@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { BedDouble, Briefcase, Flame, LogIn, Package, Plane, type LucideIcon } from "lucide-react";
+import { BedDouble, Briefcase, ChevronRight, Flame, LogIn, Menu, Package, Plane, X, type LucideIcon } from "lucide-react";
 import PlannerMark from "@/components/chat/PlannerMark";
 import Logo from "@/components/Logo";
 import LanguageToggle from "@/components/LanguageToggle";
@@ -15,9 +17,9 @@ import type { AgencyFeatureKey } from "@/lib/b2bApi";
 interface NavItem {
   href: string;
   labelKey: string;
-  /** Null = the planner's own mark instead of a glyph tile. */
+  /** Null = the planner's own mark instead of a glyph. */
   icon: LucideIcon | null;
-  /** Gradient behind the glyph — each tab gets its own colour. */
+  /** Gradient behind the glyph tile in the mobile menu. */
   tone: string;
   /** Super-admin-controlled entitlement (agency.enabled_features) this
    * item is gated behind — hidden whenever the current agency has turned
@@ -41,15 +43,12 @@ const NAV: NavItem[] = [
   { href: "/popular-searches", labelKey: "nav.popularSearches", icon: Flame, tone: "from-[#ff9a56] to-[#e8412f]", feature: "popular_searches" },
 ];
 
-/** A small premium icon tile for a nav tab: gradient chip + white glyph
- * (or the planner mark for "Plan with AI"). */
-function NavGlyph({ item, small = false }: { item: NavItem; small?: boolean }) {
-  const box = small ? "h-5 w-5 rounded-md" : "h-6 w-6 rounded-lg";
-  const glyph = small ? "h-3 w-3" : "h-3.5 w-3.5";
-  if (!item.icon) return <PlannerMark className={small ? "h-5 w-5" : "h-6 w-6"} />;
+/** Gradient glyph tile — used in the mobile menu where there is room for it. */
+function NavTile({ item }: { item: NavItem }) {
+  if (!item.icon) return <PlannerMark className="h-10 w-10" />;
   return (
-    <span aria-hidden className={`flex shrink-0 items-center justify-center bg-linear-to-br ${item.tone} text-white shadow-sm ring-1 ring-white/25 ${box}`}>
-      <item.icon className={glyph} />
+    <span aria-hidden className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-linear-to-br ${item.tone} text-white shadow-sm ring-1 ring-white/20`}>
+      <item.icon className="h-5 w-5" />
     </span>
   );
 }
@@ -77,58 +76,162 @@ function AgencyMark({ name, logoUrl }: { name: string; logoUrl: string | null })
   );
 }
 
+/** Full-height sheet that replaces the old horizontally-scrolling strip on
+ * phones and tablets. Portalled to <body>: the header's backdrop-filter
+ * would otherwise become the containing block for `fixed` and clip it. */
+function MobileMenu({
+  items,
+  pathname,
+  showAgencyLinks,
+  hrefFor,
+  onClose,
+}: {
+  items: NavItem[];
+  pathname: string;
+  showAgencyLinks: boolean;
+  hrefFor: (href: string) => string;
+  onClose: () => void;
+}) {
+  const { t } = useLanguage();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
+  }, [onClose]);
+
+  return createPortal(
+    <div className="modal-backdrop fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label={t("nav.menu")}>
+      <button aria-label={t("nav.closeMenu")} onClick={onClose} className="absolute inset-0 bg-[#0e0a1a]/60 backdrop-blur-sm" />
+      <aside className="mobile-sheet absolute inset-y-0 end-0 flex w-[min(86vw,22rem)] flex-col border-s border-border bg-surface shadow-2xl">
+        <div aria-hidden className="h-1 w-full shrink-0 bg-gradient-to-r from-brand via-[#ff7a45] to-[#f5b84a]" />
+        <div className="flex items-center justify-between px-5 pb-2 pt-4">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">{t("nav.explore")}</p>
+          <button
+            onClick={onClose}
+            aria-label={t("nav.closeMenu")}
+            className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition hover:bg-foreground/8 hover:text-foreground"
+          >
+            <X className="h-4.5 w-4.5" />
+          </button>
+        </div>
+        <nav className="scrollbar-brand flex-1 space-y-1.5 overflow-y-auto px-3 pb-3" aria-label="Primary">
+          {items.map((item) => {
+            const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={hrefFor(item.href)}
+                onClick={onClose}
+                className={clsx(
+                  "flex items-center gap-3.5 rounded-2xl px-3 py-2.5 transition",
+                  active ? "bg-brand/10 ring-1 ring-brand/20" : "hover:bg-foreground/5"
+                )}
+              >
+                <NavTile item={item} />
+                <span className={clsx("flex-1 text-[15px] font-semibold", active ? "text-brand" : "text-foreground")}>{t(item.labelKey)}</span>
+                <ChevronRight className="h-4 w-4 text-muted rtl:rotate-180" />
+              </Link>
+            );
+          })}
+        </nav>
+        <div className="space-y-2 border-t border-border bg-foreground/[0.025] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          {showAgencyLinks && (
+            <>
+              <Link
+                href="/for-agencies"
+                onClick={onClose}
+                className="flex h-11 items-center justify-center gap-2 rounded-xl border border-border text-sm font-semibold transition hover:border-brand/40 hover:text-brand"
+              >
+                <Briefcase className="h-4 w-4" />
+                {t("nav.forAgencies")}
+              </Link>
+              <Link
+                href="/login"
+                onClick={onClose}
+                className="flex h-11 items-center justify-center gap-2 rounded-xl bg-brand text-sm font-semibold text-brand-foreground shadow-md shadow-brand/25 transition hover:bg-brand-hover"
+              >
+                <LogIn className="h-4 w-4" />
+                {t("nav.signIn")}
+              </Link>
+            </>
+          )}
+          <div className="flex items-center justify-center gap-2 pt-1">
+            <LanguageToggle />
+            <ThemeToggle />
+          </div>
+        </div>
+      </aside>
+    </div>,
+    document.body
+  );
+}
+
 export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
   const pathname = usePathname();
   const tenant = useTenant();
   const { t } = useLanguage();
   const isAgency = Boolean(tenant.agency);
+  // The menu is "open" only on the page it was opened from, so following
+  // a link (or browser back) closes it without an effect.
+  const [openAt, setOpenAt] = useState<string | null>(null);
+  const menuOpen = openAt === pathname;
   // The platform's own marketplace site (no agency) always shows every
   // tab; an agency's widget hides whatever a super admin has turned off
   // for them (see FeaturesCard.tsx, deps.require_feature).
   const items = NAV.filter((item) => tenant.agency?.enabled_features[item.feature] ?? true);
+  const showAgencyLinks = !isAgency && !tenant.agencyKey;
 
   return (
     <header className="sticky top-0 z-30 border-b border-border/70 bg-surface/80 backdrop-blur-xl">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6">
         <Link href={tenant.href("/")} className="min-w-0 shrink-0">
-          {tenant.agency ? (
-            <AgencyMark name={tenant.agency.name} logoUrl={tenant.agency.logo_url} />
-          ) : (
-            <Logo />
-          )}
+          {tenant.agency ? <AgencyMark name={tenant.agency.name} logoUrl={tenant.agency.logo_url} /> : <Logo />}
         </Link>
 
-        <nav className="hidden items-center gap-1 lg:flex" aria-label="Primary">
+        {/* Desktop: one calm segmented bar. Inactive tabs are quiet text;
+            the active one gets a soft brand tint instead of a solid block. */}
+        <nav
+          className="hidden items-center gap-0.5 rounded-full border border-border/70 bg-foreground/[0.03] p-1 lg:flex"
+          aria-label="Primary"
+        >
           {items.map((item) => {
             const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
             return (
               <Link
                 key={item.href}
                 href={tenant.href(item.href)}
+                aria-current={active ? "page" : undefined}
                 className={clsx(
-                  "inline-flex items-center gap-2 rounded-full py-1.5 pe-3.5 ps-2 text-[13px] font-semibold transition",
-                  active ? "bg-foreground text-background shadow-sm" : "text-muted hover:bg-foreground/5 hover:text-foreground"
+                  "inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium tracking-[0.005em] transition",
+                  active
+                    ? "bg-surface text-brand shadow-sm ring-1 ring-brand/25"
+                    : "text-muted hover:bg-foreground/5 hover:text-foreground"
                 )}
               >
-                <NavGlyph item={item} />
+                {item.icon ? <item.icon className="h-[15px] w-[15px]" strokeWidth={active ? 2.2 : 1.8} /> : <PlannerMark className="h-[18px] w-[18px]" />}
                 {t(item.labelKey)}
               </Link>
             );
           })}
         </nav>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {apiOnline === false && (
             <span className="hidden items-center gap-1.5 rounded-full bg-danger/10 px-2.5 py-1 text-[11px] font-semibold text-danger sm:inline-flex">
               <span className="h-1.5 w-1.5 rounded-full bg-danger" />
               {t("nav.offline")}
             </span>
           )}
-          {!isAgency && !tenant.agencyKey && (
+          {showAgencyLinks && (
             <>
               <Link
                 href="/for-agencies"
-                className="hidden items-center gap-1.5 rounded-xl px-3 py-2 text-[13px] font-semibold text-muted transition hover:text-foreground md:inline-flex"
+                className="hidden items-center gap-1.5 rounded-xl px-3 py-2 text-[13px] font-medium text-muted transition hover:text-foreground xl:inline-flex"
               >
                 <Briefcase className="h-4 w-4" />
                 {t("nav.forAgencies")}
@@ -136,47 +239,39 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
               <Link
                 href="/login"
                 aria-label={t("nav.signIn")}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-border px-2.5 py-1.5 text-[13px] font-semibold transition hover:border-brand/50 hover:text-brand sm:px-3"
+                className="hidden items-center gap-1.5 rounded-xl border border-border px-3 py-1.5 text-[13px] font-semibold transition hover:border-brand/50 hover:text-brand lg:inline-flex"
               >
                 <LogIn className="h-4 w-4" />
-                {/* Was hidden entirely below `sm` with no mobile equivalent
-                   anywhere else — a phone visitor had no way at all to sign
-                   in. The link itself now always shows (icon-only on the
-                   narrowest screens so it doesn't crowd the logo/toggles). */}
-                <span className="hidden sm:inline">{t("nav.signIn")}</span>
+                {t("nav.signIn")}
               </Link>
             </>
           )}
-          <LanguageToggle />
-          <ThemeToggle />
+          <div className="hidden items-center gap-2 lg:flex">
+            <LanguageToggle />
+            <ThemeToggle />
+          </div>
+          {/* Phones and tablets: a single menu button — everything else
+              lives in the sheet instead of a scrolling strip. */}
+          <button
+            onClick={() => setOpenAt(pathname)}
+            aria-label={t("nav.menu")}
+            aria-expanded={menuOpen}
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-surface text-foreground transition hover:border-brand/40 hover:text-brand lg:hidden"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
         </div>
       </div>
 
-      {/* Compact tab strip for phones/tablets. */}
-      <nav className="h-scroll-visible flex gap-1 overflow-x-auto border-t border-border/70 px-3 py-2 lg:hidden" aria-label="Primary">
-        {items.map((item) => {
-          const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
-          return (
-            <Link
-              key={item.href}
-              href={tenant.href(item.href)}
-              className={clsx(
-                "inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition",
-                active ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground"
-              )}
-            >
-              <NavGlyph item={item} small />
-              {t(item.labelKey)}
-            </Link>
-          );
-        })}
-        {!isAgency && !tenant.agencyKey && (
-          <Link href="/for-agencies" className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-muted">
-            <Briefcase className="h-3.5 w-3.5" />
-            {t("nav.forAgencies")}
-          </Link>
-        )}
-      </nav>
+      {menuOpen && (
+        <MobileMenu
+          items={items}
+          pathname={pathname}
+          showAgencyLinks={showAgencyLinks}
+          hrefFor={tenant.href}
+          onClose={() => setOpenAt(null)}
+        />
+      )}
     </header>
   );
 }

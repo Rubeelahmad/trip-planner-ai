@@ -127,28 +127,41 @@ body {
    `.h-scroll-visible` is the original horizontal-only name kept for
    existing callers; `.scrollbar-brand` is the axis-agnostic version (one
    rule covers whichever direction that particular container scrolls). */
-.h-scroll-visible,
-.scrollbar-brand {
+/* Every scroll container in the product uses the same slim brand-coloured
+   bar with a transparent track (so it never reads as a grey gutter beside
+   a card or modal). Applied globally; `.scrollbar-brand` / `.h-scroll-visible`
+   are kept so existing callers need no change. */
+html,
+* {
   scrollbar-width: thin;
-  scrollbar-color: var(--brand) var(--border);
+  scrollbar-color: color-mix(in srgb, var(--brand) 70%, transparent) transparent;
 }
 
-.h-scroll-visible::-webkit-scrollbar,
-.scrollbar-brand::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+*::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
 }
 
-.h-scroll-visible::-webkit-scrollbar-track,
-.scrollbar-brand::-webkit-scrollbar-track {
-  background: var(--border);
+*::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 14px 0; /* keeps the bar clear of rounded card corners */
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--brand) 70%, transparent);
   border-radius: 9999px;
 }
 
-.h-scroll-visible::-webkit-scrollbar-thumb,
-.scrollbar-brand::-webkit-scrollbar-thumb {
+*::-webkit-scrollbar-thumb:hover {
   background: var(--brand);
-  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 /* The Popular Searches page's auto-scrolling flight/hotel card rows have
@@ -208,6 +221,18 @@ body {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  height: 2.75rem;
+}
+
+.phone-input .PhoneInputCountry {
+  padding-right: 0.5rem;
+  border-right: 1px solid var(--border);
+}
+
+.phone-input .PhoneInputCountryIcon {
+  border-radius: 3px;
+  box-shadow: none;
+  background: transparent;
 }
 
 .phone-input .PhoneInputCountry {
@@ -599,4 +624,28 @@ input::-ms-reveal {
 }
 input[type="search"]::-webkit-search-cancel-button {
   display: none !important;
+}
+
+/* --- Shared modal entrance ------------------------------------------------ */
+@keyframes modal-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes modal-card-in {
+  from { opacity: 0; transform: translateY(16px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .modal-backdrop { animation: modal-backdrop-in 0.2s ease-out both; }
+  .modal-card { animation: modal-card-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both; }
+}
+
+/* Mobile navigation sheet slides in from the inline-end edge. */
+@keyframes sheet-in {
+  from { transform: translateX(var(--sheet-from, 24px)); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+[dir="rtl"] .mobile-sheet { --sheet-from: -24px; }
+@media (prefers-reduced-motion: no-preference) {
+  .mobile-sheet { animation: sheet-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) both; }
 }
