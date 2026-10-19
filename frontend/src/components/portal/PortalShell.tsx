@@ -1,10 +1,9 @@
 "use client";
 
 import type { ReactNode } from "react";
-import Link from "next/link";
-import { Globe, Mail, MapPin, MessageCircle, Phone, PlaneLanding } from "lucide-react";
+import { Globe, Mail, MessageCircle, Phone, PlaneLanding } from "lucide-react";
 import Header from "@/components/Header";
-import Logo, { LogoIcon } from "@/components/Logo";
+import PortalFooter, { PoweredBy } from "@/components/portal/PortalFooter";
 import { Spinner } from "@/components/ui";
 import { Toaster } from "@/components/ui/toast";
 import { useTenant } from "@/components/portal/TenantProvider";
@@ -51,122 +50,6 @@ function Unavailable() {
           </div>
         )}
       </div>
-    </div>
-  );
-}
-
-function PoweredBy() {
-  const { t } = useLanguage();
-  return (
-    <Link
-      href="/for-agencies?agency="
-      target="_blank"
-      rel="noreferrer"
-      className="inline-flex items-center gap-1.5 text-[11px] text-muted transition hover:text-foreground"
-    >
-      <LogoIcon className="h-4 w-4" />
-      {t("portal.poweredByPrefix")} <span className="font-semibold">Plan To Travel</span>
-    </Link>
-  );
-}
-
-function PortalFooter() {
-  const { agency } = useTenant();
-  const { t } = useLanguage();
-  if (agency) {
-    return (
-      <footer className="border-t border-border px-6 py-5">
-        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 text-xs text-muted sm:flex-row">
-          <span>
-            © {agency.name}
-            {agency.contact_email && (
-              <>
-                {" · "}
-                <a href={`mailto:${agency.contact_email}`} className="hover:text-foreground">
-                  {agency.contact_email}
-                </a>
-              </>
-            )}
-          </span>
-          <PoweredBy />
-        </div>
-      </footer>
-    );
-  }
-  const year = new Date().getFullYear();
-  return (
-    <footer className="border-t border-border bg-surface/40">
-      <div className="mx-auto grid max-w-7xl gap-10 px-6 py-12 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.3fr)_repeat(3,minmax(0,1fr))]">
-        <div className="sm:col-span-2 lg:col-span-1">
-          <Logo />
-          <p className="mt-4 max-w-xs text-sm leading-relaxed text-muted">{t("portal.footerTagline")}</p>
-        </div>
-
-        <FooterColumn
-          title={t("portal.footerProduct")}
-          links={[
-            { label: t("nav.forAgencies"), href: "/for-agencies" },
-            { label: t("portal.linkPricing"), href: "/for-agencies#pricing" },
-            { label: t("portal.linkFaq"), href: "/for-agencies#faq" },
-            { label: t("portal.linkTryPlanner"), href: "/" },
-          ]}
-        />
-        <FooterColumn
-          title={t("portal.footerCompany")}
-          links={[
-            { label: t("portal.linkCreateAccount"), href: "/signup" },
-            { label: t("portal.linkAgencySignIn"), href: "/login" },
-            { label: t("portal.linkPrivacyPolicy"), href: "/privacy" },
-            { label: t("portal.linkRefundPolicy"), href: "/refund-policy" },
-          ]}
-        />
-
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted">{t("portal.footerContact")}</p>
-          <ul className="mt-4 space-y-2.5 text-sm">
-            <li>
-              <a href="mailto:dev.rubeel@gmail.com" className="flex items-center gap-2 text-muted hover:text-foreground">
-                <Mail className="h-4 w-4 shrink-0" aria-hidden />
-                dev.rubeel@gmail.com
-              </a>
-            </li>
-            <li>
-              <a href="tel:+9715454406" className="flex items-center gap-2 text-muted hover:text-foreground">
-                <Phone className="h-4 w-4 shrink-0" aria-hidden />
-                +971 5454406
-              </a>
-            </li>
-            <li className="flex items-center gap-2 text-muted">
-              <MapPin className="h-4 w-4 shrink-0" aria-hidden />
-              {t("portal.location")}
-            </li>
-          </ul>
-        </div>
-      </div>
-
-      <div className="border-t border-border px-6 py-5">
-        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 text-xs text-muted sm:flex-row">
-          <span>{t("portal.copyright").replace("{year}", String(year))}</span>
-          <span>{t("portal.footerSlogan")}</span>
-        </div>
-      </div>
-    </footer>
-  );
-}
-
-function FooterColumn({ title, links }: { title: string; links: { label: string; href: string }[] }) {
-  return (
-    <div>
-      <p className="text-xs font-semibold uppercase tracking-wider text-muted">{title}</p>
-      <ul className="mt-4 space-y-2.5 text-sm">
-        {links.map((l) => (
-          <li key={l.label}>
-            <Link href={l.href} className="text-muted hover:text-foreground">
-              {l.label}
-            </Link>
-          </li>
-        ))}
-      </ul>
     </div>
   );
 }
