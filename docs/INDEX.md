@@ -19,6 +19,8 @@ Every document cites the source files it was written from. Where the code does n
 ### Setup and operations
 - [QUICKSTART.md](QUICKSTART.md) — fastest path to a running backend and frontend.
 - [SETUP.md](SETUP.md) — detailed setup and configuration.
+- [BRAND_STUDIO.md](BRAND_STUDIO.md) — the agency Website & Brand Studio: owner guide, what is and is not built, legal control, security, caching, custom-domain readiness.
+- [CREDITS_AND_PRICING.md](CREDITS_AND_PRICING.md) — credit costs, the zero-credit service gate, and the recommended pricing model.
 - [MAIN_AGENCY.md](MAIN_AGENCY.md) — the main website as a first-class (platform-owned) agency: context resolution, ownership, acting session, reporting.
 - [PADDLE_GO_LIVE.md](PADDLE_GO_LIVE.md) — Paddle sandbox → production checklist; Paddle is the only payment gateway.
 - [DEPLOYMENT.md](DEPLOYMENT.md) — environments, full environment-variable table, first-start behaviour, scaling limits, go-live checklist.

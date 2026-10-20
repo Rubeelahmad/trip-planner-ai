@@ -35,11 +35,13 @@ interface FormState {
   description: string;
   features: string;
   sortOrder: string;
+  feeBps: string;
+  seats: string;
   active: boolean;
 }
 
 type PlanValues = Omit<Plan, "id" | "created_at">;
-type FieldKey = "code" | "name" | "price" | "currency" | "credits" | "description" | "features" | "sortOrder";
+type FieldKey = "code" | "name" | "price" | "currency" | "credits" | "description" | "features" | "sortOrder" | "feeBps" | "seats";
 type Errors = Partial<Record<FieldKey, string>>;
 
 function initialForm(plan: Plan | null, defaultSortOrder: number): FormState {
@@ -55,6 +57,8 @@ function initialForm(plan: Plan | null, defaultSortOrder: number): FormState {
       description: "",
       features: "",
       sortOrder: String(defaultSortOrder),
+      feeBps: "",
+      seats: "",
       active: true,
     };
   }
@@ -69,6 +73,8 @@ function initialForm(plan: Plan | null, defaultSortOrder: number): FormState {
     description: plan.description,
     features: plan.features.join("\n"),
     sortOrder: String(plan.sort_order),
+    feeBps: plan.platform_fee_bps == null ? "" : String(plan.platform_fee_bps),
+    seats: plan.max_team_seats == null ? "" : String(plan.max_team_seats),
     active: plan.is_active,
   };
 }
@@ -103,6 +109,8 @@ function validate(f: FormState, code: string, isCreate: boolean): { errors: Erro
   const price = parseMoney(f.price);
   const credits = parseWhole(f.credits, { min: 0, max: 10_000_000 });
   const sort = parseWhole(f.sortOrder, INT32);
+  const fee = f.feeBps.trim() === "" ? { value: null, error: undefined } : parseWhole(f.feeBps, { min: 0, max: 2000 });
+  const seats = f.seats.trim() === "" ? { value: null, error: undefined } : parseWhole(f.seats, { min: 1, max: 1000 });
 
   if (isCreate) {
     if (code.length < 2 || code.length > CODE_MAX || !/^[a-z0-9-]+$/.test(code)) {
@@ -118,6 +126,8 @@ function validate(f: FormState, code: string, isCreate: boolean): { errors: Erro
   if (description.length > DESCRIPTION_MAX) errors.description = `Keep it under ${DESCRIPTION_MAX} characters.`;
   if (features.length > FEATURES_MAX) errors.features = `Up to ${FEATURES_MAX} features — you have ${features.length}.`;
   if (sort.error) errors.sortOrder = sort.error;
+  if (fee.error) errors.feeBps = fee.error;
+  if (seats.error) errors.seats = seats.error;
 
   if (Object.keys(errors).length) return { errors, values: null };
   return {
@@ -133,6 +143,8 @@ function validate(f: FormState, code: string, isCreate: boolean): { errors: Erro
       features,
       is_active: f.active,
       sort_order: sort.value ?? 0,
+      platform_fee_bps: fee.value ?? null,
+      max_team_seats: seats.value ?? null,
     },
   };
 }
@@ -148,6 +160,8 @@ function diff(plan: Plan, v: PlanValues): Parameters<typeof adminApi.updatePlan>
   if (JSON.stringify(v.features) !== JSON.stringify(plan.features)) out.features = v.features;
   if (v.is_active !== plan.is_active) out.is_active = v.is_active;
   if (v.sort_order !== plan.sort_order) out.sort_order = v.sort_order;
+  if (v.platform_fee_bps !== plan.platform_fee_bps) out.platform_fee_bps = v.platform_fee_bps;
+  if (v.max_team_seats !== plan.max_team_seats) out.max_team_seats = v.max_team_seats;
   return out;
 }
 
@@ -186,6 +200,8 @@ export default function PlanFormModal({
     currency: useId(),
     credits: useId(),
     sortOrder: useId(),
+    feeBps: useId(),
+    seats: useId(),
     description: useId(),
     features: useId(),
   };
@@ -382,6 +398,26 @@ export default function PlanFormModal({
                 value={form.sortOrder}
                 onChange={(e) => set("sortOrder", e.target.value)}
                 error={errors.sortOrder}
+              />
+            </Field>
+            <Field label="Platform fee (bps)" htmlFor={ids.feeBps} error={errors.feeBps} hint="Fee on bookings. 150 = 1.5 %. Empty = the global default.">
+              <Input
+                id={ids.feeBps}
+                inputMode="numeric"
+                value={form.feeBps}
+                onChange={(e) => set("feeBps", e.target.value)}
+                placeholder="100"
+                error={errors.feeBps}
+              />
+            </Field>
+            <Field label="Team seats" htmlFor={ids.seats} error={errors.seats} hint="Most active team members. Empty = unlimited.">
+              <Input
+                id={ids.seats}
+                inputMode="numeric"
+                value={form.seats}
+                onChange={(e) => set("seats", e.target.value)}
+                placeholder="5"
+                error={errors.seats}
               />
             </Field>
           </div>

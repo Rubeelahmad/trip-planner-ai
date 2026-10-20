@@ -11,6 +11,8 @@ export interface TenantState {
   agencyKey: string | null;
   available: boolean;
   reason: string | null;
+  /** The agency has no credits: the planner is viewable but does no work until it tops up. */
+  servicePaused: boolean;
   loading: boolean;
   /** Appends ?agy=<slug> (the human-readable public URL form) so links
    * opened in a new tab stay on this tenant — falls back to the raw key
@@ -28,6 +30,7 @@ export function TenantProvider({ children }: { children: ReactNode }) {
     agencySlug: null,
     available: true,
     reason: null,
+    servicePaused: false,
     loading: true,
   });
 
@@ -70,6 +73,7 @@ export function TenantProvider({ children }: { children: ReactNode }) {
           agencySlug: ctx.agency?.slug ?? null,
           available: ctx.available,
           reason: ctx.reason,
+          servicePaused: Boolean(ctx.service_paused),
           loading: false,
         });
       })
@@ -77,7 +81,7 @@ export function TenantProvider({ children }: { children: ReactNode }) {
         // API unreachable — don't block the page; each tab shows its own
         // connection error when it tries to load data.
         if (!cancelled) {
-          setState({ agency: null, agencyKey: existingKey, agencySlug: getAgencySlug(), available: true, reason: null, loading: false });
+          setState({ agency: null, agencyKey: existingKey, agencySlug: getAgencySlug(), available: true, reason: null, servicePaused: false, loading: false });
         }
       });
     return () => {
@@ -105,7 +109,7 @@ export function TenantProvider({ children }: { children: ReactNode }) {
 export function useTenant(): TenantState {
   const ctx = useContext(TenantContext);
   if (!ctx) {
-    return { agency: null, agencyKey: null, available: true, reason: null, loading: false, href: (p) => p };
+    return { agency: null, agencyKey: null, available: true, reason: null, servicePaused: false, loading: false, href: (p) => p };
   }
   return ctx;
 }

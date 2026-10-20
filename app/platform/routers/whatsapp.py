@@ -22,6 +22,7 @@ from app.config import settings
 from app.db import repository
 from app.agents.errors import describe
 from app.platform import intent_router, lifecycle, wa_booking, wa_text
+from app.platform.deps import service_paused
 import dataclasses
 import json
 from datetime import datetime, timedelta, timezone
@@ -314,6 +315,26 @@ async def _handle_message(msg: dict) -> None:
 
 
 _FOLLOW_UP_DELAY_HOURS = 24
+_PAUSED_NOTICE_TTL = 6 * 3600
+
+
+async def _service_paused_reply(conversation: dict, channel: dict, agency_id: int, wa_id: str, text: str) -> bool:
+    """An agency with no credits does no automated work, on WhatsApp either: no plans, searches or bookings.
+    The customer's message is still saved (the agency sees it in its inbox and can reply personally), and the
+    customer is told once, not on every message. Returns True when the message was handled here."""
+    agency = await repo.get_agency(agency_id)
+    if not service_paused(agency):
+        return False
+    await repository.add_message(conversation["thread_id"], "user", text)
+    await repo.record_missed_activity(agency_id, "message")
+    key = f"wa_paused_notice:{conversation['id']}"
+    if await cache.get_json(key) is None:
+        await cache.set_json(key, 1, ttl_seconds=_PAUSED_NOTICE_TTL)
+        await _send_reply_via_channel(
+            channel, wa_id, kind="text",
+            text="Thanks for your message! Our automated assistant isn't available right now, so a travel agent will reply to you personally.",
+        )
+    return True
 
 _QUESTION_RE = re.compile(
     r"\?|^\s*(?:can|could|would|will|how|what|when|where|why|which|is|are|do|does|did|i\s+(?:need|want|would\s+like)\s+to\s+(?:add|know|ask))\b|\bquestion\b",
@@ -446,6 +467,7 @@ async def _handle_message_for_channel(msg: dict, channel: dict) -> None:
             msg["contact_name"] or wa_id, "", wa_id, agency_id=agency_id, source="whatsapp",
             note=f"First WhatsApp message: {display_text[:500]}",
         )
+        await repo.bill_new_lead(agency_id, lead)
         try:
             # lead_id in the metadata is what the Visitors/Leads pages use
             # to identify who this browser/number actually is (see
@@ -545,6 +567,9 @@ async def _handle_message_for_channel(msg: dict, channel: dict) -> None:
         conversation["language"] = lang
 
     if msg["kind"] == "text" and await _apply_lifecycle(conversation, channel, agency_id, wa_id, display_text):
+        return
+
+    if await _service_paused_reply(conversation, channel, agency_id, wa_id, display_text):
         return
 
     if msg["kind"] == "text" and _MENU_KEYWORDS_RE.match(display_text):
@@ -1548,7 +1573,7 @@ async def _resolve_booking_offer(conversation: dict, channel: dict, agency_id: i
     currency = (flight.get("currency") or hotel.get("currency") or "USD").upper()
     quote = quote_booking(
         provider_base=float(flight.get("price") or 0) + float(hotel.get("price") or 0), currency=currency,
-        agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")),
+        agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")), platform_fee_bps_override=agency.get("plan_platform_fee_bps"),
     )
     try:
         booking_attempts.check(f"wa:{agency_id}:{wa_id}", (lead or {}).get("email"))
@@ -1648,7 +1673,7 @@ async def _start_passenger_details(
     currency = (live_offer.get("currency") or flight.get("currency") or "USD").upper()
     quote = quote_booking(
         provider_base=float(live_offer.get("price") or 0), currency=currency, agency_markup_bps=agency.get("booking_markup_bps"),
-        platform_owned=bool(agency.get("is_platform_owned")),
+        platform_owned=bool(agency.get("is_platform_owned")), platform_fee_bps_override=agency.get("plan_platform_fee_bps"),
     )
     draft = wa_booking.new_draft(
         offer_id=live_offer["offer_id"], passenger_ids=list(live_offer.get("passenger_ids") or []),
@@ -1751,7 +1776,7 @@ async def _finalize_booking(conversation: dict, channel: dict, agency_id: int, w
                                       text="I can't confirm the live fare with the airline right now, so I won't take payment yet. Reply *confirm* in a minute to try again, or *cancel*.")
         return
     if status == "changed":
-        new_quote = dataclasses.asdict(quote_booking(provider_base=live, currency=draft["currency"], agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned"))))
+        new_quote = dataclasses.asdict(quote_booking(provider_base=live, currency=draft["currency"], agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")), platform_fee_bps_override=agency.get("plan_platform_fee_bps")))
         old_total = quote["customer_facing"]
         draft["quote"] = new_quote
         await _save_draft(conversation, "confirm", draft)

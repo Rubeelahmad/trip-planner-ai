@@ -123,6 +123,10 @@ Handled by [app/platform/storage.py](../app/platform/storage.py) and several upl
 - Checkout redirect URLs are built from `settings.frontend_base_url` plus fixed paths and the agency public key, not from request input. I did not find a user-controlled redirect target. `success_path` and `cancel_path` in the public booking route are parameters of an internal helper. I did not trace whether any caller derives them from request data.
 - Open redirect in the frontend: not examined beyond `next.config.ts`, which has one static permanent redirect.
 
+### Agency website content (Brand Studio)
+
+Agency-authored website content is typed, bounded and sanitised on write (markup stripped, https/in-site links only, hex colours, allow-listed fonts and section types, reserved slugs) and rendered as React elements, never as HTML; the preview token is agency-bound, constant-time compared and expires after two hours; platform legal text cannot be part of an agency document. Details in [BRAND_STUDIO.md](BRAND_STUDIO.md#security).
+
 ## 11. Frontend token storage
 
 [frontend/src/lib/b2bApi.ts](../frontend/src/lib/b2bApi.ts) keeps the JWT and the user object in `localStorage` (`TOKEN_KEY`, `USER_KEY`) and sends `Authorization: Bearer`. Trade-offs:

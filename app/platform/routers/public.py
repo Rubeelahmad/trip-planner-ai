@@ -10,6 +10,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 import httpx
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile
 
 from app.agents.selection import (
@@ -28,6 +29,9 @@ from app.platform.deps import (
     WidgetContext,
     client_ip,
     get_widget_context,
+    require_service,
+    service_paused,
+    service_paused_detail,
     require_feature,
     resolve_agency_key,
 )
@@ -120,12 +124,31 @@ async def context(x_agency_key: str | None = Header(default=None), agy: str | No
             "reason": f"{agency['name']}'s AI planner is currently unavailable. Please contact them directly.",
             "public_key": agency["public_key"],
         }
+    paused = service_paused(agency)
     return {
         "agency": await _branding(agency) if agency else None,
         "available": True,
         "reason": None,
         "public_key": agency["public_key"] if agency else None,
+        # The page is reachable but does no work: set while the agency has no credits.
+        "service_paused": paused,
+        "service_message": service_paused_detail(agency) if paused else None,
     }
+
+
+class ContinueOnMain(BaseModel):
+    intent: str = Field(default="redirected", max_length=20)
+
+
+@router.post("/continue-on-main")
+async def continue_on_main(body: ContinueOnMain, ctx: WidgetContext = Depends(get_widget_context)):
+    """The "continue on Plan To Travel" button of an unpublished agency's page. Anything the customer then does
+    happens on the main website: it belongs to Plan To Travel (its lead, its booking, its revenue), never to the
+    unpublished agency. Here we only note, with no personal data, that someone wanted to, so the agency can be told."""
+    if service_paused(ctx.agency):
+        kind = body.intent if body.intent in ("search", "plan", "enquiry", "booking", "download") else "redirected"
+        await repo.record_missed_activity(ctx.agency_id, kind)
+    return {"url": (settings.public_web_base_url or settings.frontend_base_url).rstrip("/") + "/"}
 
 
 @router.get("/fx-rates")
@@ -233,6 +256,11 @@ async def package_enquiry(
     _enquiry_limiter.hit(ip)
 
     pkg = await _require_visible_package(package_id, ctx)
+    # The enquiry goes to the package's own agency; if that agency has no credits it is not taking enquiries.
+    selling_agency = await repo.get_agency(pkg["agency_id"])
+    if service_paused(selling_agency):
+        await repo.record_missed_activity(selling_agency["id"], "enquiry")
+        raise HTTPException(status_code=402, detail=service_paused_detail(selling_agency))
     details = [f"Enquiry about package: {pkg['title']} ({pkg['destination']}, {pkg['duration_days']} days)"]
     if req.travel_date:
         details.append(f"Preferred travel date: {req.travel_date.strip()}")
@@ -247,6 +275,7 @@ async def package_enquiry(
         req.name.strip(), req.email, req.phone.strip(),
         agency_id=pkg["agency_id"], source="package_enquiry", note="\n".join(details),
     )
+    await repo.bill_new_lead(pkg["agency_id"], lead)
     await repo.record_event(
         "package_enquiry",
         agency_id=pkg["agency_id"],
@@ -413,7 +442,7 @@ def _validate_passenger_mix(adults: int, children: int, infants: int) -> None:
         raise HTTPException(status_code=422, detail="Each infant (under 2) must travel with an adult.")
 
 
-@router.get("/flights/search")
+@router.get("/flights/search", dependencies=[Depends(require_service("search"))])
 async def flight_search(
     request: Request,
     origin: str = Query(min_length=2, max_length=80),
@@ -477,7 +506,7 @@ async def flight_search(
     return response
 
 
-@router.get("/hotels/search")
+@router.get("/hotels/search", dependencies=[Depends(require_service("search"))])
 async def hotel_search(
     request: Request,
     city: str = Query(min_length=2, max_length=80),
@@ -585,6 +614,7 @@ async def _revalidate_flight_offer(req: FlightBookingRequest, ctx: WidgetContext
             provider_base=actual, currency=offer["currency"],
             agency_markup_bps=agency.get("booking_markup_bps") if agency else None,
             platform_owned=bool(agency and agency.get("is_platform_owned")),
+            platform_fee_bps_override=agency.get("plan_platform_fee_bps") if agency else None,
         )
         raise HTTPException(status_code=409, detail={
             "message": "This flight's price has changed — please confirm the new price to continue.",
@@ -654,7 +684,7 @@ async def _hold_flight_offer(req: FlightBookingRequest, offer: dict, ctx: Widget
     # (the provider's own price), never this marked-up figure.
     quote = quote_booking(
         provider_base=float(offer["price"]) + extras_total, currency=offer["currency"],
-        agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")),
+        agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")), platform_fee_bps_override=agency.get("plan_platform_fee_bps"),
     )
 
     trip = f"{req.origin.strip().upper()} → {req.destination.strip().upper()}"
@@ -666,6 +696,7 @@ async def _hold_flight_offer(req: FlightBookingRequest, offer: dict, ctx: Widget
     lead = await repository.upsert_lead(
         req.name.strip(), req.email, req.phone.strip(), agency_id=ctx.agency_id, source="flight_booking_hold", note=note,
     )
+    await repo.bill_new_lead(ctx.agency_id, lead)
     if lead["is_new"]:
         try:
             await notifications.notify_new_lead(lead, agency)
@@ -736,6 +767,7 @@ async def _start_offer_checkout(
         raise HTTPException(status_code=404, detail="Agency not found.")
 
     lead = await repository.upsert_lead(name.strip(), email, phone.strip(), agency_id=ctx.agency_id, source=source, note=note)
+    await repo.bill_new_lead(ctx.agency_id, lead)
     if lead["is_new"]:
         try:
             await notifications.notify_new_lead(lead, agency)
@@ -784,7 +816,7 @@ async def _start_offer_checkout(
     }
 
 
-@router.get("/flights/fare-options")
+@router.get("/flights/fare-options", dependencies=[Depends(require_service("booking"))])
 async def flight_fare_options(
     # Not just a 3-letter IATA code — the search form stores whatever the
     # traveler typed (e.g. "Dubai (DXB)"), and get_fare_options/resolve_iata_code
@@ -825,7 +857,7 @@ async def flight_fare_options(
         owned = bool(agency and agency.get("is_platform_owned"))
         for fare in fares:
             try:
-                quote = quote_booking(provider_base=float(fare["price"]), currency=fare["currency"], agency_markup_bps=markup_bps, platform_owned=owned)
+                quote = quote_booking(provider_base=float(fare["price"]), currency=fare["currency"], agency_markup_bps=markup_bps, platform_owned=owned, platform_fee_bps_override=agency.get("plan_platform_fee_bps") if agency else None)
             except (TypeError, ValueError):
                 continue
             fare["customer_price"] = f"{quote.customer_facing:.2f}"
@@ -833,7 +865,7 @@ async def flight_fare_options(
     return {"fares": fares}
 
 
-@router.get("/flights/offers/{offer_id}/extras")
+@router.get("/flights/offers/{offer_id}/extras", dependencies=[Depends(require_service("booking"))])
 async def flight_offer_extras(offer_id: str):
     """Extra baggage this specific offer actually supports (Duffel's
     `return_available_services`) — fetched on demand for the checkout
@@ -852,7 +884,7 @@ async def flight_offer_extras(offer_id: str):
     return {"baggage_services": offer["baggage_services"] if offer else []}
 
 
-@router.post("/flights/book", status_code=201)
+@router.post("/flights/book", status_code=201, dependencies=[Depends(require_service("booking"))])
 async def book_flight(req: FlightBookingRequest, request: Request, ctx: WidgetContext = Depends(get_widget_context)):
     booking_attempts.check(client_ip(request), req.email)
     offer = await _revalidate_flight_offer(req, ctx)
@@ -876,7 +908,7 @@ async def book_flight(req: FlightBookingRequest, request: Request, ctx: WidgetCo
     # provider price exactly, never the marked-up figure).
     quote = quote_booking(
         provider_base=float(offer["price"]) + extras_total, currency=offer["currency"],
-        agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")),
+        agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")), platform_fee_bps_override=agency.get("plan_platform_fee_bps"),
     )
 
     trip = f"{req.origin.strip().upper()} → {req.destination.strip().upper()}"
@@ -960,7 +992,7 @@ async def pay_flight_hold(order_request_id: int, request: Request, ctx: WidgetCo
     )
 
 
-@router.post("/hotels/book", status_code=201)
+@router.post("/hotels/book", status_code=201, dependencies=[Depends(require_service("booking"))])
 async def book_hotel(req: HotelBookingRequest, request: Request, ctx: WidgetContext = Depends(get_widget_context)):
     note = (
         f"Direct hotel booking: {req.hotel_name}, {req.city}, {req.check_in} → {req.check_out}, "
@@ -1487,7 +1519,7 @@ async def trip_combo_viewed(
     )
 
 
-@router.post("/price-alerts", status_code=201)
+@router.post("/price-alerts", status_code=201, dependencies=[Depends(require_service("enquiry"))])
 async def create_price_alert(body: PriceAlertCreate, ctx: WidgetContext = Depends(get_widget_context)):
     """"Notify me if this gets cheaper" from a Popular Searches preview
     card — stores the subscription and sends the traveler a confirmation
@@ -1515,7 +1547,7 @@ async def create_price_alert(body: PriceAlertCreate, ctx: WidgetContext = Depend
     return {"id": alert["id"], "status": alert["status"]}
 
 
-@router.post("/plans/{trip_search_id}/pdf", status_code=201)
+@router.post("/plans/{trip_search_id}/pdf", status_code=201, dependencies=[Depends(require_service("download"))])
 async def upload_itinerary_pdf(
     trip_search_id: int, request: Request, ctx: WidgetContext = Depends(get_widget_context),
     file: UploadFile = File(...),

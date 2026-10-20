@@ -69,6 +69,10 @@ The frontend keeps it in `sessionStorage` (this tab only); the admin's own sessi
 
 The agency dashboard hides what doesn't apply to the platform itself: the credits chip, *Billing & credits*, and plan checkout (`POST /billing/checkout` answers 409).
 
+The main website uses no credits at all (it is never paused, nothing is debited) and its revenue is simply what it sells: booking markup today. The admin overview's main-website card shows that per currency. See [CREDITS_AND_PRICING.md](CREDITS_AND_PRICING.md).
+
+When an independent agency is **unpublished** (credits ran out and the 30-day grace is over), customers on its page are sent to the main website with a *Continue on Plan To Travel* button; what they do there is owned by this agency: its leads, its bookings, its revenue, never the unpublished agency's. See [CREDITS_AND_PRICING.md](CREDITS_AND_PRICING.md).
+
 ## Payments: one flow for the main site, agency websites and WhatsApp
 
 Every traveller payment, whichever surface it came from, takes the same route:

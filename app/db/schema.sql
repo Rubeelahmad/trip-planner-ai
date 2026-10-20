@@ -1357,3 +1357,88 @@ ALTER TABLE agency_whatsapp_channels ADD COLUMN IF NOT EXISTS outreach_template_
 ALTER TABLE agencies ADD COLUMN IF NOT EXISTS is_platform_owned BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agencies_one_platform_owned ON agencies (is_platform_owned) WHERE is_platform_owned;
 CREATE INDEX IF NOT EXISTS idx_leads_agency_created ON leads (agency_id, created_at DESC);
+
+-- Credits: the 30-day grace at zero, tiered platform fee and seat limits per plan, and the email trail.
+-- credits_zero_since is set the moment an agency's balance reaches 0 and cleared by any top-up; the planner
+-- is unpublished once it is older than the grace period.
+ALTER TABLE agencies ADD COLUMN IF NOT EXISTS credits_zero_since TIMESTAMPTZ;
+-- NULL = use the global booking_platform_fee_bps / unlimited seats.
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS platform_fee_bps INTEGER CHECK (platform_fee_bps IS NULL OR (platform_fee_bps >= 0 AND platform_fee_bps <= 2000));
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS max_team_seats INTEGER CHECK (max_team_seats IS NULL OR max_team_seats >= 1);
+
+-- One row per lifecycle email already sent (kind + a reference for the cycle it belongs to), so a sweep that
+-- runs every hour never sends the same warning twice.
+CREATE TABLE IF NOT EXISTS agency_notice_log (
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (agency_id, kind, ref)
+);
+
+-- Something a customer tried to do on an unpublished agency's planner (no personal details stored).
+CREATE TABLE IF NOT EXISTS agency_missed_activity (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,                    -- search | plan | enquiry | booking | download | message | redirected
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    notified_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_missed_activity_agency ON agency_missed_activity (agency_id, notified_at, created_at DESC);
+
+-- Brand Studio: one editable draft and one published copy of an agency's website configuration, immutable
+-- snapshots for history and restore, custom pages, and the platform's own versioned legal documents.
+CREATE TABLE IF NOT EXISTS agency_site_configs (
+    agency_id BIGINT PRIMARY KEY REFERENCES agencies(id) ON DELETE CASCADE,
+    draft JSONB NOT NULL DEFAULT '{}'::jsonb,
+    published JSONB,                       -- NULL until first publish: the public site uses the agency defaults
+    version INTEGER NOT NULL DEFAULT 0,    -- number of the live (published) version
+    draft_updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    published_at TIMESTAMPTZ,
+    published_by TEXT,
+    preview_token TEXT,
+    preview_expires_at TIMESTAMPTZ,
+    custom_domain TEXT,
+    domain_token TEXT,
+    domain_verified_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_site_custom_domain ON agency_site_configs (lower(custom_domain)) WHERE custom_domain IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_site_preview_token ON agency_site_configs (preview_token) WHERE preview_token IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS agency_site_versions (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    config JSONB NOT NULL,
+    pages JSONB NOT NULL DEFAULT '[]'::jsonb,   -- the live custom pages at that moment
+    note TEXT,
+    published_by TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (agency_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS agency_site_pages (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    slug TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'live')),
+    draft JSONB NOT NULL,
+    published JSONB,                       -- the copy visitors see; set when the site is published
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (agency_id, slug)
+);
+
+-- Platform-controlled legal text. Agencies cannot edit these. A new version is a new row; exactly one is current.
+CREATE TABLE IF NOT EXISTS platform_legal_documents (
+    id BIGSERIAL PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('terms', 'privacy', 'billing', 'acceptable_use', 'responsibility', 'supplier_notice')),
+    version INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    effective_date DATE NOT NULL,
+    is_current BOOLEAN NOT NULL DEFAULT FALSE,
+    created_by TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (kind, version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_legal_one_current ON platform_legal_documents (kind) WHERE is_current;

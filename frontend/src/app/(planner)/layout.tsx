@@ -1,5 +1,7 @@
 "use client";
 
+import { SiteProvider } from "@/components/portal/SiteProvider";
+import PreviewBanner from "@/components/portal/site/PreviewBanner";
 import { TenantProvider } from "@/components/portal/TenantProvider";
 import WhatsAppFloatingButton from "@/components/portal/WhatsAppFloatingButton";
 
@@ -25,8 +27,11 @@ import WhatsAppFloatingButton from "@/components/portal/WhatsAppFloatingButton";
 export default function PlannerLayout({ children }: { children: React.ReactNode }) {
   return (
     <TenantProvider>
-      {children}
-      <WhatsAppFloatingButton />
+      <SiteProvider>
+        {children}
+        <WhatsAppFloatingButton />
+        <PreviewBanner />
+      </SiteProvider>
     </TenantProvider>
   );
 }

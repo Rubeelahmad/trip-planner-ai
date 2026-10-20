@@ -7,6 +7,7 @@ import PortalFooter, { PoweredBy } from "@/components/portal/PortalFooter";
 import { Spinner } from "@/components/ui";
 import { Toaster } from "@/components/ui/toast";
 import { useTenant } from "@/components/portal/TenantProvider";
+import { publicApi } from "@/lib/b2bApi";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 function Unavailable() {
@@ -54,6 +55,47 @@ function Unavailable() {
   );
 }
 
+/** Shown while an agency has no credits: the planner stays reachable, but nothing in it does work. */
+function PausedBanner() {
+  const { agency } = useTenant();
+  const { t } = useLanguage();
+  const name = agency?.name ?? "";
+  return (
+    <div role="status" className="border-b border-warning/40 bg-warning/10 px-4 py-3 text-sm">
+      <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-4 gap-y-1">
+        <p className="font-semibold text-foreground">{t("portal.pausedTitle")}</p>
+        <p className="text-muted">{t("portal.pausedBody").replace("{name}", name)}</p>
+        <button
+          type="button"
+          onClick={async () => {
+            // A full page load on the main site (no agency parameter): whatever the customer does there belongs to
+            // Plan To Travel. The click is noted, without personal data, so the agency can be told.
+            let url = "/";
+            try {
+              url = (await publicApi.continueOnMain("booking")).url;
+            } catch {
+              // fall back to the site root
+            }
+            window.location.href = url;
+          }}
+          className="rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-brand-foreground shadow-sm hover:opacity-90"
+        >
+          {t("portal.pausedContinue")}
+        </button>
+        <span className="flex flex-wrap items-center gap-3 text-xs">
+          {agency?.whatsapp_number && (
+            <a href={`https://wa.me/${agency.whatsapp_number}`} target="_blank" rel="noreferrer" className="font-semibold text-brand hover:underline">
+              {t("portal.messageOnWhatsapp")}
+            </a>
+          )}
+          {agency?.contact_email && <a href={`mailto:${agency.contact_email}`} className="font-semibold text-brand hover:underline">{agency.contact_email}</a>}
+          {agency?.contact_phone && <a href={`tel:${agency.contact_phone}`} className="font-semibold text-brand hover:underline">{agency.contact_phone}</a>}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 function Frame({
   children,
   fullHeight,
@@ -70,6 +112,15 @@ function Frame({
     </div>
   ) : !tenant.available ? (
     <Unavailable />
+  ) : tenant.servicePaused ? (
+    // Viewable, not usable: `inert` switches off every control inside (forms, buttons, links) at once, so no
+    // search, plan, enquiry or booking can be started from this page. The server refuses them too.
+    <>
+      <PausedBanner />
+      <div className="flex flex-1 flex-col opacity-60" inert aria-disabled="true">
+        {children}
+      </div>
+    </>
   ) : (
     children
   );

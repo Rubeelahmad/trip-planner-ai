@@ -5,18 +5,23 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { BedDouble, Briefcase, ChevronRight, Flame, LogIn, Menu, Package, Plane, X, type LucideIcon } from "lucide-react";
+import { BedDouble, Briefcase, ChevronRight, FileText, Flame, LogIn, Menu, Package, Plane, X, type LucideIcon } from "lucide-react";
 import PlannerMark from "@/components/chat/PlannerMark";
 import Logo from "@/components/Logo";
 import LanguageToggle from "@/components/LanguageToggle";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useTenant } from "@/components/portal/TenantProvider";
+import { useSite } from "@/components/portal/SiteProvider";
+import { safeHref } from "@/lib/siteTheme";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
-import type { AgencyFeatureKey } from "@/lib/b2bApi";
+import type { AgencyFeatureKey, SiteConfig } from "@/lib/b2bApi";
 
 interface NavItem {
   href: string;
   labelKey: string;
+  /** The agency's own wording (Brand Studio); wins over the translated label. */
+  label?: string;
+  external?: boolean;
   /** Null = the planner's own mark instead of a glyph. */
   icon: LucideIcon | null;
   /** Gradient behind the glyph tile in the mobile menu. */
@@ -43,6 +48,33 @@ const NAV: NavItem[] = [
   { href: "/popular-searches", labelKey: "nav.popularSearches", icon: Flame, tone: "from-[#ff9a56] to-[#e8412f]", feature: "popular_searches" },
 ];
 
+/** The logo variant an agency chose for the header, falling back through the others. */
+function logoFor(cfg: SiteConfig): string {
+  const a = cfg.assets;
+  const by: Record<string, string> = { primary: a.logo_primary, alt: a.logo_alt, light: a.logo_light, dark: a.logo_dark, icon: a.logo_icon };
+  return by[a.logo_variant] || a.logo_primary || a.logo_alt || a.logo_icon || "";
+}
+
+/** The agency's navigation, mapped onto the real routes. Built-in entries keep their feature gating, so a tab a super
+ * admin switched off never appears; custom links and pages are plain destinations. Hidden items are dropped. */
+function siteNavItems(cfg: SiteConfig, enabled: NavItem[]): NavItem[] {
+  const homeIsBuilder = cfg.home.enabled;
+  const out: NavItem[] = [];
+  for (const n of cfg.header.nav) {
+    if (!n.visible) continue;
+    if (n.kind === "builtin") {
+      const base = enabled.find((e) => e.href === (n.target === "plan" ? "/" : n.target === "popular" ? "/popular-searches" : `/${n.target}`));
+      if (base) out.push({ ...base, href: n.target === "plan" && homeIsBuilder ? "/plan" : base.href, label: n.label });
+    } else if (n.kind === "page") {
+      out.push({ href: `/pages/${n.target}`, labelKey: "", label: n.label, icon: FileText, tone: "from-[#8b8fa8] to-[#4b5063]", feature: "plan_with_ai" });
+    } else {
+      const href = safeHref(n.target);
+      out.push({ href, labelKey: "", label: n.label, external: /^https:/i.test(href), icon: FileText, tone: "from-[#8b8fa8] to-[#4b5063]", feature: "plan_with_ai" });
+    }
+  }
+  return out;
+}
+
 /** Gradient glyph tile — used in the mobile menu where there is room for it. */
 function NavTile({ item }: { item: NavItem }) {
   if (!item.icon) return <PlannerMark className="h-10 w-10" />;
@@ -53,10 +85,13 @@ function NavTile({ item }: { item: NavItem }) {
   );
 }
 
-function AgencyMark({ name, logoUrl }: { name: string; logoUrl: string | null }) {
+function AgencyMark({ name, logoUrl, tagline, wideLogo }: { name: string; logoUrl: string | null; tagline?: string; wideLogo?: number }) {
   return (
     <div className="flex min-w-0 items-center gap-2.5">
-      {logoUrl ? (
+      {logoUrl && wideLogo ? (
+        // eslint-disable-next-line @next/next/no-img-element -- arbitrary agency-hosted logo URL
+        <img src={safeHref(logoUrl)} alt={name} className="h-9 w-auto shrink-0 object-contain" style={{ maxWidth: wideLogo }} />
+      ) : logoUrl ? (
         // eslint-disable-next-line @next/next/no-img-element -- arbitrary agency-hosted logo URL
         <img src={logoUrl} alt="" className="h-9 w-9 shrink-0 rounded-xl border border-border bg-surface object-contain" />
       ) : (
@@ -70,7 +105,7 @@ function AgencyMark({ name, logoUrl }: { name: string; logoUrl: string | null })
       )}
       <div className="min-w-0">
         <p className="truncate text-[15px] font-semibold leading-none tracking-tight">{name}</p>
-        <p className="mt-1 text-xs leading-none text-muted">AI travel planner</p>
+        <p className="mt-1 text-xs leading-none text-muted">{tagline || "AI travel planner"}</p>
       </div>
     </div>
   );
@@ -124,7 +159,7 @@ function MobileMenu({
             const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
             return (
               <Link
-                key={item.href}
+                key={item.href + (item.label ?? item.labelKey)}
                 href={hrefFor(item.href)}
                 onClick={onClose}
                 className={clsx(
@@ -133,7 +168,7 @@ function MobileMenu({
                 )}
               >
                 <NavTile item={item} />
-                <span className={clsx("flex-1 text-[15px] font-semibold", active ? "text-brand" : "text-foreground")}>{t(item.labelKey)}</span>
+                <span className={clsx("flex-1 text-[15px] font-semibold", active ? "text-brand" : "text-foreground")}>{item.label ?? t(item.labelKey)}</span>
                 <ChevronRight className="h-4 w-4 text-muted rtl:rotate-180" />
               </Link>
             );
@@ -183,14 +218,39 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
   // The platform's own marketplace site (no agency) always shows every
   // tab; an agency's widget hides whatever a super admin has turned off
   // for them (see FeaturesCard.tsx, deps.require_feature).
-  const items = NAV.filter((item) => tenant.agency?.enabled_features[item.feature] ?? true);
+  const { site, customized } = useSite();
+  const cfg = customized ? site?.config ?? null : null;
+  const enabledNav = NAV.filter((item) => tenant.agency?.enabled_features[item.feature] ?? true);
+  const items: NavItem[] = cfg ? siteNavItems(cfg, enabledNav) : enabledNav;
+  const hrefFor = (href: string) => (href.startsWith("/") ? tenant.href(href) : href);
   const showAgencyLinks = !isAgency && !tenant.agencyKey;
 
   return (
-    <header className="sticky top-0 z-30 border-b border-border/70 bg-surface/80 backdrop-blur-xl">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6">
+    <header
+      className={clsx("z-30 border-b border-border/70 backdrop-blur-xl", cfg?.header.sticky === false ? "relative" : "sticky top-0", !cfg && "bg-surface/80")}
+      style={cfg ? { background: "var(--site-header-bg, color-mix(in srgb, var(--surface) 80%, transparent))", color: "var(--site-header-text, inherit)" } : undefined}
+    >
+      {cfg?.header.announcement.enabled && cfg.header.announcement.text && (
+        <div className="px-4 py-1.5 text-center text-xs font-medium" style={{ background: cfg.header.announcement.background || "var(--brand)", color: cfg.header.announcement.text_color || "var(--brand-foreground)" }}>
+          {cfg.header.announcement.url ? (
+            <Link href={hrefFor(safeHref(cfg.header.announcement.url))} className="underline-offset-2 hover:underline">{cfg.header.announcement.text}</Link>
+          ) : (
+            cfg.header.announcement.text
+          )}
+        </div>
+      )}
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6" style={cfg ? { minHeight: "var(--site-header-height, 64px)" } : undefined}>
         <Link href={tenant.href("/")} className="min-w-0 shrink-0">
-          {tenant.agency ? <AgencyMark name={tenant.agency.name} logoUrl={tenant.agency.logo_url} /> : <Logo />}
+          {tenant.agency ? (
+            <AgencyMark
+              name={cfg?.identity.display_name || tenant.agency.name}
+              logoUrl={cfg ? logoFor(cfg) || tenant.agency.logo_url : tenant.agency.logo_url}
+              tagline={cfg?.identity.tagline}
+              wideLogo={cfg && logoFor(cfg) ? cfg.assets.logo_width : undefined}
+            />
+          ) : (
+            <Logo />
+          )}
         </Link>
 
         {/* Desktop: one calm segmented bar. Inactive tabs are quiet text;
@@ -200,11 +260,12 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
           aria-label="Primary"
         >
           {items.map((item) => {
-            const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+            const active = item.href === "/" ? pathname === "/" : !item.external && pathname.startsWith(item.href);
             return (
               <Link
-                key={item.href}
-                href={tenant.href(item.href)}
+                key={item.href + (item.label ?? item.labelKey)}
+                href={hrefFor(item.href)}
+                {...(item.external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
                 aria-current={active ? "page" : undefined}
                 className={clsx(
                   "inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium tracking-[0.005em] transition",
@@ -214,7 +275,7 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
                 )}
               >
                 {item.icon ? <item.icon className="h-[15px] w-[15px]" strokeWidth={active ? 2.2 : 1.8} /> : <PlannerMark className="h-[18px] w-[18px]" />}
-                {t(item.labelKey)}
+                {item.label ?? t(item.labelKey)}
               </Link>
             );
           })}
@@ -246,6 +307,15 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
               </Link>
             </>
           )}
+          {cfg?.header.cta.visible && cfg.header.cta.label && cfg.header.cta.url && (
+            <Link
+              href={hrefFor(safeHref(cfg.header.cta.url))}
+              className="hidden h-9 items-center rounded-[var(--site-radius,12px)] px-4 text-[13px] font-semibold transition hover:opacity-90 lg:inline-flex"
+              style={{ background: "var(--site-button-bg, var(--brand))", color: "var(--brand-foreground)" }}
+            >
+              {cfg.header.cta.label}
+            </Link>
+          )}
           <div className="hidden items-center gap-2 lg:flex">
             <LanguageToggle />
             <ThemeToggle />
@@ -268,7 +338,7 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
           items={items}
           pathname={pathname}
           showAgencyLinks={showAgencyLinks}
-          hrefFor={tenant.href}
+          hrefFor={hrefFor}
           onClose={() => setOpenAt(null)}
         />
       )}

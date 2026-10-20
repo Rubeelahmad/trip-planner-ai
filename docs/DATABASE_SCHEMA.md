@@ -280,6 +280,13 @@ Standalone tables (no foreign keys): `demo_requests`, `stripe_events`, `paddle_e
 
 The `whatsapp_conversations` to `threads` relation is drawn as one-to-zero-or-one because of the unique `(agency_id, wa_id)` pair; the code maps each conversation to its own thread.
 
+## Brand Studio
+
+* `agency_site_configs(agency_id PK, draft JSONB, published JSONB NULL, version, draft_updated_at, published_at, published_by, preview_token, preview_expires_at, custom_domain, domain_token, domain_verified_at)`: one row per agency, created on first use. `published` is NULL until the first publish, and the public site then uses the agency's defaults. Unique indexes on the lower-cased domain and the preview token.
+* `agency_site_versions(agency_id, version, config, pages, note, published_by, created_at)`: immutable snapshot per publish (config plus the live pages at that moment); 50 are kept per agency.
+* `agency_site_pages(agency_id, slug, status 'draft'|'live', draft, published, updated_at)`: custom pages, unique per agency and slug. `published` is what visitors see; it is set at site publish for live pages and cleared when a page is taken down.
+* `platform_legal_documents(kind, version, title, body, effective_date, is_current, created_by)`: platform-controlled legal text; a partial unique index allows one current row per kind.
+
 ## Cascade behaviour worth knowing
 
 - Deleting an agency cascades to its users, leads, packages, invoices, credit transactions, proposals, trip plans, WhatsApp rows, flight order requests, ledger entries, refund requests and analytics events. It sets `threads.agency_id`, `price_alerts.agency_id` and `admin_audit_log.agency_id` to NULL.
@@ -298,6 +305,7 @@ The `whatsapp_conversations` to `threads` relation is drawn as one-to-zero-or-on
 - `whatsapp_inbox(message_id PK, payload, status pending|processing|done|failed, attempts, last_error)`: durable inbound queue and de-duplication.
 - `whatsapp_conversations.lifecycle` (`active`\|`paused`\|`closed`\|`follow_up_required`), `lifecycle_reason`, `lifecycle_at`, `follow_up_due_at`, `last_intent`, `marketing_opt_out` (consent to follow-ups, never cleared by the customer writing again), `assigned_user_id`.
 - `whatsapp_conversation_events(conversation_id, agency_id, kind lifecycle|opt_out|opt_in|assignment, from_value, to_value, reason, actor customer|ai|system|agent:<id>)`: audit trail of every change above.
+- `agencies.credits_zero_since`: when the balance reached 0 (cleared by any top-up); the planner is unpublished 30 days later. `plans.platform_fee_bps`, `plans.max_team_seats`: tiered booking fee and seat limit (NULL = global / unlimited). `agency_notice_log(agency_id, kind, ref)`: each lifecycle email already sent (so none repeats). `agency_missed_activity(agency_id, kind, created_at, notified_at)`: what customers tried on an unpublished planner (no personal data).
 - `agencies.is_platform_owned` (partial unique index: at most one row): Plan To Travel's own agency, owner of the main website's leads, threads, events, price alerts and bookings. `agency_id = NULL` no longer occurs on `threads`, `leads`, `activity_events`, `price_alerts` after the startup seed. See [MAIN_AGENCY.md](MAIN_AGENCY.md).
 - `agency_whatsapp_channels.outreach_template_name`, `outreach_template_lang`, `outreach_template_body`: the agency's approved Meta template for starting chats.
 - `whatsapp_outbound(wamid PK, phone_number_id, wa_id, sent_at, status sent|delivered|read)`: every message we send to a customer (text, menus, documents), updated from Meta's receipts; the per-chat `delivered_through` / `read_through` watermarks that drive the inbox ticks are the latest `sent_at` per status.

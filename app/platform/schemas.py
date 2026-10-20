@@ -808,6 +808,9 @@ class PlanCreate(BaseModel):
     features: list[str] = Field(default_factory=list, max_length=20)
     is_active: bool = True
     sort_order: int = 0
+    # NULL = the global platform fee / unlimited seats
+    platform_fee_bps: int | None = Field(default=None, ge=0, le=2000)
+    max_team_seats: int | None = Field(default=None, ge=1, le=1000)
 
 
 class PlanUpdate(BaseModel):
@@ -820,6 +823,8 @@ class PlanUpdate(BaseModel):
     features: list[str] | None = Field(default=None, max_length=20)
     is_active: bool | None = None
     sort_order: int | None = None
+    platform_fee_bps: int | None = Field(default=None, ge=0, le=2000)
+    max_team_seats: int | None = Field(default=None, ge=1, le=1000)
 
 
 class InvoiceCreate(BaseModel):

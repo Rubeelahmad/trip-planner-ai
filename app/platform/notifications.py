@@ -641,3 +641,68 @@ async def notify_handoff(agency: dict, summary: dict) -> None:
         await email_gateway.send_email(to, f"{name} needs a person on WhatsApp", handoff.to_text(summary), html=html)
     except email_gateway.EmailSendError:
         logger.warning("handoff email failed for agency_id=%s", agency.get("id"), exc_info=True)
+
+
+# --- credits lifecycle (to the agency; always sent, never gated by notify_new_leads) -----------------------
+
+async def _send_agency_email(agency: dict, subject: str, text: str, html: str) -> bool:
+    """True if the email went out. Never raises; the caller un-claims the notice on False so the next sweep retries."""
+    to_email = agency.get("lead_notification_email") or agency.get("contact_email")
+    if not settings.smtp_enabled or not to_email:
+        return False
+    try:
+        await email_gateway.send_email(to_email, subject, text, html=html)
+        return True
+    except email_gateway.EmailSendError:
+        logger.warning("%s email failed for agency_id=%s", subject, agency.get("id"), exc_info=True)
+        return False
+
+
+async def notify_credits_zero(agency: dict, ends_at) -> bool:
+    return await _send_agency_email(
+        agency, "Your credits are used up — your planner stays online for 30 days",
+        f"{agency['name']} has run out of credits. Your planner stays fully online until {ends_at:%d %b %Y}. "
+        "After that it is unpublished until you add credits.",
+        email_templates.credits_zero_html(agency, ends_at, settings.zero_credit_grace_days),
+    )
+
+
+async def notify_grace_reminder(agency: dict, days_left: int, ends_at) -> bool:
+    return await _send_agency_email(
+        agency, "Your planner will be unpublished soon",
+        f"Add credits before {ends_at:%d %b %Y} or {agency['name']}'s planner will be unpublished ({days_left} day(s) left).",
+        email_templates.grace_reminder_html(agency, days_left, ends_at),
+    )
+
+
+async def notify_unpublished(agency: dict) -> bool:
+    return await _send_agency_email(
+        agency, "Your planner is now unpublished",
+        f"{agency['name']}'s planner is offline because credits ran out. Add credits to republish it.",
+        email_templates.unpublished_html(agency),
+    )
+
+
+async def notify_credits_low(agency: dict, balance: int) -> bool:
+    return await _send_agency_email(
+        agency, f"You have {balance} credits left",
+        f"{agency['name']} has {balance} credits left. Top up to avoid your planner going offline.",
+        email_templates.credits_low_html(agency, balance),
+    )
+
+
+async def notify_missed_activity(agency: dict, counts: dict) -> bool:
+    summary = ", ".join(f"{n} x {kind}" for kind, n in counts.items())
+    return await _send_agency_email(
+        agency, "A customer tried to use your planner while it's offline",
+        f"{agency['name']}'s planner is unpublished (credits ran out). Customers tried: {summary}. Add credits to republish.",
+        email_templates.missed_activity_html(agency, counts),
+    )
+
+
+async def notify_renewal_due(agency: dict, invoice: dict, ends_at) -> bool:
+    return await _send_agency_email(
+        agency, "Your plan renewal is ready to pay",
+        f"Your plan renews on {ends_at:%d %b %Y}. Pay invoice #{invoice['id']} to add the credits.",
+        email_templates.renewal_due_html(agency, invoice, ends_at),
+    )

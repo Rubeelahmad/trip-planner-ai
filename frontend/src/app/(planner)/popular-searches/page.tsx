@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { BedDouble, Flame, Loader2, Plane, Sparkles } from "lucide-react";
 import PortalShell from "@/components/portal/PortalShell";
+import PageSeo from "@/components/portal/site/PageSeo";
 import RequireFeature from "@/components/portal/RequireFeature";
 import LazyMount from "@/components/portal/LazyMount";
 import { SearchHero } from "@/components/portal/search/shared";
@@ -59,6 +60,7 @@ export default function PopularSearchesPage() {
 
   return (
     <PortalShell>
+      <PageSeo page="popular" />
       <RequireFeature feature="popular_searches">
         <div className="flex-1">
           <SearchHero

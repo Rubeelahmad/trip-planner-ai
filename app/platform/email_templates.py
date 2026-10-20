@@ -1060,3 +1060,86 @@ def refund_status_html(request: dict, agency: dict, *, status: str) -> str:
         + _p("Questions about this? Just reply to this email.", muted=True, small=True)
     )
     return _wrap(title, body, tag="Refund", preheader=title, reason=_AGENCY_REASON)
+
+
+# --- credits lifecycle (to the agency) ---------------------------------------------------------
+
+def _date_label(value) -> str:
+    return value.strftime("%d %b %Y") if hasattr(value, "strftime") else _esc(value)
+
+
+def credits_zero_html(agency: dict, ends_at, grace_days: int) -> str:
+    body = (
+        _hero("Credits used up", f"{_esc(agency['name'])} has run out of credits",
+              f"Your planner stays fully online for {grace_days} days, so customers can still search, enquire and book.")
+        + _callout(f"If credits aren't added by <strong>{_date_label(ends_at)}</strong>, your planner will be <strong>unpublished</strong>: "
+                   "its page will still open, but searches, plans, enquiries and bookings will stop, and customers will be sent to Plan To Travel instead.", "warn")
+        + _buttons(_button("Add credits", f"{_base_url()}/agency/billing"))
+        + _p("Credits are used for AI trip plans, plan downloads, new leads, proposals and confirmed bookings. Adding any plan or credit pack brings everything back immediately.", muted=True, small=True)
+    )
+    return _wrap("Your credits are used up", body, tag="Credits", preheader=f"Your planner stays online until {_date_label(ends_at)}.", reason=_AGENCY_REASON)
+
+
+def grace_reminder_html(agency: dict, days_left: int, ends_at) -> str:
+    label = "tomorrow" if days_left <= 1 else f"in {days_left} days"
+    body = (
+        _hero("Reminder", f"Your planner will be unpublished {label}",
+              f"{_esc(agency['name'])} has had no credits since the grace period began.")
+        + _callout(f"Add credits before <strong>{_date_label(ends_at)}</strong> to keep your website online. After that, searches, plans, "
+                   "enquiries and bookings stop and customers are sent to Plan To Travel.", "danger" if days_left <= 1 else "warn")
+        + _buttons(_button("Add credits now", f"{_base_url()}/agency/billing"))
+    )
+    return _wrap("Your planner will be unpublished", body, tag="Credits", preheader=f"Unpublished {label} unless credits are added.", reason=_AGENCY_REASON)
+
+
+def unpublished_html(agency: dict) -> str:
+    body = (
+        _hero("Planner unpublished", f"{_esc(agency['name'])}'s planner is now offline",
+              "The 30-day grace period after your credits ran out has ended.")
+        + _callout("Your planner page still opens, but searches, plans, enquiries and bookings are switched off. Customers who try are pointed to "
+                   "Plan To Travel and any booking they make there belongs to Plan To Travel, not to you.", "danger")
+        + _buttons(_button("Add credits and republish", f"{_base_url()}/agency/billing"))
+        + _p("Adding credits republishes your planner immediately. We'll tell you whenever a customer tries to use it while it's offline.", muted=True, small=True)
+    )
+    return _wrap("Your planner is unpublished", body, tag="Credits", preheader="Add credits to republish.", reason=_AGENCY_REASON)
+
+
+def credits_low_html(agency: dict, balance: int) -> str:
+    body = (
+        _hero("Low credits", f"Only {_esc(balance)} credits left",
+              f"{_esc(agency['name'])} is running low. Top up before it reaches zero.")
+        + _callout("At zero credits your planner stays online for 30 days, then is unpublished. A top-up avoids both.", "info")
+        + _buttons(_button("Add credits", f"{_base_url()}/agency/billing"))
+    )
+    return _wrap("You're running low on credits", body, tag="Credits", preheader=f"{balance} credits left.", reason=_AGENCY_REASON)
+
+
+_MISSED_LABELS = {
+    "search": "searched for flights or hotels", "plan": "asked the AI to plan a trip", "enquiry": "sent an enquiry",
+    "booking": "tried to book", "download": "tried to download a trip plan", "message": "sent a WhatsApp message",
+    "redirected": "was sent on to Plan To Travel",
+}
+
+
+def missed_activity_html(agency: dict, counts: dict) -> str:
+    rows = [_detail_row(_MISSED_LABELS.get(kind, kind).capitalize(), f"<strong>{_esc(n)}</strong>") for kind, n in counts.items()]
+    body = (
+        _hero("Customers are knocking", "Someone tried to use your planner while it's offline",
+              f"{_esc(agency['name'])}'s planner is unpublished because its credits ran out.")
+        + _card(rows)
+        + _callout("Bookings customers wanted to make were sent to Plan To Travel and are not yours. Add credits to republish and keep these customers.", "warn")
+        + _buttons(_button("Add credits and republish", f"{_base_url()}/agency/billing"))
+        + _p("WhatsApp messages are saved in your inbox. Customer details for web visitors aren't kept while the planner is offline.", muted=True, small=True)
+    )
+    return _wrap("A customer tried to use your planner", body, tag="Activity", preheader="Your planner is offline: add credits to republish.", reason=_AGENCY_REASON)
+
+
+def renewal_due_html(agency: dict, invoice: dict, ends_at) -> str:
+    body = (
+        _hero("Renewal", f"Your {_esc(invoice.get('plan_name') or 'plan')} renews on {_date_label(ends_at)}",
+              "We've prepared your renewal invoice so credits arrive on time.")
+        + _kpi("Amount due", _money(invoice["amount_cents"], invoice["currency"]), f"{_esc(invoice.get('credits') or 0)} credits included")
+        + _buttons(_button("Pay and renew", f"{_base_url()}/agency/billing"))
+        + _p("Paying extends your plan and adds the plan's credits straight away.", muted=True, small=True)
+    )
+    return _wrap("Your plan renewal is ready", body, tag="Billing", preheader="Pay to renew and add credits.", reason=_AGENCY_REASON)

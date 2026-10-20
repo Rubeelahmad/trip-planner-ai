@@ -6,7 +6,7 @@ import { Building2, ExternalLink } from "lucide-react";
 import { Button, Card, CardHeader } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { adminApi, beginActingSession, type PlatformOverview } from "@/lib/b2bApi";
-import { formatNumber } from "@/lib/format";
+import { formatMoney, formatNumber } from "@/lib/format";
 
 /** Opens the platform's own agency dashboard in this tab, as an explicit acting session. */
 export function useOpenMainAgencyDashboard() {
@@ -70,6 +70,21 @@ export function MainAgencyCard({ block, days }: { block: NonNullable<PlatformOve
             ))}
           </tbody>
         </table>
+      </div>
+      <div className="mt-3 rounded-xl bg-background px-3 py-2 text-xs">
+        <p className="font-semibold">Booking revenue on the main website</p>
+        {block.bookings.by_currency.length === 0 ? (
+          <p className="mt-0.5 text-muted">No bookings yet. Every booking&apos;s markup is your revenue; no credits are used on this site.</p>
+        ) : (
+          <ul className="mt-1 space-y-0.5">
+            {block.bookings.by_currency.map((b) => (
+              <li key={b.currency} className="flex justify-between gap-3 tabular-nums">
+                <span className="text-muted">{b.booking_count} booking{b.booking_count === 1 ? "" : "s"} · {formatMoney(b.total_value_cents, b.currency)} sold</span>
+                <span className="font-semibold">{formatMoney(b.ledger_agency_markup_cents, b.currency)} revenue</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
       <p className="mt-2 text-[11px] text-muted">Platform total = main website + independent agencies. Visitors and leads are counted once.</p>
     </Card>

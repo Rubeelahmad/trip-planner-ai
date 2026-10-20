@@ -18,6 +18,9 @@ import Logo, { LogoIcon } from "@/components/Logo";
 import LanguageToggle from "@/components/LanguageToggle";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useTenant } from "@/components/portal/TenantProvider";
+import { useSite } from "@/components/portal/SiteProvider";
+import LegalBlock from "@/components/portal/site/LegalBlock";
+import { safeHref } from "@/lib/siteTheme";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import type { AgencyFeatureKey } from "@/lib/b2bApi";
 
@@ -120,14 +123,24 @@ const TAB_FEATURES: { href: string; key: string; feature: AgencyFeatureKey }[] =
  * quiet "Powered by" credit. */
 function AgencyFooter() {
   const { agency, href } = useTenant();
+  const { site, customized } = useSite();
   const { t } = useLanguage();
   if (!agency) return null;
+  const cfg = customized ? site?.config ?? null : null;
+  const name = cfg?.identity.display_name || agency.name;
   const year = new Date().getFullYear();
   const tabs = TAB_FEATURES.filter((x) => agency.enabled_features[x.feature] ?? true);
-  const hasContact = Boolean(agency.contact_email || agency.contact_phone || agency.website || agency.whatsapp_number);
+  const footerPages = (site?.pages ?? []).filter((p) => p.show_in_footer);
+  const showContact = cfg ? cfg.footer.show_contact : true;
+  const hasContact = showContact && Boolean(agency.contact_email || agency.contact_phone || agency.website || agency.whatsapp_number);
+  const socials = cfg && cfg.footer.show_socials ? Object.entries(cfg.identity.socials).filter(([, url]) => url) : [];
+  const linkHref = (u: string) => (u.startsWith("/") ? href(u) : safeHref(u));
 
   return (
-    <footer className="border-t border-border bg-surface/50">
+    <footer
+      className="border-t border-border bg-surface/50"
+      style={cfg ? { background: "var(--site-footer-bg, transparent)", color: "var(--site-footer-text, inherit)" } : undefined}
+    >
       <div aria-hidden className="h-px w-full bg-linear-to-r from-transparent via-brand/40 to-transparent" />
       <div className="mx-auto grid max-w-7xl gap-8 px-5 py-10 sm:px-6 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)]">
         <div>
@@ -140,12 +153,33 @@ function AgencyFooter() {
                 {agency.name.split(/\s+/).slice(0, 2).map((p) => p[0]?.toUpperCase()).join("")}
               </span>
             )}
-            <p className="font-display text-lg font-semibold tracking-tight">{agency.name}</p>
+            <p className="font-display text-lg font-semibold tracking-tight">{name}</p>
           </div>
-          <p className="mt-3 max-w-sm text-sm leading-relaxed text-muted">{t("portal.agencyFooterTagline")}</p>
+          <p className="mt-3 max-w-sm text-sm leading-relaxed text-muted">{cfg?.footer.intro || t("portal.agencyFooterTagline")}</p>
+          {socials.length > 0 && (
+            <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-sm" aria-label={t("site.follow")}>
+              {socials.map(([network, url]) => (
+                <li key={network}>
+                  <a href={safeHref(url)} target="_blank" rel="noopener noreferrer nofollow" className="capitalize text-muted hover:text-foreground">{network}</a>
+                </li>
+              ))}
+            </ul>
+          )}
+          {cfg && cfg.footer.show_hours && cfg.identity.hours && <p className="mt-3 text-xs text-muted">{t("site.hours")}: {cfg.identity.hours}</p>}
+          {cfg && cfg.footer.show_address && cfg.identity.location && <p className="mt-1 text-xs text-muted">{cfg.identity.location}</p>}
+          {cfg?.identity.license_note && <p className="mt-2 text-xs text-muted">{cfg.identity.license_note}</p>}
         </div>
 
-        <LinkColumn title={t("nav.explore")} links={tabs.map((x) => ({ label: t(x.key), href: href(x.href) }))} />
+        <LinkColumn
+          title={t("nav.explore")}
+          links={[
+            ...tabs.map((x) => ({ label: t(x.key), href: href(x.href === "/" && cfg?.home.enabled ? "/plan" : x.href) })),
+            ...footerPages.map((p) => ({ label: p.title, href: href(`/pages/${p.slug}`) })),
+          ]}
+        />
+        {cfg?.footer.columns.filter((c) => c.links.some((l) => l.visible)).map((c) => (
+          <LinkColumn key={c.title} title={c.title} links={c.links.filter((l) => l.visible).map((l) => ({ label: l.label, href: linkHref(l.url) }))} />
+        ))}
 
         {hasContact && (
           <div>
@@ -178,10 +212,10 @@ function AgencyFooter() {
 
       <div className="border-t border-border">
         <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 px-5 py-4 text-xs text-muted sm:flex-row sm:px-6">
-          <span>© {year} {agency.name}</span>
-          <PoweredBy />
+          <span>{cfg?.footer.copyright || `© ${year} ${name}`}</span>
         </div>
       </div>
+      <LegalBlock />
     </footer>
   );
 }

@@ -29,6 +29,9 @@ class _Env:
         async def style(_cid, stage): self.styles.append(stage)
         async def run_ai(_c, _ch, _a, _w, _v, message, **_k): self.ai.append(message)
 
+        async def agency(_id): return {"id": 5, "name": "A", "credits_balance": 10}
+
+        monkeypatch.setattr(wa.repo, "get_agency", agency)
         monkeypatch.setattr(wa.repo, "get_whatsapp_conversation", get_conv)
         monkeypatch.setattr(wa.repo, "touch_whatsapp_conversation", noop)
         monkeypatch.setattr(wa.repo, "set_whatsapp_conversation_menu_pending", noop)

@@ -24,7 +24,7 @@ from app.platform import (
     proposal_pdf, proposals, refunds, repo, storage, stripe_gateway, trip_plans, ws_manager,
 )
 from app.tools import flights as flights_tool
-from app.platform.deps import AGENCY_ROLES, CurrentUser, require_agency_admin, require_agency_user
+from app.platform.deps import AGENCY_ROLES, CurrentUser, require_agency_admin, require_agency_user, service_paused
 from app.platform.schemas import (
     ActiveToggle,
     AgencySettingsUpdate,
@@ -518,6 +518,27 @@ async def send_whatsapp_reply(lead_id: int, req: WhatsAppReplySend, user: Curren
     return message
 
 
+async def _require_ai_credits(user: CurrentUser) -> None:
+    """The agency's own AI work (plans, proposals) stops once its 30-day grace at zero credits is over: it must
+    add credits first. During the grace it still works."""
+    if service_paused(await repo.get_agency(user.agency_id)):
+        raise HTTPException(
+            status_code=402,
+            detail="Your credits ran out more than 30 days ago, so AI drafting is switched off. Add credits to continue.",
+        )
+
+
+async def _charge_agency_ai(user: CurrentUser, event_type: str, cost: int) -> None:
+    """Meters one piece of agency-side AI work (non-blocking, takes what the agency has; the main agency is free)."""
+    try:
+        await repo.record_billable_event(
+            event_type, agency_id=user.agency_id, cost=cost, metadata={"by_user_id": user.id},
+            reference=f"{event_type}:user:{user.id}",
+        )
+    except Exception:  # noqa: BLE001 — the work is already done
+        logger.exception("could not meter %s for agency_id=%s", event_type, user.agency_id)
+
+
 @router.post("/leads/{lead_id}/proposals")
 async def generate_lead_proposals(lead_id: int, user: CurrentUser = Depends(require_agency_user)):
     """Up to 3 AI-drafted, priced trip proposals (budget/comfort/premium)
@@ -530,6 +551,7 @@ async def generate_lead_proposals(lead_id: int, user: CurrentUser = Depends(requ
     lead = await repo.get_agency_lead(user.agency_id, lead_id)
     if lead is None:
         raise HTTPException(status_code=404, detail="Lead not found")
+    await _require_ai_credits(user)
     searches = await repository.list_trip_searches_by_lead(lead_id)
     search = next((s for s in searches if s["flights_result"] or s["hotels_result"]), None)
     if search is None:
@@ -550,6 +572,7 @@ async def generate_lead_proposals(lead_id: int, user: CurrentUser = Depends(requ
         raise HTTPException(status_code=502, detail="Couldn't generate proposals right now — please try again.")
     if not result:
         raise HTTPException(status_code=409, detail="No flight or hotel options found for this lead — nothing to propose.")
+    await _charge_agency_ai(user, "proposal_generated", settings.credit_cost_proposal)
     return {"proposals": result}
 
 
@@ -1297,6 +1320,7 @@ async def ai_generate_trip_plan(req: TripPlanAiGenerateRequest, user: CurrentUse
     trip_plans.ai_generate_trip_plan), one shot, no conversation. Returns a
     TripPlanCreate-shaped draft for the agency to review/edit in the same
     editor as a manually-started plan — nothing is saved here."""
+    await _require_ai_credits(user)
     try:
         draft = await trip_plans.ai_generate_trip_plan(
             origin=req.origin, destination=req.destination, start_date=req.start_date, end_date=req.end_date,
@@ -1306,6 +1330,7 @@ async def ai_generate_trip_plan(req: TripPlanAiGenerateRequest, user: CurrentUse
     except Exception:  # noqa: BLE001 — the agency can still build the plan by hand if AI drafting fails outright
         logger.exception("AI trip plan generation failed for agency_id=%s", user.agency_id)
         raise HTTPException(status_code=502, detail="Couldn't generate a draft right now — please try again or build it by hand.")
+    await _charge_agency_ai(user, "agency_plan_generated", settings.credit_cost_agency_plan)
     return draft
 
 
@@ -1317,6 +1342,7 @@ async def ai_generate_trip_plan_from_text(req: TripPlanAiFromTextRequest, user: 
     search-and-draft pipeline. A ValueError here means the text genuinely
     didn't name a destination, not a transient failure, so it's a 422
     asking for a clearer request rather than the 502 "try again" below."""
+    await _require_ai_credits(user)
     try:
         draft = await trip_plans.ai_generate_trip_plan_from_text(
             req.request, wants_flights=req.wants_flights, wants_hotels=req.wants_hotels,
@@ -1328,6 +1354,7 @@ async def ai_generate_trip_plan_from_text(req: TripPlanAiFromTextRequest, user: 
     except Exception:  # noqa: BLE001 — the agency can still build the plan by hand if AI drafting fails outright
         logger.exception("AI trip plan generation from text failed for agency_id=%s", user.agency_id)
         raise HTTPException(status_code=502, detail="Couldn't generate a draft right now — please try again or build it by hand.")
+    await _charge_agency_ai(user, "agency_plan_generated", settings.credit_cost_agency_plan)
     return draft
 
 
@@ -1370,6 +1397,7 @@ async def trip_plan_itinerary_assist(req: TripPlanItineraryAssistRequest, user: 
     with ai_generate_trip_plan above, which searches from scratch). Lets
     an agency fill in dates/destination/flight/hotel by hand first, then
     have AI write the day-by-day plan around exactly that."""
+    await _require_ai_credits(user)
     try:
         text = await trip_plans.draft_itinerary_from_fields(
             title=req.title, origin=req.origin, destination=req.destination, start_date=req.start_date,
@@ -2080,8 +2108,19 @@ async def team(user: CurrentUser = Depends(require_agency_user)):
     return {"members": await repo.list_agency_users(user.agency_id)}
 
 
+async def _require_free_seat(agency_id: int) -> None:
+    """Team size is a plan limit (plans.max_team_seats; NULL = unlimited)."""
+    limit = (await repo.get_agency(agency_id) or {}).get("plan_max_team_seats")
+    if limit is None:
+        return
+    active = sum(1 for member in await repo.list_agency_users(agency_id) if member.get("is_active"))
+    if active >= limit:
+        raise HTTPException(status_code=409, detail=f"Your plan includes {limit} team member{'s' if limit != 1 else ''}. Upgrade your plan to add more.")
+
+
 @router.post("/team", status_code=201)
 async def add_team_member(req: TeamMemberCreate, user: CurrentUser = Depends(require_agency_admin)):
+    await _require_free_seat(user.agency_id)
     try:
         return await repo.create_user(
             email=req.email,
@@ -2098,6 +2137,8 @@ async def add_team_member(req: TeamMemberCreate, user: CurrentUser = Depends(req
 async def toggle_team_member(member_id: int, req: ActiveToggle, user: CurrentUser = Depends(require_agency_admin)):
     if member_id == user.id and not req.is_active:
         raise HTTPException(status_code=400, detail="You can't deactivate your own account.")
+    if req.is_active:
+        await _require_free_seat(user.agency_id)
     member = await repo.set_agency_user_active(user.agency_id, member_id, req.is_active)
     if member is None:
         raise HTTPException(status_code=404, detail="Team member not found")

@@ -132,6 +132,8 @@ async def test_a_main_site_lead_belongs_to_main_and_anonymous_visits_create_no_l
     a, _b = tenants
     pool = repo.get_pool()
     before = await pool.fetchval("SELECT count(*) FROM leads WHERE agency_id = $1", main["id"])
+    await pool.execute("UPDATE agencies SET credits_balance = 10 WHERE id = $1", a["agency"]["id"])   # not paused: this test is about ownership
+    await repo.invalidate_agency_cache(a["agency"]["id"])
     thread = await repository.create_thread("direct", agency_id=main["id"], visitor_id=VISITOR)
     search_id = await repository.create_trip_search(thread["id"], "Rome for 5 days", {"destination": "Rome"})
     lead_id = None

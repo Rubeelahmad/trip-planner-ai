@@ -211,6 +211,67 @@ async def get_widget_context(
     return WidgetContext(agency=agency, visitor_id=clean_visitor_id(x_visitor_id))
 
 
+def _as_datetime(value) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return None
+
+
+def grace_ends_at(agency: dict | None) -> datetime | None:
+    """When an agency at zero credits is unpublished (its zero-credit clock plus the grace period)."""
+    from datetime import timedelta
+
+    from app.config import settings
+
+    since = _as_datetime((agency or {}).get("credits_zero_since"))
+    return since + timedelta(days=settings.zero_credit_grace_days) if since else None
+
+
+def service_state(agency: dict | None) -> str:
+    """'active'      credits left, or the platform's own agency: everything works.
+    'grace'       credits are 0 but the grace period (30 days from reaching 0) has not run out: the planner stays
+                  fully online and can still sell; the agency is emailed along the way.
+    'unpublished' grace is over: the page opens, nothing that does work runs, customers are pointed to the main site."""
+    if not agency or agency.get("is_platform_owned") or (agency.get("credits_balance") or 0) > 0:
+        return "active"
+    ends = grace_ends_at(agency)
+    # No clock yet (an agency that was already at 0 before the grace existed) counts as in grace until the next
+    # sweep stamps one: never unpublish anyone on a missing timestamp.
+    return "unpublished" if ends is not None and datetime.now(timezone.utc) >= ends else "grace"
+
+
+def service_paused(agency: dict | None) -> bool:
+    return service_state(agency) == "unpublished"
+
+
+def service_paused_detail(agency: dict) -> str:
+    name = agency["name"]
+    return (
+        f"{name}'s planner is offline right now and isn't taking new searches, plans, enquiries or bookings. "
+        "You can continue on Plan To Travel."
+    )
+
+
+def require_service(kind: str):
+    """Dependency factory for every public action (kind: search | plan | enquiry | booking | download): refuses
+    with 402 once the agency is unpublished, and remembers what it turned away so the agency can be told.
+    Enforced here on the server; the frontend's banner and disabled controls are only a courtesy."""
+
+    async def dependency(ctx: WidgetContext = Depends(get_widget_context)) -> WidgetContext:
+        if service_paused(ctx.agency):
+            await repo.record_missed_activity(ctx.agency_id, kind)
+            raise HTTPException(status_code=402, detail=service_paused_detail(ctx.agency))
+        return ctx
+
+    return dependency
+
+
 # --- login rate limiting --------------------------------------------------------
 
 class SlidingWindowLimiter:

@@ -146,6 +146,16 @@ class Settings(BaseSettings):
     credit_cost_plan_download: int = 1
     credit_cost_flight_search: int = 0
     credit_cost_hotel_search: int = 0
+    # Revenue-bearing actions are metered too (all are non-blocking: they take what the agency has, down to 0,
+    # and are recorded either way; the platform's own agency is never charged).
+    credit_cost_booking: int = 5            # a booking is confirmed (flight ticketed / hotel paid)
+    credit_cost_lead: int = 1               # a NEW lead is captured (enquiry, checkout, plan download, WhatsApp)
+    credit_cost_proposal: int = 2           # an AI proposal set is generated for a lead
+    credit_cost_agency_plan: int = 1        # an AI trip plan is generated from the agency dashboard (one-shot)
+    # When an agency's credits reach 0 its planner stays fully online for this many days (it can still sell),
+    # with emails along the way; after that it is unpublished until it tops up.
+    zero_credit_grace_days: int = 30
+    low_credit_threshold: int = 20          # email the agency once when its balance falls to this or below
     # Granted automatically when a super admin approves a new agency that
     # has no credits yet, so it can try the widget before buying a plan.
     trial_credits: int = 25

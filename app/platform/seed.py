@@ -26,6 +26,8 @@ _CORE = [
 DEFAULT_PLANS = [
     {
         "code": "starter-monthly",
+        "platform_fee_bps": 150,  # tiered: bigger plans pay a smaller fee on bookings
+        "max_team_seats": 2,
         "name": "Starter",
         "billing_type": "monthly",
         "price_cents": 4900,
@@ -36,6 +38,8 @@ DEFAULT_PLANS = [
     },
     {
         "code": "growth-monthly",
+        "platform_fee_bps": 100,  # tiered: bigger plans pay a smaller fee on bookings
+        "max_team_seats": 5,
         "name": "Growth",
         "billing_type": "monthly",
         "price_cents": 14900,
@@ -46,6 +50,8 @@ DEFAULT_PLANS = [
     },
     {
         "code": "scale-annual",
+        "platform_fee_bps": 50,  # tiered: bigger plans pay a smaller fee on bookings
+        "max_team_seats": None,
         "name": "Scale (Annual)",
         "billing_type": "annual",
         "price_cents": 149000,

@@ -20,9 +20,11 @@ import {
   Menu,
   MessageCircle,
   Package,
+  Palette,
   Plug,
   Receipt,
   RotateCcw,
+  Scale,
   ShieldCheck,
   Star,
   Tags,
@@ -101,6 +103,7 @@ const NAV: Record<Area, NavItem[]> = {
     { href: "/agency/packages", label: "Packages", labelKey: "dashboard.nav.packages", icon: Package },
     { href: "/agency/billing", label: "Billing & credits", labelKey: "dashboard.nav.billing", icon: CreditCard, hideForPlatformAgency: true },
     { href: "/agency/settings", label: "Embed & branding", labelKey: "dashboard.nav.settings", icon: Code2 },
+    { href: "/agency/website", label: "Website & brand", labelKey: "dashboard.nav.website", icon: Palette, hideForPlatformAgency: true },
     { href: "/agency/team", label: "Team", labelKey: "dashboard.nav.team", icon: UsersRound },
   ],
   admin: [
@@ -113,6 +116,7 @@ const NAV: Record<Area, NavItem[]> = {
     { href: "/admin/invoices", label: "Sales & invoices", icon: Receipt, section: "Billing" },
     { href: "/admin/refunds", label: "Refunds", icon: RotateCcw, section: "Billing" },
     { href: "/admin/plans", label: "Plans & pricing", icon: Tags, section: "Billing" },
+    { href: "/admin/legal", label: "Legal documents", icon: Scale, section: "Platform" },
     { href: "/admin/providers", label: "Provider status", icon: Plug, section: "Platform" },
     { href: "/admin/audit-log", label: "Audit log", icon: History, section: "Platform" },
   ],
@@ -253,6 +257,32 @@ function Sidebar({
 }
 
 function AgencyStatusBanner({ agency }: { agency: Agency }) {
+  if (agency.status === "active" && !agency.is_platform_owned && agency.credits_balance <= 0) {
+    const since = agency.credits_zero_since ? new Date(agency.credits_zero_since).getTime() : null;
+    const ends = since ? since + 30 * 86_400_000 : null;
+    const msLeft = ends ? ends - new Date().getTime() : null;
+    if (msLeft !== null && msLeft <= 0) {
+      return (
+        <div className="mb-4">
+          <Notice tone="danger" icon={Coins} title="Your planner is unpublished">
+            Your credits ran out more than 30 days ago. Your planner page still opens, but searches, plans, enquiries and
+            bookings are off, and customers are sent to Plan To Travel. Any booking they make there belongs to Plan To Travel.{" "}
+            <Link href="/agency/billing" className="font-semibold underline">Add credits to republish</Link>
+          </Notice>
+        </div>
+      );
+    }
+    const days = msLeft === null ? 30 : Math.max(1, Math.ceil(msLeft / 86_400_000));
+    return (
+      <div className="mb-4">
+        <Notice tone="warning" icon={Coins} title={`You're out of credits: your planner stays online for ${days} more day${days === 1 ? "" : "s"}`}>
+          Customers can still search, enquire and book while you decide. If no credits are added in time, your planner is
+          unpublished and its customers are sent to Plan To Travel.{" "}
+          <Link href="/agency/billing" className="font-semibold underline">Add credits</Link>
+        </Notice>
+      </div>
+    );
+  }
   if (agency.status === "pending") {
     return (
       <div className="mb-6">

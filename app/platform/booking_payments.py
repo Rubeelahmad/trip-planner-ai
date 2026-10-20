@@ -53,6 +53,8 @@ async def apply_lead_booking_payment(
     booking_reference = await complete_flight_order_if_pending(
         gateway=gateway, reference=reference, paid_cents=amount_cents, paid_currency=currency,
     )
+    if (lead.get("source") or "") == "hotel_booking" and lead.get("agency_id") is not None:
+        await _charge_booking_credits(lead["agency_id"], f"hotel-lead:{lead['id']}", lead["id"])
 
     try:
         channel = await repo.get_whatsapp_channel_by_agency(lead["agency_id"])
@@ -99,6 +101,21 @@ async def alert_booking_fulfillment_failed(order_request: dict, error: str) -> N
         logger.exception("booking fulfillment failure alert itself failed for agency_id=%s", order_request.get("agency_id"))
 
 
+async def _charge_booking_credits(agency_id: int, dedupe: str, lead_id: int | None = None) -> None:
+    """A confirmed booking costs the agency credits (settings.credit_cost_booking). Non-blocking and once per
+    booking (the dedupe key): it takes what the agency has down to zero and never refuses a booking that is
+    already paid; the platform's own agency is never charged."""
+    from app.config import settings
+
+    try:
+        await repo.record_billable_event(
+            "booking_completed", agency_id=agency_id, cost=settings.credit_cost_booking, dedupe_key=dedupe,
+            metadata={"lead_id": lead_id}, reference=dedupe,
+        )
+    except Exception:  # noqa: BLE001 — the booking already succeeded
+        logger.exception("could not record booking credits for %s", dedupe)
+
+
 async def _record_earned_ledger_entry(pending: dict, *, gateway: str, reference: str) -> None:
     """The margin becomes "earned" only once a real, ticketed Duffel order
     exists (either a fresh instant order, or a held one that's just been
@@ -106,6 +123,7 @@ async def _record_earned_ledger_entry(pending: dict, *, gateway: str, reference:
     has nothing to take a margin on: the traveler gets refunded, not a
     booking. Older rows (pre-dating this pricing model) have no breakdown
     to record — skipped, not zeroed."""
+    await _charge_booking_credits(pending["agency_id"], f"flight-order:{pending['id']}", pending["lead_id"])
     if pending.get("markup_bps") is None:
         return
     try:

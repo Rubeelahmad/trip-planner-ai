@@ -87,8 +87,9 @@ _AGENCY_SELECT = """
            a.enabled_features, a.plan_id, a.credits_balance, a.trial_credits_granted,
            a.current_period_end, a.created_at, a.updated_at,
            a.notify_new_leads, a.lead_notification_email, a.display_currency, a.refund_eligible,
-           a.booking_markup_bps, a.is_platform_owned,
-           p.name AS plan_name, p.billing_type AS plan_billing_type
+           a.booking_markup_bps, a.is_platform_owned, a.credits_zero_since,
+           p.name AS plan_name, p.billing_type AS plan_billing_type,
+           p.platform_fee_bps AS plan_platform_fee_bps, p.max_team_seats AS plan_max_team_seats
     FROM agencies a
     LEFT JOIN plans p ON p.id = a.plan_id
 """
@@ -218,6 +219,57 @@ async def get_platform_agency_id() -> int | None:
     return agency["id"] if agency else None
 
 
+async def bill_new_lead(agency_id: int | None, lead: dict) -> None:
+    """A newly created lead costs the agency credits (settings.credit_cost_lead), once per lead. Call it only when
+    `lead["is_new"]`. Best-effort and non-blocking (see record_billable_event)."""
+    if agency_id is None or not lead.get("is_new"):
+        return
+    from app.config import settings
+
+    try:
+        await record_billable_event(
+            "lead_created", agency_id=agency_id, cost=settings.credit_cost_lead, dedupe_key=f"lead:{lead['id']}",
+            metadata={"lead_id": lead["id"], "source": lead.get("source")}, reference=f"lead:{lead['id']}",
+        )
+    except Exception:  # noqa: BLE001 — the lead is already saved
+        logger.exception("could not bill the new lead %s", lead.get("id"))
+
+
+async def record_missed_activity(agency_id: int | None, kind: str) -> None:
+    """Remembers that a customer tried to do something on an unpublished agency's planner (no personal data),
+    and, at most once per six hours, lets the agency know (see credit_lifecycle)."""
+    if agency_id is None:
+        return
+    try:
+        await get_pool().execute("INSERT INTO agency_missed_activity (agency_id, kind) VALUES ($1, $2)", agency_id, kind)
+        from app.platform import credit_lifecycle
+
+        await credit_lifecycle.notify_missed_activity_if_due(agency_id)
+    except Exception:  # noqa: BLE001 — turning a customer away must never fail because the note-taking did
+        logger.warning("could not record missed activity for agency_id=%s", agency_id, exc_info=True)
+
+
+async def notice_already_sent(agency_id: int, kind: str, ref: str) -> bool:
+    return bool(await get_pool().fetchval(
+        "SELECT 1 FROM agency_notice_log WHERE agency_id = $1 AND kind = $2 AND ref = $3", agency_id, kind, ref,
+    ))
+
+
+async def claim_notice(agency_id: int, kind: str, ref: str) -> bool:
+    """True exactly once per (agency, kind, ref): the caller that gets True sends the email. Safe if two workers run
+    the sweep at the same moment."""
+    status = await get_pool().execute(
+        "INSERT INTO agency_notice_log (agency_id, kind, ref) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        agency_id, kind, ref,
+    )
+    return status.endswith(" 1")
+
+
+async def release_notice(agency_id: int, kind: str, ref: str) -> None:
+    """Un-claims a notice whose email failed to send, so the next sweep tries again."""
+    await get_pool().execute("DELETE FROM agency_notice_log WHERE agency_id = $1 AND kind = $2 AND ref = $3", agency_id, kind, ref)
+
+
 async def lead_agency_id_for_reference(gateway: str, reference: str) -> int | None:
     """Which agency a booking payment (by its gateway reference) belongs to."""
     column = "stripe_checkout_session_id" if gateway == "stripe" else "paddle_transaction_id"
@@ -271,7 +323,7 @@ async def invalidate_agency_cache(agency_id: int) -> None:
     # why a rotated key's old cache entry is deliberately left to expire
     # on its own instead of being tracked down and cleared.
     slug = await get_pool().fetchval("SELECT slug FROM agencies WHERE id = $1", agency_id)
-    keys = [_agency_cache_key(agency_id), _PLATFORM_AGENCY_KEY]
+    keys = [_agency_cache_key(agency_id), _PLATFORM_AGENCY_KEY, f"site:pub:{agency_id}"]   # the public site derives its defaults from this row
     if slug:
         keys.append(f"agency:slug:{slug.lower()}")
     await cache.delete(*keys)
@@ -467,11 +519,11 @@ async def count_super_admins() -> int:
 
 _PLAN_COLUMNS = (
     "id, code, name, billing_type, price_cents, currency, included_credits, "
-    "description, features, is_active, sort_order, created_at"
+    "description, features, is_active, sort_order, created_at, platform_fee_bps, max_team_seats"
 )
 _PLAN_UPDATABLE = {
     "name", "billing_type", "price_cents", "currency", "included_credits",
-    "description", "features", "is_active", "sort_order",
+    "description", "features", "is_active", "sort_order", "platform_fee_bps", "max_team_seats",
 }
 
 
@@ -495,13 +547,14 @@ async def create_plan(**fields: Any) -> dict:
     return dict(await get_pool().fetchrow(
         f"""
         INSERT INTO plans (code, name, billing_type, price_cents, currency, included_credits,
-                           description, features, is_active, sort_order)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
+                           description, features, is_active, sort_order, platform_fee_bps, max_team_seats)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)
         RETURNING {_PLAN_COLUMNS}
         """,
         fields["code"], fields["name"], fields["billing_type"], fields["price_cents"],
         fields.get("currency", "USD"), fields["included_credits"], fields.get("description", ""),
         fields.get("features", []), fields.get("is_active", True), fields.get("sort_order", 0),
+        fields.get("platform_fee_bps"), fields.get("max_team_seats"),
     ))
 
 
@@ -522,7 +575,9 @@ async def _adjust_credits_conn(conn, agency_id: int, delta: int, reason: str, re
         return await conn.fetchval("SELECT credits_balance FROM agencies WHERE id = $1", agency_id)
     row = await conn.fetchrow(
         """
-        UPDATE agencies SET credits_balance = credits_balance + $2, updated_at = now()
+        UPDATE agencies SET credits_balance = credits_balance + $2, updated_at = now(),
+            credits_zero_since = CASE WHEN credits_balance + $2 > 0 THEN NULL
+                                      WHEN credits_zero_since IS NULL THEN now() ELSE credits_zero_since END
         WHERE id = $1 AND credits_balance + $2 >= 0
         RETURNING credits_balance
         """,
@@ -539,6 +594,28 @@ async def _adjust_credits_conn(conn, agency_id: int, delta: int, reason: str, re
     )
     await invalidate_agency_cache(agency_id)
     return row["credits_balance"]
+
+
+async def charge_up_to(agency_id: int, cost: int, reason: str, reference: str | None = None) -> int | None:
+    """Charges an action's credit cost the way the 30-day grace requires: takes what the agency has, down to zero,
+    and lets the action proceed. Returns the amount actually charged (0 for the platform's own agency or for an
+    agency in its grace at zero), or None when the agency is UNPUBLISHED (grace over, nothing left): the caller
+    must refuse the work."""
+    from app.platform.deps import service_state
+
+    async with get_pool().acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                "SELECT is_platform_owned, credits_balance, credits_zero_since, name FROM agencies WHERE id = $1 FOR UPDATE", agency_id,
+            )
+            if row is None:
+                return None
+            if service_state(dict(row)) == "unpublished":
+                return None
+            take = 0 if row["is_platform_owned"] else min(cost, row["credits_balance"])
+            if take > 0:
+                await _adjust_credits_conn(conn, agency_id, -take, reason, reference)
+            return take
 
 
 async def adjust_credits(agency_id: int, delta: int, reason: str, reference: str | None = None) -> int | None:
@@ -1159,12 +1236,18 @@ async def record_billable_event(
                 )
                 if exists:
                     return {"recorded": False, "charged": False}
-            charged = False
-            if agency_id is not None and cost > 0 and not await conn.fetchval(
-                "SELECT is_platform_owned FROM agencies WHERE id = $1", agency_id
-            ):
-                charged = await _adjust_credits_conn(conn, agency_id, -cost, event_type, reference) is not None
-            meta["credits_charged"] = cost if charged else 0
+            charged_amount = 0
+            if agency_id is not None and cost > 0:
+                owned, balance = await conn.fetchrow(
+                    "SELECT is_platform_owned, credits_balance FROM agencies WHERE id = $1 FOR UPDATE", agency_id,
+                )
+                # Non-blocking by design: the action already happened (a download, a booking). It takes what the
+                # agency has, down to zero, and never refuses; the platform's own agency is never charged.
+                take = 0 if owned else min(cost, balance)
+                if take > 0 and await _adjust_credits_conn(conn, agency_id, -take, event_type, reference) is not None:
+                    charged_amount = take
+            charged = charged_amount > 0
+            meta["credits_charged"] = charged_amount
             ref = security.visitor_ref(agency_id, visitor_id) if visitor_id else None
             await conn.execute(
                 """

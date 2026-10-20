@@ -191,6 +191,8 @@ EXACT: dict[str, str] = {
 }
 
 EXACT.update({
+    "Thanks for your message! Our automated assistant isn't available right now, so a travel agent will reply to you personally.":
+        "شكراً على رسالتك! المساعد الآلي غير متاح حالياً، وسيرد عليك أحد موظفي السفر شخصياً.",
     "Thanks — this trip is already booked, so I've passed your question to a travel agent who can help with baggage, seats, changes and anything else. They'll be in touch shortly.":
         "شكراً — هذه الرحلة محجوزة بالفعل، لذا أحلت سؤالك إلى موظف سفر يمكنه المساعدة في الأمتعة والمقاعد والتغييرات وأي شيء آخر. سيتواصل معك قريباً.",
     "Understood — I won't send you any follow-up messages. You can still message me any time to plan or change a trip. 🙂":

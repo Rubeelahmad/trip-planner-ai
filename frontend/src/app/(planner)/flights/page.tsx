@@ -1,6 +1,7 @@
 "use client";
 
 import PortalShell from "@/components/portal/PortalShell";
+import PageSeo from "@/components/portal/site/PageSeo";
 import RequireFeature from "@/components/portal/RequireFeature";
 import RequireLeadInfo from "@/components/portal/RequireLeadInfo";
 import FlightsView from "@/components/portal/search/FlightsView";
@@ -10,6 +11,7 @@ export default function FlightsPage() {
   const { t } = useLanguage();
   return (
     <PortalShell>
+      <PageSeo page="flights" />
       <RequireFeature feature="flights">
         <RequireLeadInfo
           title={t("requireLeadInfo.flightsTitle")}

@@ -161,6 +161,10 @@ Source: `app/platform/routers/auth.py`.
 | POST | `/api/auth/me/avatar` | User | Upload avatar image (201). 422 type/size, 502 storage. | multipart `file` |
 | POST | `/api/auth/me/password` | User | Change own password (401 if current is wrong). | `ChangePasswordRequest`: `current_password`, `new_password` |
 
+### Brand Studio (public)
+
+`GET /api/public/site?preview=` the agency's published site configuration, the server-built legal block (platform documents with versions, responsibility and supplier notices) and the live custom pages' navigation entries. With a valid preview token for the same agency it returns the draft instead (403 for a wrong or expired token). The main website and direct traffic get `{"customized": false, "main": true}`. `GET /api/public/site/pages/{slug}?preview=` one live custom page (404 otherwise). `GET /api/public/site/by-domain?host=` the slug for a *verified* custom domain. `GET /api/public/legal/{kind}` the current platform legal document. See [BRAND_STUDIO.md](BRAND_STUDIO.md).
+
 ## Agency dashboard (`/api/agency`)
 
 Source: `app/platform/routers/agency.py`. Prefix `/api/agency`. Every route is scoped to the caller's own agency. Auth column: **AU** = Agency user, **AA** = Agency admin.
@@ -189,6 +193,12 @@ Source: `app/platform/routers/agency.py`. Prefix `/api/agency`. Every route is s
 | GET | `/api/agency/bookings/{lead_id}` | AU | Booking detail (404). | path |
 | POST | `/api/agency/bookings/{lead_id}/cancel/quote` | AU | Preview a Duffel order cancellation refund (nothing cancelled). 404 / 502. | path |
 | POST | `/api/agency/bookings/{lead_id}/cancel/confirm` | AA | Confirm cancellation (201). | path |
+
+### Unpublished agencies (public API)
+
+An agency whose credits reached zero stays fully online for 30 days (grace), then is **unpublished**. `GET /api/public/context` adds `service_paused` and `service_message` (true only once unpublished). While unpublished every action route answers **402** with the agency's name in `detail`: flight/hotel search, fare options, baggage extras, flight and hotel booking, price alerts, plan PDFs, chat turns (`/turn`, `/turn/stream`), `/leads`, `/recommendations`, and package enquiries for that agency's packages. Reads still work. `POST /api/public/continue-on-main` (`intent`) notes, without personal data, that a customer chose to continue on the main website and returns its URL. See [CREDITS_AND_PRICING.md](CREDITS_AND_PRICING.md).
+
+Plans (admin) gain `platform_fee_bps` (booking fee for agencies on the plan; null = global) and `max_team_seats` (null = unlimited); `POST /api/agency/team` answers 409 over the limit. The agency's AI drafting routes (`/trip-plans/ai-generate`, `/ai-generate-from-text`, `/ai-itinerary`, `/leads/{id}/proposals`) answer 402 once the agency is unpublished.
 
 ### The main agency (admin)
 
@@ -311,6 +321,10 @@ Realtime: the `/api/agency/ws` event `{type: "whatsapp_message", wa_id, phase?}`
 | POST | `/api/agency/team` | AA | Add member (201). | `TeamMemberCreate`: `full_name` (2-120), `email`, `password`, `role` (`agency_admin`\|`agency_agent`, default agent) |
 | PATCH | `/api/agency/team/{member_id}` | AA | Activate/deactivate. | `ActiveToggle`: `is_active` |
 
+### Brand Studio (agency admin, `/api/agency/site`)
+
+Agency admins only; the main agency gets 403; an entitlement switched off gets 403. `GET /` the draft, publish state, pages, versions, domain, contrast warnings, presets, fonts and the section schema. `PUT /draft` `{config}` validates and saves the draft (422 with a readable message). `POST /preset` `{preset}`, `POST /starter-home`, `POST /publish` `{note}` (atomic, new version), `POST /discard`, `POST /versions/{n}/restore` (into the draft), `POST /preview-token`. Pages: `GET|PUT|DELETE /pages/{slug}`, `POST /pages/{slug}/status?status=draft|live` (draft takes it down at once). Domain: `PUT /domain` `{domain}`, `POST /domain/verify`, `DELETE /domain`.
+
 ## Agency AI planner (`/api/agency/ai-planner`)
 
 Source: `app/platform/routers/agency_planner.py`. Same LangGraph engine as the widget chat, owned by `(agency_id, user.id)` through a synthetic visitor id `agencyuser-<id>`. All routes: **Agency user**. Not rate limited here.
@@ -378,6 +392,10 @@ Source: `app/platform/routers/admin.py`. The router has `dependencies=[Depends(r
 | POST | `/api/admin/refund-requests/{request_id}/sync` | Re-check gateway status. | none |
 | POST | `/api/admin/refund-requests/{request_id}/cancel` | Cancel. | `RefundReview` |
 | POST | `/api/admin/refund-requests/{request_id}/mark-refunded` | Manually mark refunded. | none |
+
+### Legal documents (super admin, `/api/admin/legal`)
+
+`GET /` all versions. `POST /` `{kind, title, body, effective_date}` publishes a new version and makes it current (`terms`, `privacy`, `billing`, `acceptable_use`, `responsibility`, `supplier_notice`).
 
 ## Webhooks
 

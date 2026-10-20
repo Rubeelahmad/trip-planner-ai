@@ -6,6 +6,24 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-10-24 — Agency Website & Brand Studio
+
+Independent agencies can now brand and build their public website in the dashboard (`/agency/website`): identity, logos and images, theme presets and tokens, an optional homepage built from 19 section types, navigation, footer, custom pages, SEO, their own policies, with a draft, a preview link, atomic publish, version history and restore. Why this shape: one validated JSON document per agency (draft and published copies) instead of free-form HTML or CSS, so a white-label site can be edited freely without becoming an injection or phishing surface, and so an agency that never opens the studio looks exactly as before (defaults come from its existing name, colour and logo). Platform legal documents and notices are versioned, super-admin-only and added by the server to every agency footer, so no navigation or footer setting can remove them. The main website is untouched and cannot use the studio. Custom-domain verification exists but serving a site on a custom domain, server-rendered per-agency SEO, submenus and more section types are not built (see docs/BRAND_STUDIO.md). The AI planner moved to `/plan` only for agencies that turn their own home page on. Also fixed here: new JSONB writes pass Python objects (the pool codec encodes them), not pre-dumped strings.
+
+---
+
+## 2026-10-23 — Credits as a lifecycle: more metered actions, a 30-day grace, emails, tiered plans
+
+Credits now also meter confirmed bookings (5), new leads (1), AI proposals (2) and agency-side AI trip plans (1), on top of AI trip requests and plan downloads; all non-blocking and drained to zero, never charged to the main agency. When an agency's credits reach zero its planner stays **fully online for 30 days** instead of stopping at once: it is emailed at day 0 and with 14, 7 and 1 days left, then **unpublished** (the page opens, nothing runs, customers are offered *Continue on Plan To Travel*, whose bookings belong to the main agency and its revenue) with an email, and another when customers try to use it (at most every six hours, no personal data). A top-up reopens everything. Also: a low-credit warning, renewal invoices with an email a week before a plan's period ends, a tiered platform fee and a seat limit per plan (seeded for fresh installs, not applied to existing plans), and the runner's AI charge no longer refuses at zero during the grace. This replaces the previous day's "stop at zero" rule. Not built: expiring credits, true recurring billing, saved-card auto top-up (see docs/CREDITS_AND_PRICING.md).
+
+---
+
+## 2026-10-22 (later) — Zero-credit agencies are paused
+
+An independent agency with no credits keeps a reachable planner page but nothing does work: search, fare options, extras, booking, price alerts, plan PDFs, AI chat turns, leads, recommendations and package enquiries answer 402 (one server-side dependency on each route), WhatsApp messages are saved with no automated reply (the customer is told once), the public context reports `service_paused`, the portal shows a banner and switches its controls off, and the agency dashboard says so with a buy-credits link. Previously only AI trip requests were blocked (flight and hotel searches cost 0 credits, so they, and bookings, kept working at zero). The main website is never paused and uses no credits; its booking revenue is shown on the admin main-website card. Pricing recommendations (renewing credits, tiered platform fee, a booking-protecting policy) are in docs/CREDITS_AND_PRICING.md, not built.
+
+---
+
 ## 2026-10-22 — Payments review for the main agency, and a header shortcut
 
 Reviewed how payments work across the main site, agency websites and WhatsApp: one flow (the platform's Paddle collects `customer_facing`, Duffel is paid `provider_base`, the ledger records markup and platform fee), now documented in docs/MAIN_AGENCY.md. Fixed the one place the main agency would have billed itself: the legacy 5 % booking commission (and the commission invoice for a manually marked booking) is 0 for the platform-owned agency; the main site's checkout return URLs carry no agency key. The super-admin header got an **Open agency dashboard** button (also on mobile). Flagged, not built: payouts to independent agencies are still settled by hand with no payout record.

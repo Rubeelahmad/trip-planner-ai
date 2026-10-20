@@ -247,8 +247,8 @@ async def _astream_turn_locked(
                 # download charge.
                 cost = settings.credit_cost_trip_search
                 if agency_id is not None and cost > 0:
-                    balance = await platform_repo.adjust_credits(agency_id, -cost, "trip_search", f"thread:{thread_id}")
-                    if balance is None:
+                    charged = await platform_repo.charge_up_to(agency_id, cost, "trip_search", f"thread:{thread_id}")
+                    if charged is None:
                         await repository.add_message(thread_id, "assistant", _OUT_OF_CREDITS_REPLY[lang])
                         await _record_event_best_effort(
                             "search_blocked_no_credits", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id, internal=internal,
@@ -260,7 +260,7 @@ async def _astream_turn_locked(
                             "blocked": True,
                         }
                         return
-                    credits_charged = cost
+                    credits_charged = charged
 
                 search_id = await repository.create_trip_search(thread_id, f"Revise: {safe_text}"[:2000], parent_search_id=search_id)
                 # Picked up by approval.py's revise branch and threaded
@@ -318,8 +318,8 @@ async def _astream_turn_locked(
 
         cost = settings.credit_cost_trip_search
         if agency_id is not None and cost > 0:
-            balance = await platform_repo.adjust_credits(agency_id, -cost, "trip_search", f"thread:{thread_id}")
-            if balance is None:
+            charged = await platform_repo.charge_up_to(agency_id, cost, "trip_search", f"thread:{thread_id}")
+            if charged is None:
                 await repository.add_message(thread_id, "assistant", _OUT_OF_CREDITS_REPLY[lang])
                 await _record_event_best_effort(
                     "search_blocked_no_credits", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id, internal=internal,
@@ -331,7 +331,7 @@ async def _astream_turn_locked(
                     "blocked": True,
                 }
                 return
-            credits_charged = cost
+            credits_charged = charged
 
         search_id = await repository.create_trip_search(thread_id, safe_text)
         await _record_event_best_effort(

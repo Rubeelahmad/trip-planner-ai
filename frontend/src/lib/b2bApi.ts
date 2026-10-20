@@ -69,6 +69,10 @@ export interface Agency {
    * in (web widget download, package enquiry, or first WhatsApp message).
    * Defaults to true — missing a hot lead is worse than an unwanted email. */
   notify_new_leads: boolean;
+  /** When the agency's credits reached zero (null while it has credits). Its planner stays online for 30 days from here, then is unpublished. */
+  credits_zero_since?: string | null;
+  plan_platform_fee_bps?: number | null;
+  plan_max_team_seats?: number | null;
   /** Plan To Travel's own agency (the main website): unmetered, no plan, never suspendable. */
   is_platform_owned?: boolean;
   /** Where that email goes — null/empty falls back to contact_email. */
@@ -124,6 +128,10 @@ export interface Plan {
   features: string[];
   is_active: boolean;
   sort_order: number;
+  /** Platform fee on bookings for agencies on this plan, in basis points (150 = 1.5 %). null = the global default. */
+  platform_fee_bps: number | null;
+  /** Most active team members an agency on this plan may have. null = unlimited. */
+  max_team_seats: number | null;
   created_at: string;
 }
 
@@ -987,6 +995,9 @@ export interface PlatformOverview {
     agency: { id: number; name: string; slug: string };
     overview: { current: Funnel; previous: Funnel; series: SeriesPoint[] };
     independent_current: Funnel;
+    /** Bookings made on the main website, per currency (never summed across currencies). The main agency's
+     * markup is the platform's own revenue. */
+    bookings: { by_currency: { currency: string; booking_count: number; total_value_cents: number; ledger_agency_markup_cents: number }[] };
   } | null;
   pending_packages: number;
   pending_invoices: { count: number; amount_cents: number };
@@ -1039,6 +1050,10 @@ export interface PublicContext {
    * once so every OTHER request keeps using X-Agency-Key as before;
    * the slug is only ever used for this one bootstrapping call. */
   public_key: string | null;
+  /** True while the agency has no credits: the page opens but nothing that does work (search, plan, enquiry,
+   * booking) runs. The server refuses those requests too (402); this only lets the page say so. */
+  service_paused?: boolean;
+  service_message?: string | null;
 }
 
 export interface PaymentGatewayInfo {
@@ -1982,6 +1997,8 @@ export const publicApi = {
    * (see TenantProvider's bootstrap) — once resolved, every other call
    * goes back to the normal X-Agency-Key header. */
   context: (slug?: string | null) => publicJson<PublicContext>(`/api/public/context${qs({ agy: slug })}`),
+  /** The "continue on Plan To Travel" button of an offline agency's page. */
+  continueOnMain: (intent: string) => publicJson<{ url: string }>("/api/public/continue-on-main", { method: "POST", body: json({ intent }) }),
   /** USD-based rates for every currency the agency "display currency"
    * setting can convert into/out of — see lib/currency.ts, which fetches
    * this once per session and caches it client-side on top of the
@@ -2114,4 +2131,126 @@ export const publicApi = {
     form.append("file", pdfBlob, "itinerary.pdf");
     return publicJson<{ url: string }>(`/api/public/plans/${tripSearchId}/pdf`, { method: "POST", body: form });
   },
+};
+
+// --- Brand Studio (agency website configuration) ------------------------------------------------
+
+export type SiteSectionType =
+  | "hero" | "intro" | "destinations" | "packages" | "offers" | "categories" | "why_us" | "services" | "testimonials"
+  | "trust" | "faq" | "rich_text" | "gallery" | "video" | "contact_cta" | "whatsapp_cta" | "final_cta" | "partners" | "inspiration";
+
+export interface SiteSection {
+  id: string;
+  type: SiteSectionType;
+  visible: boolean;
+  props: Record<string, unknown> & { items?: Array<Record<string, string>> };
+}
+
+export interface SiteNavItem {
+  id: string;
+  label: string;
+  kind: "builtin" | "page" | "external" | "custom";
+  target: string;
+  visible: boolean;
+  new_tab: boolean;
+  children: { label: string; url: string; visible: boolean; new_tab: boolean }[];
+}
+
+export interface SiteConfig {
+  schema_version: number;
+  identity: {
+    display_name: string; short_name: string; tagline: string; slogan: string; intro: string; about: string; story: string; mission: string;
+    category: string; specializations: string[]; target_customers: string; markets: string[]; location: string; phone: string; email: string;
+    hours: string; license_note: string; socials: Record<string, string>;
+  };
+  assets: {
+    logo_primary: string; logo_alt: string; logo_dark: string; logo_light: string; logo_icon: string; favicon: string; social_image: string; hero_image: string;
+    logo_variant: string; logo_width: number; logo_background: string; partner_logos: { name: string; logo: string; url: string }[];
+  };
+  theme: {
+    preset: string; colors: Record<string, string>; heading_font: string; body_font: string; heading_weight: number; body_weight: number; heading_scale: number;
+    body_scale: number; line_height: number; letter_spacing: number; heading_transform: string; radius: number; spacing: string; content_width: number;
+    card_style: string; button_style: string; shadow: string; header_height: number; grid_density: string;
+  };
+  header: {
+    layout: string; sticky: boolean; background: string; text: string; nav: SiteNavItem[];
+    cta: { visible: boolean; label: string; url: string };
+    announcement: { enabled: boolean; text: string; url: string; background: string; text_color: string };
+    show_phone: boolean; show_whatsapp: boolean;
+  };
+  footer: {
+    layout: string; intro: string; copyright: string; columns: { title: string; links: { label: string; url: string; visible: boolean; new_tab: boolean }[] }[];
+    show_contact: boolean; show_hours: boolean; show_address: boolean; show_socials: boolean; background: string; text: string;
+  };
+  home: { enabled: boolean; sections: SiteSection[] };
+  pages: Record<string, { browser_title: string; heading: string; subtitle: string; intro: string; cta_label: string; cta_url: string; seo_title: string; seo_description: string }>;
+  seo: { default_title: string; default_description: string; og_title: string; og_description: string; noindex: boolean };
+  policies: { cancellation: string; booking_conditions: string; terms_addendum: string; privacy_notice: string; privacy_contact: string };
+}
+
+export interface SiteCustomPage {
+  title: string; browser_title: string; seo_description: string; og_image: string; show_in_nav: boolean; show_in_footer: boolean; noindex: boolean; sections: SiteSection[];
+}
+
+export interface SiteLegalLink { kind: string; label: string; href: string; version: number | null; effective_date: string | null }
+
+export interface PublicSite {
+  customized: boolean;
+  main?: boolean;
+  preview: boolean;
+  config: SiteConfig | null;
+  pages: { slug: string; title: string; show_in_nav: boolean; show_in_footer: boolean }[];
+  legal: { links: SiteLegalLink[]; powered_by: string; powered_by_url: string; responsibility: string; supplier_notice: string };
+  version: number;
+}
+
+export interface SiteFieldSpec { key: string; kind: "text" | "long" | "rich" | "url" | "image" | "enum" | "int"; max?: number; min?: number; options?: string[] }
+
+export interface StudioState {
+  draft: SiteConfig;
+  has_unpublished_changes: boolean;
+  version: number;
+  published_at: string | null;
+  published_by: string | null;
+  pages: { id: number; slug: string; status: "draft" | "live"; title: string; changed: boolean; updated_at: string }[];
+  versions: { version: number; note: string | null; published_by: string | null; created_at: string }[];
+  domain: { custom_domain: string | null; verified: boolean; verified_at: string | null; txt_name: string | null; txt_value: string | null };
+  warnings: { area: string; ratio: number; message: string }[];
+  presets: Record<string, string>;
+  entitlements: Record<string, boolean>;
+  reserved_slugs: string[];
+  fonts: string[];
+  color_keys: string[];
+  section_schema: Record<string, { fields: SiteFieldSpec[]; items: SiteFieldSpec[] | null; max_items: number | null }>;
+  starter_home: SiteSection[];
+}
+
+export interface LegalDocument { id: number; kind: string; version: number; title: string; effective_date: string; is_current: boolean; created_by: string | null; created_at: string }
+
+export const siteApi = {
+  // visitors
+  public: (preview?: string | null) => publicJson<PublicSite>(`/api/public/site${qs({ preview })}`),
+  publicPage: (slug: string, preview?: string | null) => publicJson<{ slug: string; page: SiteCustomPage }>(`/api/public/site/pages/${encodeURIComponent(slug)}${qs({ preview })}`),
+  legal: (kind: string) => publicJson<{ kind: string; version: number; title: string; body: string; effective_date: string }>(`/api/public/legal/${encodeURIComponent(kind)}`),
+  // agency admin
+  get: () => authJson<StudioState>("/api/agency/site"),
+  saveDraft: (config: SiteConfig) => authJson<StudioState>("/api/agency/site/draft", { method: "PUT", body: json({ config }) }),
+  applyPreset: (preset: string) => authJson<StudioState>("/api/agency/site/preset", { method: "POST", body: json({ preset }) }),
+  starterHome: () => authJson<StudioState>("/api/agency/site/starter-home", { method: "POST" }),
+  publish: (note?: string) => authJson<StudioState>("/api/agency/site/publish", { method: "POST", body: json({ note: note || null }) }),
+  discard: () => authJson<StudioState>("/api/agency/site/discard", { method: "POST" }),
+  restore: (version: number) => authJson<StudioState>(`/api/agency/site/versions/${version}/restore`, { method: "POST" }),
+  previewToken: () => authJson<{ token: string; expires_in_minutes: number; slug: string }>("/api/agency/site/preview-token", { method: "POST" }),
+  getPage: (slug: string) => authJson<{ slug: string; status: "draft" | "live"; page: SiteCustomPage }>(`/api/agency/site/pages/${encodeURIComponent(slug)}`),
+  savePage: (slug: string, page: SiteCustomPage, status?: "draft" | "live") =>
+    authJson<{ slug: string }>(`/api/agency/site/pages/${encodeURIComponent(slug)}`, { method: "PUT", body: json({ page, status: status ?? null }) }),
+  pageStatus: (slug: string, status: "draft" | "live") => authJson<{ ok: true }>(`/api/agency/site/pages/${encodeURIComponent(slug)}/status${qs({ status })}`, { method: "POST" }),
+  deletePage: (slug: string) => authJson<{ ok: true }>(`/api/agency/site/pages/${encodeURIComponent(slug)}`, { method: "DELETE" }),
+  setDomain: (domain: string) => authJson<StudioState>("/api/agency/site/domain", { method: "PUT", body: json({ domain }) }),
+  verifyDomain: () => authJson<StudioState>("/api/agency/site/domain/verify", { method: "POST" }),
+  clearDomain: () => authJson<StudioState>("/api/agency/site/domain", { method: "DELETE" }),
+  upload: (file: File) => agencyApi.uploadFile(file),
+  // super admin
+  legalList: () => authJson<{ documents: LegalDocument[] }>("/api/admin/legal"),
+  legalPublish: (body: { kind: string; title: string; body: string; effective_date: string }) => authJson<LegalDocument>("/api/admin/legal", { method: "POST", body: json(body) }),
 };

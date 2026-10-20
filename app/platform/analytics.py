@@ -90,7 +90,8 @@ async def _funnel(conn, agency_id: int | None, start: datetime, end: datetime) -
           -- search (a positive delta, already excluded by being >= 0, but
           -- named here for clarity: refund_failed_search should never
           -- appear as a *debit* in the first place).
-          AND reason IN ('trip_search', 'plan_download', 'plan_downloaded', 'flight_search', 'hotel_search')
+          AND reason IN ('trip_search', 'plan_download', 'plan_downloaded', 'flight_search', 'hotel_search',
+                         'booking_completed', 'lead_created', 'proposal_generated', 'agency_plan_generated')
         """,
         agency_id, start, end,
     )

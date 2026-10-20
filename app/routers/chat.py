@@ -17,7 +17,9 @@ from app.config import settings
 from app.db import repository
 from app.llm import LLMNotConfigured
 from app.platform import notifications, repo as platform_repo
-from app.platform.deps import SlidingWindowLimiter, WidgetContext, client_ip, get_widget_context, require_feature
+from app.platform.deps import (
+    SlidingWindowLimiter, WidgetContext, client_ip, get_widget_context, require_feature, require_service,
+)
 from app.tools.hotels import search_hotels
 from app.schemas import (
     CreateThreadRequest,
@@ -121,7 +123,7 @@ async def get_searches(thread_id: uuid.UUID, ctx: WidgetContext = Depends(get_wi
     return {"searches": await repository.list_trip_searches(thread_id)}
 
 
-@router.post("/threads/{thread_id}/turn", response_model=TurnResponse)
+@router.post("/threads/{thread_id}/turn", response_model=TurnResponse, dependencies=[Depends(require_service("plan"))])
 async def post_turn(
     thread_id: uuid.UUID, req: TurnRequest, request: Request, ctx: WidgetContext = Depends(get_widget_context)
 ):
@@ -143,7 +145,7 @@ async def post_turn(
         raise HTTPException(status_code=502, detail="Trip planner failed unexpectedly.") from e
 
 
-@router.post("/threads/{thread_id}/turn/stream")
+@router.post("/threads/{thread_id}/turn/stream", dependencies=[Depends(require_service("plan"))])
 async def post_turn_stream(
     thread_id: uuid.UUID, req: TurnRequest, request: Request, ctx: WidgetContext = Depends(get_widget_context)
 ):
@@ -179,7 +181,7 @@ async def post_turn_stream(
     return StreamingResponse(event_stream(), media_type="application/x-ndjson")
 
 
-@router.post("/leads", response_model=LeadResponse)
+@router.post("/leads", response_model=LeadResponse, dependencies=[Depends(require_service("download"))])
 async def submit_lead(
     req: LeadRequest, request: Request, ctx: WidgetContext = Depends(get_widget_context)
 ):
@@ -208,6 +210,7 @@ async def submit_lead(
         raise HTTPException(status_code=404, detail="Trip not found")
 
     lead = await repository.upsert_lead(req.name, req.email, req.phone, agency_id=ctx.agency_id)
+    await platform_repo.bill_new_lead(ctx.agency_id, lead)
     await repository.link_lead_to_search(owner["search_id"], lead["id"])
     if lead["is_new"] and ctx.agency:
         try:
@@ -232,7 +235,7 @@ async def submit_lead(
     return {"lead_id": lead["id"]}
 
 
-@router.post("/recommendations", response_model=RecommendationResponse)
+@router.post("/recommendations", response_model=RecommendationResponse, dependencies=[Depends(require_service("plan"))])
 async def recommendations_endpoint(req: RecommendationRequest):
     """Stateless — not scoped to a thread_id, since it's just "given this
     destination, suggest others (and, with dates, real hotels there too),"
