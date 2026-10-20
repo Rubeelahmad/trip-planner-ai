@@ -51,8 +51,26 @@ export function getVisitorId(): string {
  * every request after the first actually authenticates with (see
  * tenantHeaders), but no longer what a shared public URL looks like
  * (see getAgencySlug/setResolvedAgencyKey). */
+let urlDecidesTheWebsite = false;
+
+/** Once per full page load (module state resets on a hard navigation and survives client-side ones): a
+ * document opened WITHOUT ?agy= / ?agency= is the Plan To Travel main website, whatever this tab visited
+ * earlier. Without this, typing /flights after browsing ?agy=sunshine in the same tab would silently
+ * carry that agency over. Links inside an agency site always carry the parameter (tenant.href), so
+ * nothing legitimate depends on the old fallback for a fresh document. */
+function applyUrlAuthority() {
+  if (urlDecidesTheWebsite || typeof window === "undefined") return;
+  urlDecidesTheWebsite = true;
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has("agency") && !params.has("agy")) {
+    safeSet(window.sessionStorage, AGENCY_KEY, null);
+    safeSet(window.sessionStorage, AGENCY_SLUG, null);
+  }
+}
+
 export function getAgencyKey(): string | null {
   if (typeof window === "undefined") return null;
+  applyUrlAuthority();
   const params = new URLSearchParams(window.location.search);
   if (params.has("agency")) {
     const value = (params.get("agency") || "").trim() || null;
@@ -71,6 +89,7 @@ export function getAgencyKey(): string | null {
  * itself, never the key. */
 export function getAgencySlug(): string | null {
   if (typeof window === "undefined") return null;
+  applyUrlAuthority();
   const params = new URLSearchParams(window.location.search);
   if (params.has("agy")) {
     const value = (params.get("agy") || "").trim().toLowerCase() || null;

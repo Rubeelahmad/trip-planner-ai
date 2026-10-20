@@ -85,8 +85,8 @@ function PaddleWalletCard() {
           )}
           <p className="mt-3 flex items-start gap-1.5 text-xs text-muted">
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            Can drift from Paddle's real books if something happens on their side outside our system (e.g. a
-            chargeback) — check Paddle's own dashboard for the authoritative number.
+            Can drift from Paddle&apos;s real books if something happens on their side outside our system (e.g. a
+            chargeback) — check Paddle&apos;s own dashboard for the authoritative number.
           </p>
         </>
       )}

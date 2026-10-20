@@ -55,7 +55,9 @@ def clamp_markup_bps(agency_markup_bps: int | None) -> int:
     return max(settings.booking_markup_min_bps, min(settings.booking_markup_max_bps, bps))
 
 
-def quote_booking(*, provider_base: float, currency: str, agency_markup_bps: int | None) -> BookingQuote:
+def quote_booking(
+    *, provider_base: float, currency: str, agency_markup_bps: int | None, platform_owned: bool = False,
+) -> BookingQuote:
     """`provider_base` must be a server-revalidated Duffel/offer price —
     never a client-submitted total_amount. Rounds every money figure to
     cents (2dp) using ordinary rounding, consistent with how the rest of
@@ -65,10 +67,13 @@ def quote_booking(*, provider_base: float, currency: str, agency_markup_bps: int
     rounding error."""
     markup_bps = clamp_markup_bps(agency_markup_bps)
     agency_markup = round(provider_base * markup_bps / 10_000, 2)
-    platform_fee = round(provider_base * settings.booking_platform_fee_bps / 10_000, 2)
+    # The platform's own agency IS the platform: it owes itself no platform fee, so its whole markup is
+    # simply the platform's revenue and nothing is double counted between "agency" and "platform".
+    fee_bps = 0 if platform_owned else settings.booking_platform_fee_bps
+    platform_fee = round(provider_base * fee_bps / 10_000, 2)
     customer_facing = round(provider_base + agency_markup, 2)
     return BookingQuote(
         provider_base=round(provider_base, 2), currency=currency.upper(), markup_bps=markup_bps,
-        platform_fee_bps=settings.booking_platform_fee_bps, agency_markup=agency_markup,
+        platform_fee_bps=fee_bps, agency_markup=agency_markup,
         platform_fee=platform_fee, customer_facing=customer_facing,
     )

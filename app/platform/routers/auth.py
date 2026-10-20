@@ -110,7 +110,11 @@ async def signup(req: SignupRequest, request: Request):
 async def me(current: CurrentUser = Depends(get_current_user)):
     user = await repo.get_user(current.id)
     agency = await repo.get_agency(current.agency_id) if current.agency_id else None
-    return {"user": _public_user(user), "agency": agency}
+    public = _public_user(user)
+    if current.acting_super_admin:
+        # What the dashboard must see in an acting session: an agency admin of the main agency.
+        public = {**public, "role": current.role, "agency_id": current.agency_id, "acting_super_admin": True}
+    return {"user": public, "agency": agency}
 
 
 @router.patch("/me")

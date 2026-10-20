@@ -200,6 +200,10 @@ class Settings(BaseSettings):
     # model, or temporarily to refund/settle older Stripe payments.
     allow_stripe: bool = False
 
+    # Preferred slug for Plan To Travel's own (platform-owned) agency. Only a starting value: the agency is
+    # identified by its is_platform_owned flag, never by this slug.
+    main_agency_slug: str = "plan-to-travel"
+
     # How far a freshly-revalidated Duffel offer price may drift from what
     # the traveler saw on the fare-options page before checkout refuses to
     # proceed and asks them to confirm the new price instead (see

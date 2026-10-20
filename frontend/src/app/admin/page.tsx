@@ -16,6 +16,7 @@ import {
   WhatsAppRequestsCard,
 } from "@/components/admin/core/overview";
 import { ConfirmDialog, type ConfirmSpec } from "@/components/admin/core/shared";
+import { MainAgencyCard } from "@/components/admin/core/MainAgencyCard";
 import { approveSpec } from "@/components/admin/core/statusActions";
 import { monthLabel, shortDay } from "@/components/admin/core/utils";
 import { adminApi } from "@/lib/b2bApi";
@@ -172,6 +173,8 @@ export default function AdminOverviewPage() {
              empty-state illustration vs. a short 2-row agencies table),
              leaving dead blank space inside the shorter card instead of
              each card just being exactly as tall as its own content. */}
+          {data.main_agency && <MainAgencyCard block={data.main_agency} days={days} />}
+
           <div className="grid items-start gap-6 lg:grid-cols-3">
             <div className="lg:col-span-2">
               <TopAgenciesCard agencies={data.top_agencies} days={days} />

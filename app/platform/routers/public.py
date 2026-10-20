@@ -108,6 +108,9 @@ async def context(x_agency_key: str | None = Header(default=None), agy: str | No
     else:
         agency, problem = None, None
 
+    if agency is not None and agency.get("is_platform_owned"):
+        # The main site is not an agency microsite: no branding override, no agency key to carry around.
+        return {"agency": None, "available": True, "reason": None, "public_key": None}
     if problem == "invalid":
         return {"agency": None, "available": False, "reason": "This planner link isn't valid.", "public_key": None}
     if problem == "inactive":
@@ -190,14 +193,14 @@ async def packages(
     ctx: WidgetContext = Depends(get_widget_context),
 ):
     require_feature(ctx, "packages")
-    rows = await repo.list_live_packages(agency_id=ctx.agency_id, destination=destination)
+    rows = await repo.list_live_packages(agency_id=ctx.marketplace_agency_id, destination=destination)
     return {"packages": [_public_package(p) for p in rows]}
 
 
 async def _require_visible_package(package_id: int, ctx: WidgetContext) -> dict:
     pkg = await repo.get_live_package(package_id)
     # On an agency's own widget only that agency's packages exist.
-    if pkg is None or (ctx.agency_id is not None and pkg["agency_id"] != ctx.agency_id):
+    if pkg is None or (ctx.marketplace_agency_id is not None and pkg["agency_id"] != ctx.marketplace_agency_id):
         raise HTTPException(status_code=404, detail="This package is no longer available.")
     return pkg
 
@@ -249,7 +252,7 @@ async def package_enquiry(
         agency_id=pkg["agency_id"],
         visitor_id=ctx.visitor_id,
         metadata={"package_id": pkg["id"], "package_title": pkg["title"], "lead_id": lead["id"],
-                  "via": "widget" if ctx.agency_id else "marketplace"},
+                  "via": "marketplace" if (ctx.is_main or not ctx.agency_id) else "widget"},
     )
     try:
         agency = await repo.get_agency(pkg["agency_id"])
@@ -321,7 +324,7 @@ def _guard_search(request: Request, ctx: WidgetContext, cost: int) -> None:
     if _search_limiter.is_limited(ip):
         raise HTTPException(status_code=429, detail="Too many searches — please slow down a little.")
     _search_limiter.hit(ip)
-    if ctx.agency and cost > 0 and ctx.agency["credits_balance"] < cost:
+    if ctx.agency and not ctx.is_main and cost > 0 and ctx.agency["credits_balance"] < cost:
         raise HTTPException(
             status_code=402,
             detail=f"Search is temporarily unavailable. Please contact {ctx.agency['name']} directly.",
@@ -581,6 +584,7 @@ async def _revalidate_flight_offer(req: FlightBookingRequest, ctx: WidgetContext
         new_quote = quote_booking(
             provider_base=actual, currency=offer["currency"],
             agency_markup_bps=agency.get("booking_markup_bps") if agency else None,
+            platform_owned=bool(agency and agency.get("is_platform_owned")),
         )
         raise HTTPException(status_code=409, detail={
             "message": "This flight's price has changed — please confirm the new price to continue.",
@@ -650,7 +654,7 @@ async def _hold_flight_offer(req: FlightBookingRequest, offer: dict, ctx: Widget
     # (the provider's own price), never this marked-up figure.
     quote = quote_booking(
         provider_base=float(offer["price"]) + extras_total, currency=offer["currency"],
-        agency_markup_bps=agency.get("booking_markup_bps"),
+        agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")),
     )
 
     trip = f"{req.origin.strip().upper()} → {req.destination.strip().upper()}"
@@ -740,8 +744,10 @@ async def _start_offer_checkout(
     amount_cents, currency = validated_amount_cents(total_amount, currency)
 
     base = settings.frontend_base_url.rstrip("/")
-    success_url = f"{base}{success_path}&session_id={{CHECKOUT_SESSION_ID}}&agency={agency['public_key']}"
-    cancel_url = f"{base}{cancel_path}?agency={agency['public_key']}"
+    # The main site has no agency parameter anywhere in its URLs; an independent agency's links carry its key.
+    carry = "" if agency.get("is_platform_owned") else f"agency={agency['public_key']}"
+    success_url = f"{base}{success_path}&session_id={{CHECKOUT_SESSION_ID}}" + (f"&{carry}" if carry else "")
+    cancel_url = f"{base}{cancel_path}" + (f"?{carry}" if carry else "")
 
     checkout_url: str | None
     if gateway == "paddle":
@@ -816,9 +822,10 @@ async def flight_fare_options(
     if ctx.agency_id is not None:
         agency = await repo.get_agency(ctx.agency_id)
         markup_bps = agency.get("booking_markup_bps") if agency else None
+        owned = bool(agency and agency.get("is_platform_owned"))
         for fare in fares:
             try:
-                quote = quote_booking(provider_base=float(fare["price"]), currency=fare["currency"], agency_markup_bps=markup_bps)
+                quote = quote_booking(provider_base=float(fare["price"]), currency=fare["currency"], agency_markup_bps=markup_bps, platform_owned=owned)
             except (TypeError, ValueError):
                 continue
             fare["customer_price"] = f"{quote.customer_facing:.2f}"
@@ -869,7 +876,7 @@ async def book_flight(req: FlightBookingRequest, request: Request, ctx: WidgetCo
     # provider price exactly, never the marked-up figure).
     quote = quote_booking(
         provider_base=float(offer["price"]) + extras_total, currency=offer["currency"],
-        agency_markup_bps=agency.get("booking_markup_bps"),
+        agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")),
     )
 
     trip = f"{req.origin.strip().upper()} → {req.destination.strip().upper()}"
@@ -1446,7 +1453,7 @@ async def popular_searches(response: Response, ctx: WidgetContext = Depends(get_
     agency key alone (see Vary), so it's safe to cache at the edge the
     same way for every visitor of a given agency."""
     require_feature(ctx, "popular_searches")
-    bundle, is_fresh = await _popular_bundle_for_request(ctx.agency_id)
+    bundle, is_fresh = await _popular_bundle_for_request(ctx.marketplace_agency_id)
     if is_fresh:
         response.headers["Cache-Control"] = f"public, max-age={_EDGE_CACHE_MAX_AGE_SECONDS}"
     else:

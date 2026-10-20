@@ -116,6 +116,31 @@ async def seed_super_admin() -> None:
         pass
 
 
+MAIN_AGENCY_NAME = "Plan To Travel"
+
+
+async def seed_platform_agency() -> dict | None:
+    """Makes sure Plan To Travel's own agency exists, exactly once, and that every record from the main
+    website that predates it gets an owner. Idempotent and safe under concurrent startups: the partial
+    unique index allows one platform-owned row, found by flag (never slug or name)."""
+    existing = await repo.get_platform_agency()
+    if existing is None:
+        try:
+            existing = await repo.create_platform_agency(
+                name=MAIN_AGENCY_NAME, slug=settings.main_agency_slug,
+                contact_email=settings.super_admin_email.strip().lower() or "hello@plantotravel.com",
+            )
+            logger.info("created the Plan To Travel main agency (id=%s)", existing["id"])
+        except asyncpg.UniqueViolationError:
+            existing = await repo.get_platform_agency()  # another worker created it a moment ago
+    if existing is not None:
+        moved = await repo.assign_unowned_to_platform_agency(existing["id"])
+        if any(moved.values()):
+            logger.info("assigned legacy direct-traffic records to the main agency: %s", moved)
+    return existing
+
+
 async def run_seed() -> None:
     await seed_plans()
     await seed_super_admin()
+    await seed_platform_agency()

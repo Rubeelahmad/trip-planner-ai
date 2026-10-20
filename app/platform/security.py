@@ -107,15 +107,21 @@ def resolve_jwt_secret() -> str:
     return _ephemeral_secret
 
 
-def create_access_token(user_id: int, role: str, agency_id: int | None) -> str:
+def create_access_token(user_id: int, role: str, agency_id: int | None, *, acting_agency_id: int | None = None) -> str:
+    """`acting_agency_id` marks a super admin's explicit "work inside the main agency's dashboard" session.
+    It is only honoured for a user who is still a super admin in the database and only for the
+    platform-owned agency (see deps.get_current_user), and it is never a way to gain admin rights:
+    inside it the user has the agency_admin role, so every /api/admin route refuses it."""
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "role": role,
         "agency_id": agency_id,
         "iat": now,
-        "exp": now + timedelta(hours=settings.jwt_ttl_hours),
+        "exp": now + timedelta(hours=min(settings.jwt_ttl_hours, 8)) if acting_agency_id else now + timedelta(hours=settings.jwt_ttl_hours),
     }
+    if acting_agency_id is not None:
+        payload["act"] = acting_agency_id
     return jwt.encode(payload, resolve_jwt_secret(), algorithm=_JWT_ALGORITHM)
 
 

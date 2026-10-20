@@ -26,6 +26,9 @@ class CurrentUser:
     full_name: str
     role: str
     agency_id: int | None
+    # True for a super admin working inside the main agency's dashboard through an explicit, short-lived
+    # acting session. Such a user is an agency_admin for every authorization check (never a super admin).
+    acting_super_admin: bool = False
 
     @property
     def is_super_admin(self) -> bool:
@@ -72,6 +75,18 @@ async def get_current_user(
     # whole-second bucket is genuinely *before* the change is.
     if int(user["password_changed_at"].timestamp()) > int(issued_at.timestamp()):
         raise _unauthorized("Your password was changed — please sign in again.")
+    acting = claims.get("act")
+    if acting is not None:
+        # Only a user who is STILL a super admin in the database may act, and only inside the
+        # platform-owned agency; anything else (a demoted admin, a forged claim for another agency)
+        # is refused outright rather than silently downgraded.
+        main_id = await repo.get_platform_agency_id()
+        if user["role"] != "super_admin" or main_id is None or acting != main_id:
+            raise _unauthorized("Session expired or invalid — please sign in again.")
+        return CurrentUser(
+            id=user["id"], email=user["email"], full_name=user["full_name"],
+            role="agency_admin", agency_id=main_id, acting_super_admin=True,
+        )
     return CurrentUser(
         id=user["id"],
         email=user["email"],
@@ -117,14 +132,27 @@ def clean_visitor_id(raw: str | None) -> str | None:
 
 @dataclass(frozen=True)
 class WidgetContext:
-    """Who a public/widget request is on behalf of. `agency` is None for
-    direct traffic on the platform's own site (no agency key)."""
+    """Who a public/widget request is on behalf of. Direct traffic on the platform's own site (no agency
+    key) belongs to Plan To Travel's own platform-owned agency, so `agency` is that row and `is_main` is
+    True; for an independent agency's widget it is that agency. It is None only before the first
+    startup seed has created the main agency. Always resolved on the server, never from a client id."""
     agency: dict | None
     visitor_id: str | None
 
     @property
     def agency_id(self) -> int | None:
+        """Who OWNS what this request creates (leads, threads, events, bookings)."""
         return self.agency["id"] if self.agency else None
+
+    @property
+    def is_main(self) -> bool:
+        return bool(self.agency and self.agency.get("is_platform_owned"))
+
+    @property
+    def marketplace_agency_id(self) -> int | None:
+        """The scope for marketplace-wide views (all packages, platform-wide popular searches). The
+        main site is the marketplace itself, so it sees everything; an independent widget sees its own."""
+        return None if self.is_main else self.agency_id
 
 
 # A super-admin-only entitlement (agencies.enabled_features — see
@@ -139,12 +167,12 @@ AGENCY_FEATURE_KEYS = {"plan_with_ai", "flights", "hotels", "packages", "popular
 
 
 def require_feature(ctx: WidgetContext, feature: str) -> None:
-    """No-op for direct/marketplace traffic (ctx.agency is None) — every
-    feature is always available there. For an agency's own widget, raises
+    """No-op for the main site (every feature is always available there). For an independent
+    agency's own widget, raises
     403 if a super admin has turned this feature off for them. Missing
     from the stored JSON (e.g. an agency row from before this key existed)
     defaults to enabled, matching the column's own DEFAULT."""
-    if ctx.agency is None:
+    if ctx.agency is None or ctx.is_main:
         return
     if not (ctx.agency.get("enabled_features") or {}).get(feature, True):
         raise HTTPException(status_code=403, detail="This feature isn't available on this agency's planner.")
@@ -170,6 +198,9 @@ async def get_widget_context(
     x_visitor_id: str | None = Header(default=None),
 ) -> WidgetContext:
     agency, problem = await resolve_agency_key(x_agency_key)
+    if agency is None and problem is None:
+        # No key: direct traffic on Plan To Travel's own site, owned by its platform agency.
+        agency = await repo.get_platform_agency()
     if problem == "invalid":
         raise HTTPException(status_code=403, detail="This planner link isn't valid.")
     if problem == "inactive":

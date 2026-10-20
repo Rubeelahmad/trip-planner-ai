@@ -1349,3 +1349,11 @@ CREATE INDEX IF NOT EXISTS idx_wa_outbound_chat ON whatsapp_outbound (phone_numb
 ALTER TABLE agency_whatsapp_channels ADD COLUMN IF NOT EXISTS outreach_template_name TEXT;
 ALTER TABLE agency_whatsapp_channels ADD COLUMN IF NOT EXISTS outreach_template_lang TEXT NOT NULL DEFAULT 'en';
 ALTER TABLE agency_whatsapp_channels ADD COLUMN IF NOT EXISTS outreach_template_body TEXT;
+
+-- The platform's own business: Plan To Travel's main website is a first-class agency. Exactly one
+-- row may be platform-owned (the partial unique index enforces it); it is found by this flag, never
+-- by slug or name, so it can be renamed or re-slugged freely. Unmetered (no credits), never
+-- suspendable, and its bookings carry no platform fee (the platform is the seller).
+ALTER TABLE agencies ADD COLUMN IF NOT EXISTS is_platform_owned BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agencies_one_platform_owned ON agencies (is_platform_owned) WHERE is_platform_owned;
+CREATE INDEX IF NOT EXISTS idx_leads_agency_created ON leads (agency_id, created_at DESC);

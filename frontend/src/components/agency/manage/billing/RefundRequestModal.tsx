@@ -139,7 +139,7 @@ export default function RefundRequestModal({
             <a href="/refund-policy" target="_blank" rel="noreferrer" className="font-semibold text-brand hover:underline">
               refund policy
             </a>{" "}
-            for details. The amount above is locked in the moment you submit this request — it's exactly what you'll
+            for details. The amount above is locked in the moment you submit this request — it&apos;s exactly what you&apos;ll
             receive, even if your credits balance changes before a super admin reviews it. Approving this request
             will deduct {formatNumber(quote.credits_clawback)} credits from your balance and refund the amount above
             to your original payment method.

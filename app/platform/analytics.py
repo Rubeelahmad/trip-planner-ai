@@ -308,6 +308,7 @@ async def platform_overview(days: int = 30) -> dict:
                    count(*) FILTER (WHERE created_at >= $1) AS new_in_period,
                    COALESCE(sum(credits_balance), 0) AS credits_outstanding
             FROM agencies
+            WHERE NOT is_platform_owned  -- the platform's own agency is not a customer: counted separately below
             """,
             start,
         ))
@@ -326,7 +327,7 @@ async def platform_overview(days: int = 30) -> dict:
                                                     WHEN 'annual' THEN p.price_cents / 12
                                                     ELSE 0 END), 0)
             FROM agencies a JOIN plans p ON p.id = a.plan_id
-            WHERE a.status = 'active' AND a.current_period_end > now()
+            WHERE a.status = 'active' AND a.current_period_end > now() AND NOT a.is_platform_owned
             """
         )
         revenue_by_month = await conn.fetch(
@@ -342,8 +343,13 @@ async def platform_overview(days: int = 30) -> dict:
         previous = await _funnel(conn, None, prev_start, start)
         series = await _daily_series(conn, None, days)
         destinations = await _top_destinations(conn, None, start)
+        # Searches on the platform's own site: its agency's events (and any pre-migration unowned ones).
         direct_searches = await conn.fetchval(
-            "SELECT count(*) FROM activity_events WHERE agency_id IS NULL AND event_type = 'trip_search' AND created_at >= $1",
+            """
+            SELECT count(*) FROM activity_events e
+            WHERE (e.agency_id IS NULL OR e.agency_id IN (SELECT id FROM agencies WHERE is_platform_owned))
+              AND e.event_type = 'trip_search' AND e.created_at >= $1
+            """,
             start,
         )
         top_agencies = await conn.fetch(
@@ -354,6 +360,7 @@ async def platform_overview(days: int = 30) -> dict:
             FROM agencies a
             LEFT JOIN plans p ON p.id = a.plan_id
             LEFT JOIN activity_events e ON e.agency_id = a.id AND e.created_at >= $1
+            WHERE NOT a.is_platform_owned
             GROUP BY a.id, p.name
             ORDER BY searches DESC, downloads DESC, a.name ASC
             LIMIT 6
@@ -363,22 +370,24 @@ async def platform_overview(days: int = 30) -> dict:
         low_credit = await conn.fetch(
             """
             SELECT id, name, credits_balance FROM agencies
-            WHERE status = 'active' AND credits_balance < 20
+            WHERE status = 'active' AND credits_balance < 20 AND NOT is_platform_owned
             ORDER BY credits_balance ASC, name ASC LIMIT 6
             """
         )
         pending_agencies = await conn.fetch(
             """
             SELECT id, name, contact_email, website, created_at FROM agencies
-            WHERE status = 'pending' ORDER BY created_at ASC LIMIT 6
+            WHERE status = 'pending' AND NOT is_platform_owned ORDER BY created_at ASC LIMIT 6
             """
         )
         pending_packages = await conn.fetchval("SELECT count(*) FROM packages WHERE status = 'pending'")
         pending_invoices = dict(await conn.fetchrow(
             "SELECT count(*) AS count, COALESCE(sum(amount_cents), 0) AS amount_cents FROM invoices WHERE status = 'pending'"
         ))
+    main_agency = await _main_agency_block(days, current)
     return {
         "days": days,
+        "main_agency": main_agency,
         "agencies": agencies,
         "revenue": revenue,
         "revenue_by_month": [dict(r) for r in revenue_by_month],
@@ -393,6 +402,32 @@ async def platform_overview(days: int = 30) -> dict:
         "pending_packages": pending_packages,
         "pending_invoices": pending_invoices,
         "recent_activity": await recent_activity(None, limit=12),
+    }
+
+
+_ADDITIVE = ("trips", "plan_downloads", "new_leads", "package_enquiries", "flight_searches", "hotel_searches")
+
+
+async def _main_agency_block(days: int, platform_current: dict) -> dict | None:
+    """Plan To Travel's own site, reported on its own and set against everyone else. `current` (platform
+    wide, above) INCLUDES the main agency exactly once; `independent_current` is that total minus the main
+    agency's own figures, so main + independent == platform and nothing is counted twice."""
+    from app.platform import repo
+
+    main = await repo.get_platform_agency()
+    if main is None:
+        return None
+    overview = await agency_overview(main["id"], days)
+    mine = overview["current"]
+    independent = {
+        k: max(0, (platform_current.get(k) or 0) - (mine.get(k) or 0))
+        for k, v in platform_current.items() if isinstance(v, (int, float)) and not isinstance(v, bool)
+    }
+    return {
+        "agency": {"id": main["id"], "name": main["name"], "slug": main["slug"]},
+        "overview": overview,
+        "independent_current": independent,
+        "bookings": await repo.get_booking_financial_totals(agency_id=main["id"]),
     }
 
 

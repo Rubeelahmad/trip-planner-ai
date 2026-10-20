@@ -40,6 +40,8 @@ export interface SessionUser {
   avatar_url: string | null;
   last_login_at: string | null;
   created_at: string;
+  /** A super admin working inside the main agency's dashboard through an explicit acting session. */
+  acting_super_admin?: boolean;
 }
 
 export interface Agency {
@@ -67,6 +69,8 @@ export interface Agency {
    * in (web widget download, package enquiry, or first WhatsApp message).
    * Defaults to true — missing a hot lead is worse than an unwanted email. */
   notify_new_leads: boolean;
+  /** Plan To Travel's own agency (the main website): unmetered, no plan, never suspendable. */
+  is_platform_owned?: boolean;
   /** Where that email goes — null/empty falls back to contact_email. */
   lead_notification_email: string | null;
   /** What currency travelers see prices in on this agency's planner —
@@ -978,6 +982,12 @@ export interface PlatformOverview {
   }[];
   low_credit_agencies: { id: number; name: string; credits_balance: number }[];
   pending_agencies: { id: number; name: string; contact_email: string; website: string | null; created_at: string }[];
+  /** Plan To Travel's own website, reported on its own: main-agency figures, plus platform-minus-main for the independents. */
+  main_agency: {
+    agency: { id: number; name: string; slug: string };
+    overview: { current: Funnel; previous: Funnel; series: SeriesPoint[] };
+    independent_current: Funnel;
+  } | null;
   pending_packages: number;
   pending_invoices: { count: number; amount_cents: number };
   recent_activity: ActivityEvent[];
@@ -1196,10 +1206,43 @@ export interface PopularSearches {
 const TOKEN_KEY = "ptt_token";
 const USER_KEY = "ptt_user";
 
+// A super admin's explicit "work inside the main agency's dashboard" session lives in sessionStorage,
+// so it is scoped to THIS tab only: the normal admin session in localStorage is untouched and other tabs
+// stay in the admin console. While it exists it is the token every request in this tab uses.
+const ACTING_TOKEN_KEY = "ptt_acting_token";
+const ACTING_USER_KEY = "ptt_acting_user";
+
+export function isActingSession(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return Boolean(sessionStorage.getItem(ACTING_TOKEN_KEY));
+  } catch {
+    return false;
+  }
+}
+
+export function beginActingSession(session: Session) {
+  try {
+    sessionStorage.setItem(ACTING_TOKEN_KEY, session.access_token);
+    sessionStorage.setItem(ACTING_USER_KEY, JSON.stringify(session.user));
+  } catch {
+    // blocked storage: the acting session simply can't start
+  }
+}
+
+export function endActingSession() {
+  try {
+    sessionStorage.removeItem(ACTING_TOKEN_KEY);
+    sessionStorage.removeItem(ACTING_USER_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
   try {
-    return localStorage.getItem(TOKEN_KEY);
+    return sessionStorage.getItem(ACTING_TOKEN_KEY) ?? localStorage.getItem(TOKEN_KEY);
   } catch {
     return null;
   }
@@ -1208,7 +1251,7 @@ export function getToken(): string | null {
 export function getStoredUser(): SessionUser | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = localStorage.getItem(USER_KEY);
+    const raw = sessionStorage.getItem(ACTING_USER_KEY) ?? localStorage.getItem(USER_KEY);
     return raw ? (JSON.parse(raw) as SessionUser) : null;
   } catch {
     return null;
@@ -1225,6 +1268,10 @@ export function saveSession(session: Session) {
 }
 
 export function clearSession() {
+  if (isActingSession()) {
+    endActingSession(); // an expired acting session ends only itself; the admin's own session stays
+    return;
+  }
   try {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
@@ -1742,6 +1789,8 @@ export const agencyApi = {
 // --- super admin -------------------------------------------------------------------
 
 export const adminApi = {
+  /** Starts an explicit, short-lived session inside the platform's own (main) agency dashboard. */
+  startMainAgencySession: () => authJson<Session>("/api/admin/main-agency/session", { method: "POST" }),
   overview: (days = 30) => authJson<PlatformOverview>(`/api/admin/overview${qs({ days })}`),
 
   agencies: (p: { status?: AgencyStatus | null; q?: string } = {}) =>

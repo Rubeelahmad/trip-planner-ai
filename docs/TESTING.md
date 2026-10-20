@@ -1,6 +1,6 @@
 # Testing
 
-State of automated and manual testing, as read from the repo on 2026-10-19. Counts come from `./venv/Scripts/python.exe -m pytest tests --collect-only -q`, which reported **606 tests collected**; all 606 passed when last run (2026-10-19).
+State of automated and manual testing, as read from the repo on 2026-10-19. Counts come from `./venv/Scripts/python.exe -m pytest tests --collect-only -q`, which reported **619 tests collected**; all 619 passed when last run (2026-10-19).
 
 ## How to run
 
@@ -50,6 +50,7 @@ All shared setup is in [tests/conftest.py](../tests/conftest.py):
 | [tests/test_security_hardening.py](../tests/test_security_hardening.py) | 27 | SSRF guard, upload magic bytes, security headers, body cap, proxy IP handling, log redaction, production config gate, payment amount/currency guards and underpayment block, Paddle replay window, passenger PII encryption roundtrip, passenger and password validation, guardrail normalisation, tool-data and output sanitising. |
 | [tests/test_wa_lifecycle.py](../tests/test_wa_lifecycle.py) | 48 | Opt-out, goodbye, wrap-up and pause phrases (incl. Arabic); courtesies and normal requests never signal; a bare "stop" in the booking flow is a cancel; consent beats follow-up; the handler records the right state and only replies where needed. |
 | [tests/test_whatsapp_lifecycle_db.py](../tests/test_whatsapp_lifecycle_db.py) | 7 | **Real Postgres**: lifecycle transitions with audit rows, opt-out, abandonment query excludes opted-out/closed/outside-the-24h-window chats, delivery status only moves forward, assignment limited to the same agency, keyset paging without gaps or repeats, endpoint isolation. |
+| [tests/test_main_agency_db.py](../tests/test_main_agency_db.py) | 13 | **Real Postgres**: one stable platform-owned agency found by flag (idempotent, rename-proof, a second row impossible); legacy unowned rows assigned once and independent rows untouched; public context for main / slug / key / independent / unknown; direct traffic owned by main and widget traffic by its agency, a forged owner ignored; a main-site lead owned by main and anonymous visits creating none; the acting session (opens the main dashboard, no admin rights, forged claims and non-admins refused); independent staff blocked from main and admin; main can't be suspended/planned/credited; unmetered credits; no platform fee; reporting that separates main from independent without double counting; payment: the platform owes itself no commission while an agency still owes 5 % (same collecting flow, webhook replay safe), and the main site can start a booking checkout and owns it. |
 | [tests/test_wa_booked_followup.py](../tests/test_wa_booked_followup.py) | 13 | A question about an already-booked trip goes to an agent instead of re-drafting the itinerary; new-trip requests and un-booked customers are left alone; a typed change request while "which trip?" is open is acted on. |
 | [tests/test_whatsapp_outreach_db.py](../tests/test_whatsapp_outreach_db.py) | 4 | **Real Postgres**: new chat from a number or lead (idempotent, bad input, other agency's lead), no window and a clear 409 on a free-form reply, template settings, template send with the right parameters and stored text, customer reply opens the window, one-placeholder and no-placeholder templates, tenant isolation. |
 | [tests/test_whatsapp_receipts_db.py](../tests/test_whatsapp_receipts_db.py) | 2 | **Real Postgres**: a read receipt covers every earlier message but not later ones, status never goes backwards, another agency sees none of it; the profile endpoint's contents, counts, trips and tenant isolation. |
@@ -72,7 +73,7 @@ All shared setup is in [tests/conftest.py](../tests/conftest.py):
 | [tests/test_whatsapp_quality.py](../tests/test_whatsapp_quality.py) | 28 | Flight and hotel detail blocks and rows (real fields only, +1 day, connections, truncation, sample labelling), trip reference uniqueness and parsing, error classification and correlation ids, corrupt-checkpoint detection, loopback-link handling, WhatsApp menu label limits. |
 | [tests/test_whatsapp_styles.py](../tests/test_whatsapp_styles.py) | 14 | WhatsApp trip-style menu: row limits, parity with the web planner styles, trip-detail and "surprise me" matchers. |
 | [tests/test_whatsapp.py](../tests/test_whatsapp.py) | 49 | WhatsApp: inbound payload parsing (text, button, list, audio), interactive menu payloads, media download, voice transcription, selection list rows, HMAC signature verification, interrupt formatting, reply parsing for selection, approval, booking and review choices, long-reply truncation, Fernet encrypt and decrypt. |
-| **Total** | **606** | |
+| **Total** | **619** | |
 
 Not in the table: `tests/__init__.py` and `tests/conftest.py` contain no tests.
 

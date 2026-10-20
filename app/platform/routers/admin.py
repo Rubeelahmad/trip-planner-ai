@@ -32,7 +32,7 @@ from app.platform.schemas import (
     WhatsAppChannelConnect,
     WhatsAppTestMessage,
 )
-from app.platform.security import hash_password
+from app.platform.security import create_access_token, hash_password
 from app.platform.whatsapp_gateway import WhatsAppSendError, send_text_message
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_super_admin)])
@@ -42,6 +42,45 @@ logger = logging.getLogger("trip_planner.platform.admin")
 @router.get("/overview")
 async def overview(days: int = Query(default=30, ge=1, le=365)):
     return await analytics.platform_overview(days)
+
+
+# --- the platform's own agency (Plan To Travel's main website) ------------------------
+
+@router.get("/main-agency")
+async def main_agency():
+    """The platform-owned agency behind the main website: its record, current figures and team."""
+    agency = await repo.get_platform_agency()
+    if agency is None:
+        raise HTTPException(status_code=404, detail="The main agency hasn't been created yet.")
+    return {
+        "agency": agency,
+        "users": await repo.list_agency_users(agency["id"]),
+        "stats": await analytics.agency_stats(agency["id"]),
+        "whatsapp": {"channel": repo.public_whatsapp_channel(await repo.get_whatsapp_channel_by_agency(agency["id"]))},
+    }
+
+
+@router.post("/main-agency/session")
+async def main_agency_session(admin: CurrentUser = Depends(require_super_admin)):
+    """An explicit, short-lived (8 h max) session for working inside the main agency's own dashboard with
+    the same screens an independent agency uses. It is a separate token: inside it the user is an
+    agency_admin of the main agency and can NOT call any /api/admin route, so this never widens what
+    anyone can do; to return to the super-admin console, drop it and use the normal session."""
+    agency = await repo.get_platform_agency()
+    if agency is None:
+        raise HTTPException(status_code=404, detail="The main agency hasn't been created yet.")
+    await repo.record_admin_action(
+        admin_user_id=admin.id, admin_email=admin.email, agency_id=agency["id"],
+        action="main_agency.session", details={},
+    )
+    user = await repo.get_user(admin.id)
+    return {
+        "access_token": create_access_token(admin.id, "super_admin", None, acting_agency_id=agency["id"]),
+        "token_type": "bearer",
+        "user": {**{k: user[k] for k in ("id", "email", "full_name", "avatar_url", "last_login_at", "created_at")},
+                 "role": "agency_admin", "agency_id": agency["id"], "acting_super_admin": True},
+        "agency": agency,
+    }
 
 
 # --- agencies -----------------------------------------------------------------
@@ -158,6 +197,13 @@ async def update_agency(agency_id: int, req: AdminAgencyUpdate, admin: CurrentUs
     previous = await _require_agency(agency_id)
     fields = req.model_dump(exclude_unset=True)
     audit_details = dict(fields)
+    if previous.get("is_platform_owned") and (
+        {"status", "plan_id", "clear_plan", "current_period_end"} & set(fields)
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Plan To Travel's own agency can't be suspended or put on a plan: it is the platform itself.",
+        )
     clear_plan = fields.pop("clear_plan", False)
     new_status = fields.pop("status", None)
     if "plan_id" in fields and fields["plan_id"] is not None and await repo.get_plan(fields["plan_id"]) is None:
@@ -187,7 +233,8 @@ async def update_agency(agency_id: int, req: AdminAgencyUpdate, admin: CurrentUs
 
 @router.post("/agencies/{agency_id}/credits")
 async def adjust_credits(agency_id: int, req: CreditAdjust, admin: CurrentUser = Depends(require_super_admin)):
-    await _require_agency(agency_id)
+    if (await _require_agency(agency_id)).get("is_platform_owned"):
+        raise HTTPException(status_code=409, detail="Plan To Travel's own agency is unmetered and has no credits.")
     balance = await repo.adjust_credits(
         agency_id, req.delta, "manual_adjustment", f"{req.reason} (by {admin.email})"
     )

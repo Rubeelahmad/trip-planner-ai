@@ -1548,7 +1548,7 @@ async def _resolve_booking_offer(conversation: dict, channel: dict, agency_id: i
     currency = (flight.get("currency") or hotel.get("currency") or "USD").upper()
     quote = quote_booking(
         provider_base=float(flight.get("price") or 0) + float(hotel.get("price") or 0), currency=currency,
-        agency_markup_bps=agency.get("booking_markup_bps"),
+        agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")),
     )
     try:
         booking_attempts.check(f"wa:{agency_id}:{wa_id}", (lead or {}).get("email"))
@@ -1648,6 +1648,7 @@ async def _start_passenger_details(
     currency = (live_offer.get("currency") or flight.get("currency") or "USD").upper()
     quote = quote_booking(
         provider_base=float(live_offer.get("price") or 0), currency=currency, agency_markup_bps=agency.get("booking_markup_bps"),
+        platform_owned=bool(agency.get("is_platform_owned")),
     )
     draft = wa_booking.new_draft(
         offer_id=live_offer["offer_id"], passenger_ids=list(live_offer.get("passenger_ids") or []),
@@ -1750,7 +1751,7 @@ async def _finalize_booking(conversation: dict, channel: dict, agency_id: int, w
                                       text="I can't confirm the live fare with the airline right now, so I won't take payment yet. Reply *confirm* in a minute to try again, or *cancel*.")
         return
     if status == "changed":
-        new_quote = dataclasses.asdict(quote_booking(provider_base=live, currency=draft["currency"], agency_markup_bps=agency.get("booking_markup_bps")))
+        new_quote = dataclasses.asdict(quote_booking(provider_base=live, currency=draft["currency"], agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned"))))
         old_total = quote["customer_facing"]
         draft["quote"] = new_quote
         await _save_draft(conversation, "confirm", draft)

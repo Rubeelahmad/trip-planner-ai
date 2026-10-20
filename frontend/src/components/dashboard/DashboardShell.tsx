@@ -41,6 +41,7 @@ import { Avatar, Notice, Spinner, Tooltip } from "@/components/ui";
 import { Toaster, toast } from "@/components/ui/toast";
 import {
   clearSession,
+  isActingSession,
   getMe,
   getToken,
   homeForRole,
@@ -49,6 +50,7 @@ import {
 } from "@/lib/b2bApi";
 import { formatNumber } from "@/lib/format";
 import { useWhatsAppRealtime, type WhatsAppRealtimeEvent } from "@/lib/whatsappRealtime";
+import { useOpenMainAgencyDashboard } from "@/components/admin/core/MainAgencyCard";
 
 type Area = "agency" | "admin";
 
@@ -82,6 +84,8 @@ interface NavItem {
    * them under a small heading once there's more than a handful. Agency's
    * 7 stays flat; it doesn't need it yet. */
   section?: string;
+  /** Not shown for Plan To Travel's own agency (it has no plan or credits). */
+  hideForPlatformAgency?: boolean;
 }
 
 const NAV: Record<Area, NavItem[]> = {
@@ -95,7 +99,7 @@ const NAV: Record<Area, NavItem[]> = {
     { href: "/agency/trip-plans", label: "Trip plans", labelKey: "dashboard.nav.tripPlans", icon: Map },
     { href: "/agency/feedback", label: "Feedback", labelKey: "dashboard.nav.feedback", icon: Star },
     { href: "/agency/packages", label: "Packages", labelKey: "dashboard.nav.packages", icon: Package },
-    { href: "/agency/billing", label: "Billing & credits", labelKey: "dashboard.nav.billing", icon: CreditCard },
+    { href: "/agency/billing", label: "Billing & credits", labelKey: "dashboard.nav.billing", icon: CreditCard, hideForPlatformAgency: true },
     { href: "/agency/settings", label: "Embed & branding", labelKey: "dashboard.nav.settings", icon: Code2 },
     { href: "/agency/team", label: "Team", labelKey: "dashboard.nav.team", icon: UsersRound },
   ],
@@ -162,7 +166,7 @@ function Sidebar({
       </div>
 
       <nav className="scrollbar-brand flex-1 space-y-0.5 overflow-y-auto px-3" aria-label="Dashboard">
-        {NAV[area].map((item, i) => {
+        {NAV[area].filter((item) => !(item.hideForPlatformAgency && agency?.is_platform_owned)).map((item, i) => {
           const active = isActive(pathname, item.href, area);
           const label = item.labelKey ? t(item.labelKey) : item.label;
           const newSection = item.section && item.section !== NAV[area][i - 1]?.section;
@@ -189,7 +193,7 @@ function Sidebar({
         })}
       </nav>
 
-      {area === "agency" && agency && user && (
+      {area === "agency" && agency && user && !agency.is_platform_owned && (
         <div className="px-3 pb-3">
           <Link
             href="/agency/billing"
@@ -314,6 +318,22 @@ function MobileSidebarDrawer({ open, onClose, children }: { open: boolean; onClo
   );
 }
 
+/** Super admin header: straight into Plan To Travel's own agency dashboard (an explicit acting session). */
+function OpenMainDashboardButton({ compact = false }: { compact?: boolean }) {
+  const { open, busy } = useOpenMainAgencyDashboard();
+  return (
+    <button
+      onClick={() => void open()}
+      disabled={busy}
+      className="flex items-center gap-1.5 rounded-xl bg-brand px-3 py-1.5 text-xs font-semibold text-brand-foreground shadow-sm transition hover:opacity-90 disabled:opacity-60"
+      title="Open Plan To Travel's agency dashboard"
+    >
+      <Building2 className="h-3.5 w-3.5" />
+      {!compact && <span>Open agency dashboard</span>}
+    </button>
+  );
+}
+
 export default function DashboardShell({ area, children }: { area: Area; children: ReactNode }) {
   const router = useRouter();
   const [user, setUser] = useState<SessionUser | null>(null);
@@ -357,8 +377,9 @@ export default function DashboardShell({ area, children }: { area: Area; childre
   }, [apply]);
 
   function signOut() {
+    const acting = isActingSession();
     clearSession();
-    router.replace("/login");
+    router.replace(acting ? "/admin" : "/login"); // leaving an acting session returns to the admin console
   }
 
   // Realtime WhatsApp notifications for the agency dashboard — a small
@@ -457,6 +478,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
               )}
             </div>
             <div className="flex items-center gap-2">
+              {area === "admin" && <OpenMainDashboardButton compact />}
               <LanguageToggle />
               <ThemeToggle />
             </div>
@@ -481,6 +503,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
+                  <OpenMainDashboardButton />
                   <LanguageToggle />
                   <ThemeToggle />
                   <div className="h-6 w-px bg-border" aria-hidden />
@@ -516,6 +539,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
                 <div className="flex shrink-0 items-center gap-3">
                   {agency && (
                     <>
+                      {!agency.is_platform_owned && (
                       <Link
                         href="/agency/billing"
                         title={agency.credits_balance < 20 ? "Running low: top up" : "Buy more credits"}
@@ -528,6 +552,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
                         <span className="tabular-nums">{formatNumber(agency.credits_balance)}</span>
                         <span className="text-brand">{agency.status === "active" && agency.credits_balance < 20 ? "Top up" : "Buy credits"}</span>
                       </Link>
+                      )}
                       <a
                         href={`/?agy=${encodeURIComponent(agency.slug)}`}
                         target="_blank"
@@ -565,6 +590,12 @@ export default function DashboardShell({ area, children }: { area: Area; childre
                 </div>
               </div>
             </header>
+          )}
+          {area === "agency" && (user.acting_super_admin || isActingSession()) && (
+            <div className="flex items-center justify-between gap-3 bg-brand px-4 py-1.5 text-xs font-semibold text-brand-foreground">
+              <span>Working inside {agency?.name ?? "the main agency"} as Super Admin. This is the agency view, not the admin console.</span>
+              <button onClick={signOut} className="rounded-lg bg-white/20 px-2.5 py-1 hover:bg-white/30">Back to Super Admin</button>
+            </div>
           )}
           <main className="min-w-0 flex-1 px-4 py-4 sm:px-6 sm:py-5">
             {/* Wider than the client-facing portal's own `max-w-6xl` (that

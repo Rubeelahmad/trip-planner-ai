@@ -8,6 +8,7 @@ import {
   Building2,
   ChevronRight,
   Download,
+  ExternalLink,
   Filter,
   MessageCircle,
   Plus,
@@ -36,6 +37,7 @@ import {
   TR,
 } from "@/components/ui";
 import { AgencyStatusBadge } from "@/components/dashboard/status";
+import { useOpenMainAgencyDashboard } from "@/components/admin/core/MainAgencyCard";
 import CreateAgencyModal from "@/components/admin/core/CreateAgencyModal";
 import { AgencyAvatar, ConfirmDialog, type ConfirmSpec } from "@/components/admin/core/shared";
 import { approveSpec } from "@/components/admin/core/statusActions";
@@ -379,7 +381,8 @@ function AgencyRow({
   onApprove: () => void;
 }) {
   const host = websiteHost(a.website);
-  const low = a.credits_balance < 20;
+  const low = a.credits_balance < 20 && !a.is_platform_owned;
+  const mainDashboard = useOpenMainAgencyDashboard();
   return (
     <TR onClick={onOpen}>
       <TD>
@@ -393,7 +396,10 @@ function AgencyRow({
             >
               {a.name}
             </Link>
-            <p className="max-w-55 truncate text-xs text-muted">{host ?? "No website"}</p>
+            <p className="flex max-w-55 items-center gap-1.5 truncate text-xs text-muted">
+              {a.is_platform_owned && <Badge tone="brand">Main site</Badge>}
+              {host ?? "No website"}
+            </p>
           </div>
         </div>
       </TD>
@@ -442,6 +448,19 @@ function AgencyRow({
       </TD>
       <TD className="text-right">
         <div className="flex items-center justify-end gap-2">
+          {a.is_platform_owned && (
+            <Button
+              size="sm"
+              icon={ExternalLink}
+              loading={mainDashboard.busy}
+              onClick={(e) => {
+                e.stopPropagation();
+                void mainDashboard.open();
+              }}
+            >
+              Open dashboard
+            </Button>
+          )}
           {a.status === "pending" && (
             <Button
               size="sm"

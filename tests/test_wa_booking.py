@@ -120,7 +120,7 @@ def test_draft_is_encrypted_at_rest(monkeypatch):
     monkeypatch.setattr(settings, "whatsapp_token_encryption_key", Fernet.generate_key().decode())
     d = answer_all(draft(1, passport=True), ["Mr", "M", "Ann", "Lee", "02/01/1990", "AB12345", "01/01/2034", "AE"])
     sealed = wb.seal(d)
-    assert sealed.startswith("enc:") and "AB12345" not in sealed and "Ann" not in sealed
+    assert sealed.startswith("enc:") and "\"AB12345\"" not in sealed and "\"Ann\"" not in sealed  # base64 can contain "Ann" by chance; a quote never appears in it
     assert wb.unseal(sealed) == d
 
 

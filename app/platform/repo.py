@@ -87,7 +87,7 @@ _AGENCY_SELECT = """
            a.enabled_features, a.plan_id, a.credits_balance, a.trial_credits_granted,
            a.current_period_end, a.created_at, a.updated_at,
            a.notify_new_leads, a.lead_notification_email, a.display_currency, a.refund_eligible,
-           a.booking_markup_bps,
+           a.booking_markup_bps, a.is_platform_owned,
            p.name AS plan_name, p.billing_type AS plan_billing_type
     FROM agencies a
     LEFT JOIN plans p ON p.id = a.plan_id
@@ -198,6 +198,67 @@ async def get_agency_by_slug(slug: str) -> dict | None:
     return row
 
 
+_PLATFORM_AGENCY_KEY = "agency:platform"
+
+
+async def get_platform_agency() -> dict | None:
+    """Plan To Travel's own agency (the main website's owner), found by the is_platform_owned flag
+    only. Read on every direct-traffic request, so cached; None only before the first startup seed."""
+    cached = await cache.get_json(_PLATFORM_AGENCY_KEY)
+    if cached is not None:
+        return cached
+    row = _row(await get_pool().fetchrow(_AGENCY_SELECT + " WHERE a.is_platform_owned"))
+    if row is not None:
+        await cache.set_json(_PLATFORM_AGENCY_KEY, row, ttl_seconds=60)
+    return row
+
+
+async def get_platform_agency_id() -> int | None:
+    agency = await get_platform_agency()
+    return agency["id"] if agency else None
+
+
+async def lead_agency_id_for_reference(gateway: str, reference: str) -> int | None:
+    """Which agency a booking payment (by its gateway reference) belongs to."""
+    column = "stripe_checkout_session_id" if gateway == "stripe" else "paddle_transaction_id"
+    return await get_pool().fetchval(f"SELECT agency_id FROM leads WHERE {column} = $1", reference)
+
+
+async def create_platform_agency(*, name: str, slug: str, contact_email: str) -> dict:
+    """The one platform-owned agency. If the preferred slug is already taken by an independent agency
+    it gets a -main suffix rather than failing (identity never depends on the slug)."""
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            if await conn.fetchval("SELECT 1 FROM agencies WHERE slug = $1", slug):
+                slug = f"{slug[:42]}-main"
+            agency_id = await conn.fetchval(
+                """
+                INSERT INTO agencies (name, slug, contact_email, status, public_key, is_platform_owned)
+                VALUES ($1, $2, $3, 'active', $4, TRUE)
+                RETURNING id
+                """,
+                name, slug, contact_email, generate_public_key(),
+            )
+    await cache.delete(_PLATFORM_AGENCY_KEY)
+    return await get_agency(agency_id)
+
+
+# Records created by direct (no agency key) traffic on the platform's own site before it had an owning
+# agency. NULL agency_id on these tables has only ever meant "direct traffic" (see deps.WidgetContext),
+# so assigning them is reliable; rows that already belong to an independent agency are never touched.
+_UNOWNED_TABLES = ("threads", "leads", "activity_events", "price_alerts")
+
+
+async def assign_unowned_to_platform_agency(agency_id: int) -> dict:
+    moved = {}
+    async with get_pool().acquire() as conn:
+        for table in _UNOWNED_TABLES:
+            status = await conn.execute(f"UPDATE {table} SET agency_id = $1 WHERE agency_id IS NULL", agency_id)
+            moved[table] = int(status.rsplit(" ", 1)[-1])
+    return moved
+
+
 async def invalidate_agency_cache(agency_id: int) -> None:
     # The id-keyed cache is the one most readers hit, but get_agency_by_slug
     # (the public ?agy=<slug> bootstrap path) caches the same row under a
@@ -210,7 +271,7 @@ async def invalidate_agency_cache(agency_id: int) -> None:
     # why a rotated key's old cache entry is deliberately left to expire
     # on its own instead of being tracked down and cleared.
     slug = await get_pool().fetchval("SELECT slug FROM agencies WHERE id = $1", agency_id)
-    keys = [_agency_cache_key(agency_id)]
+    keys = [_agency_cache_key(agency_id), _PLATFORM_AGENCY_KEY]
     if slug:
         keys.append(f"agency:slug:{slug.lower()}")
     await cache.delete(*keys)
@@ -244,7 +305,7 @@ async def list_agencies(status: str | None = None, q: str | None = None) -> list
         -- plain join is enough here — unlike searches_30d/leads_total
         -- above, this doesn't need its own aggregating subquery.
         LEFT JOIN agency_whatsapp_channels w ON w.agency_id = agg.id
-        ORDER BY agg.created_at DESC
+        ORDER BY agg.is_platform_owned DESC, agg.created_at DESC
     """
     return _rows(await get_pool().fetch(sql, *values))
 
@@ -456,6 +517,9 @@ async def update_plan(plan_id: int, **fields: Any) -> dict | None:
 # --- credits ledger ---------------------------------------------------------
 
 async def _adjust_credits_conn(conn, agency_id: int, delta: int, reason: str, reference: str | None) -> int | None:
+    if delta < 0 and await conn.fetchval("SELECT is_platform_owned FROM agencies WHERE id = $1", agency_id):
+        # Plan To Travel's own site is unmetered: usage is recorded, nothing is debited.
+        return await conn.fetchval("SELECT credits_balance FROM agencies WHERE id = $1", agency_id)
     row = await conn.fetchrow(
         """
         UPDATE agencies SET credits_balance = credits_balance + $2, updated_at = now()
@@ -1096,7 +1160,9 @@ async def record_billable_event(
                 if exists:
                     return {"recorded": False, "charged": False}
             charged = False
-            if agency_id is not None and cost > 0:
+            if agency_id is not None and cost > 0 and not await conn.fetchval(
+                "SELECT is_platform_owned FROM agencies WHERE id = $1", agency_id
+            ):
                 charged = await _adjust_credits_conn(conn, agency_id, -cost, event_type, reference) is not None
             meta["credits_charged"] = cost if charged else 0
             ref = security.visitor_ref(agency_id, visitor_id) if visitor_id else None
@@ -1307,6 +1373,8 @@ async def list_agencies_with_recent_search_activity(hours: int = _POPULAR_WARM_A
         SELECT DISTINCT agency_id FROM activity_events
         WHERE event_type IN ('flight_search', 'hotel_search', 'trip_combo_viewed')
           AND agency_id IS NOT NULL
+          -- the main site is warmed as the platform-wide marketplace bundle, not under its own id
+          AND agency_id NOT IN (SELECT id FROM agencies WHERE is_platform_owned)
           AND created_at > now() - make_interval(hours => $1)
         """,
         hours,
@@ -1326,7 +1394,7 @@ async def list_active_agency_ids() -> list[int]:
     deliberately NOT filtered by any traffic window — that's the whole
     point of this one being the low-frequency floor, not the frequent
     hot path."""
-    rows = await get_pool().fetch("SELECT id FROM agencies WHERE status = 'active'")
+    rows = await get_pool().fetch("SELECT id FROM agencies WHERE status = 'active' AND NOT is_platform_owned")
     return [r["id"] for r in rows]
 
 

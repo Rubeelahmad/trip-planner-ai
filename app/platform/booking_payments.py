@@ -32,7 +32,11 @@ async def apply_lead_booking_payment(
     genuine retry is always safe to just repeat."""
     from app.config import settings  # local import avoids a circular import at module load time
 
-    commission_cents = round(amount_cents * settings.booking_commission_bps / 10_000)
+    # The legacy "commission" is what an agency owes the platform on a booking. The platform's own agency
+    # owes itself nothing, so it is recorded as 0 (the money is simply the platform's revenue).
+    owner = await repo.lead_agency_id_for_reference(gateway, reference)
+    platform_owned = owner is not None and owner == await repo.get_platform_agency_id()
+    commission_cents = 0 if platform_owned else round(amount_cents * settings.booking_commission_bps / 10_000)
     if gateway == "stripe":
         lead = await repo.mark_lead_booked_via_stripe(
             session_id=reference, booking_value_cents=amount_cents, booking_currency=currency,

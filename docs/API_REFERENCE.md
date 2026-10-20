@@ -190,6 +190,15 @@ Source: `app/platform/routers/agency.py`. Prefix `/api/agency`. Every route is s
 | POST | `/api/agency/bookings/{lead_id}/cancel/quote` | AU | Preview a Duffel order cancellation refund (nothing cancelled). 404 / 502. | path |
 | POST | `/api/agency/bookings/{lead_id}/cancel/confirm` | AA | Confirm cancellation (201). | path |
 
+### The main agency (admin)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/admin/main-agency` | SA | The platform-owned agency (Plan To Travel's main website): record, team, stats, WhatsApp channel. |
+| POST | `/api/admin/main-agency/session` | SA | An explicit, audited, short-lived acting session in the main agency's dashboard (role `agency_admin`, no admin rights). See [MAIN_AGENCY.md](MAIN_AGENCY.md). |
+
+`GET /api/admin/overview` also returns `main_agency` (its own funnel plus `independent_current`); `GET /api/admin/agencies` lists the main agency first with `is_platform_owned`. The admin PATCH refuses status/plan changes for it and the credits route refuses adjustments (409).
+
 ### WhatsApp inbox (the WhatsApp Leads page)
 
 | Method | Path | Auth | Purpose | Params |

@@ -157,6 +157,8 @@ Passenger details collected over WhatsApp are validated, held only in an encrypt
 
 WhatsApp consent: a customer's STOP/unsubscribe is honoured immediately and permanently for follow-ups (`marketing_opt_out`), enforced in the proactive-message query itself, not only in the UI; an agent cannot flag an opted-out customer for follow-up (409). Delivery receipts are signature-verified like messages. Inbox endpoints, lifecycle, assignment (yourself only, same agency only) and history are scoped by agency in SQL; another agency's id is a 404.
 
+The main website's agency: ownership of direct traffic is resolved on the server (`get_widget_context`), never from client input. The super admin reaches the main agency's dashboard only through an explicit, audited acting token that is honoured solely for a user who is still a super admin and solely for the platform-owned agency, and inside which every `/api/admin` route is refused. See [MAIN_AGENCY.md](MAIN_AGENCY.md).
+
 ### Status after the hardening pass (2026-10-19)
 
 | Gap | Status |

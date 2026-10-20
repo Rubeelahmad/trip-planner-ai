@@ -340,7 +340,9 @@ async def lead_detail(lead_id: int, user: CurrentUser = Depends(require_agency_u
 async def update_lead(lead_id: int, req: LeadUpdate, user: CurrentUser = Depends(require_agency_user)):
     previous = await repo.get_agency_lead(user.agency_id, lead_id)
     commission_cents = None
-    if req.booking_value_cents is not None and req.booking_value_cents > 0 and settings.booking_commission_bps > 0:
+    # No commission invoice for the platform's own agency: it would be billing itself.
+    own_agency = (await repo.get_agency(user.agency_id) or {}).get("is_platform_owned")
+    if not own_agency and req.booking_value_cents is not None and req.booking_value_cents > 0 and settings.booking_commission_bps > 0:
         commission_cents = round(req.booking_value_cents * settings.booking_commission_bps / 10_000)
     lead = await repo.update_agency_lead(
         user.agency_id, lead_id,
@@ -1588,6 +1590,8 @@ async def checkout(req: CheckoutRequest, user: CurrentUser = Depends(require_age
     covers a double-click, or the admin navigating back after a dropped
     connection and retrying. Without Stripe configured, this is unchanged
     from before: a pending invoice the platform team confirms manually."""
+    if (await repo.get_agency(user.agency_id) or {}).get("is_platform_owned"):
+        raise HTTPException(status_code=409, detail="Plan To Travel's own agency is the platform: it has no plan to buy.")
     plan = await repo.get_plan(req.plan_id)
     if plan is None or not plan["is_active"]:
         raise HTTPException(status_code=404, detail="Plan not found")

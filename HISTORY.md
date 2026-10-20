@@ -6,6 +6,18 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-10-22 — Payments review for the main agency, and a header shortcut
+
+Reviewed how payments work across the main site, agency websites and WhatsApp: one flow (the platform's Paddle collects `customer_facing`, Duffel is paid `provider_base`, the ledger records markup and platform fee), now documented in docs/MAIN_AGENCY.md. Fixed the one place the main agency would have billed itself: the legacy 5 % booking commission (and the commission invoice for a manually marked booking) is 0 for the platform-owned agency; the main site's checkout return URLs carry no agency key. The super-admin header got an **Open agency dashboard** button (also on mobile). Flagged, not built: payouts to independent agencies are still settled by hand with no payout record.
+
+---
+
+## 2026-10-21 (evening) — The main website is a first-class agency
+
+Direct traffic on Plan To Travel's own site used to belong to nobody (`agency_id = NULL`): its leads, planner sessions, events and bookings were unowned and the main site had no dashboard. Now one platform-owned agency (flag `is_platform_owned`, found by flag, unmetered, no plan, never suspendable) owns them. The server resolves every public request to it when no agency key is sent (`get_widget_context`), so the main site keeps its root URLs and branding and needs no query parameter; independent agencies are unchanged. Legacy NULL-owner rows were assigned to it once (51 threads, 7 leads, 1,339 events here), idempotently. The super admin opens the main agency's dashboard through an explicit, audited acting session (agency_admin inside it, no admin rights); the admin overview gains a main-website card, the agency list flags it, and platform reporting separates main from independent without double counting. The frontend now treats a full page load without `?agy=` as the main website so an earlier agency visit in the same tab never leaks into it. Details in [docs/MAIN_AGENCY.md](docs/MAIN_AGENCY.md). Also fixed the four old lint errors and a flaky encryption assertion.
+
+---
+
 ## 2026-10-21 (later) — Full live conversation test and the bugs it found
 
 Ran the whole WhatsApp conversation live (see `scripts/e2e_whatsapp_full.py`, 34 checks, now 34/34).
