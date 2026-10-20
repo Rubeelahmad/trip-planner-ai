@@ -315,8 +315,30 @@ async def _handle_message(msg: dict) -> None:
 
 _FOLLOW_UP_DELAY_HOURS = 24
 
+_QUESTION_RE = re.compile(
+    r"\?|^\s*(?:can|could|would|will|how|what|when|where|why|which|is|are|do|does|did|i\s+(?:need|want|would\s+like)\s+to\s+(?:add|know|ask))\b|\bquestion\b",
+    re.IGNORECASE,
+)
 
-async def _apply_lifecycle(conversation: dict, channel: dict, agency_id: int, wa_id: str, text: str) -> bool:
+
+async def _booked_followup(conversation: dict, channel: dict, agency_id: int, wa_id: str, text: str) -> bool:
+    """Once the trip is booked, a question about it ("can I add baggage?", "one more question") is
+    for a person: the planner would answer by drafting the itinerary all over again. A request
+    for a new trip is not caught here. Returns True when handed to an agent."""
+    if not conversation.get("lead_id") or not _QUESTION_RE.search(text) or intent_router._NEW_TRIP_RE.search(text):
+        return False
+    lead = await repo.get_agency_lead(agency_id, conversation["lead_id"])
+    if not lead or lead.get("status") != "booked":
+        return False
+    await _hand_off(
+        conversation, channel, agency_id, wa_id, "booking_change",
+        "Thanks — this trip is already booked, so I've passed your question to a travel agent who can help with "
+        "baggage, seats, changes and anything else. They'll be in touch shortly.",
+    )
+    return True
+
+
+async def _apply_lifecycle(conversation: dict, channel: dict, agency_id: int, wa_id: str, text: str, *, quiet: bool = False) -> bool:
     """Records what the customer's message says about the conversation (opt-out,
     goodbye, "I'll decide later", back again) and answers the ones that need an
     answer. Returns True when the message was fully handled here. This only
@@ -356,7 +378,8 @@ async def _apply_lifecycle(conversation: dict, channel: dict, agency_id: int, wa
                 f"Goodbye! 👋{saved} message me any time and we'll pick up where we left off."
                 if ref else "Goodbye! 👋 Message me any time and we'll pick up where we left off."
             )
-        await _send_reply_via_channel(channel, wa_id, kind="text", text=text_out)
+        if not quiet:  # while a person has the chat, only the state is recorded
+            await _send_reply_via_channel(channel, wa_id, kind="text", text=text_out)
         return True
     if conversation.get("lifecycle", "active") != "active":
         # They're back. (Consent is separate: an opt-out stays until they opt in.)
@@ -479,6 +502,11 @@ async def _handle_message_for_channel(msg: dict, channel: dict) -> None:
             )
             await _run_ai_and_reply(conversation, channel, agency_id, wa_id, visitor_id, message_for_ai)
             return
+
+    if conversation["human_takeover"] and msg["kind"] == "text":
+        # Consent and the state of the chat are the customer's to change even while a person is
+        # handling it: STOP is honoured, goodbye/"later" are recorded, and writing again reopens it.
+        await _apply_lifecycle(conversation, channel, agency_id, wa_id, display_text, quiet=True)
 
     if conversation["human_takeover"]:
         # An agency has already stepped in on this conversation (see
@@ -618,6 +646,11 @@ async def _handle_message_for_channel(msg: dict, channel: dict) -> None:
     if (
         msg["kind"] == "text" and not conversation.get("style_stage")
         and await _route_intent(conversation, channel, agency_id, wa_id, visitor_id, display_text)
+    ):
+        return
+
+    if msg["kind"] == "text" and not conversation.get("style_stage") and await _booked_followup(
+        conversation, channel, agency_id, wa_id, display_text,
     ):
         return
 
@@ -805,6 +838,11 @@ async def _resolve_edit_reference(conversation: dict, channel: dict, agency_id: 
     await repo.set_whatsapp_conversation_awaiting_reference(conversation["id"], False)
     parsed = repository.parse_trip_ref(reply_text)
     if parsed is None:
+        routed = intent_router.classify_rules(reply_text)
+        if routed is not None and routed.intent in intent_router.CHANGE_INTENTS:
+            # "I want to change the hotel", typed instead of picking a trip: act on it.
+            if await _route_intent(conversation, channel, agency_id, wa_id, f"wa-{wa_id}", reply_text):
+                return
         await _send_reply_via_channel(
             channel, wa_id, kind="text",
             text="I couldn't spot a trip reference in that — it looks like TRP-7K42M. "

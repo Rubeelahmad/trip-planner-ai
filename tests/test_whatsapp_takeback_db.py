@@ -81,7 +81,9 @@ async def test_customer_message_after_agent_silence_is_answered_by_the_ai(monkey
     async def idle(_cid): return 9.0
     async def release(agency_id, lead_id, takeover): released.append(takeover)
     async def event(*a): events.append(a[2:])
-    async def boom(*_a, **_k):
+    async def boom(*_a, quiet=False, **_k):
+        if quiet:
+            return False                                                  # the takeover branch's own lifecycle check
         seen_by_ai.append(True)
         raise RuntimeError("reached the AI path")                         # proof we got past the takeover gate
 

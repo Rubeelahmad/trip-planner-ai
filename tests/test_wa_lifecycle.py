@@ -111,3 +111,42 @@ async def test_customer_returning_reactivates_but_keeps_the_opt_out(monkeypatch)
     conv = _conv(lifecycle="closed", marketing_opt_out=True)
     assert await wa._apply_lifecycle(conv, {}, 5, "9", "hello again, I need a hotel") is False
     assert r.lifecycle == [("active", "customer_returned")] and r.opt_out == []
+
+
+async def _takeover_message(monkeypatch, text):
+    r = _Rec(monkeypatch)
+    saved = []
+
+    async def get_conv(*_a):
+        return {"id": 1, "agency_id": 5, "wa_id": "9", "thread_id": "t", "lead_id": 7, "menu_pending": False, "language": "en",
+                "human_takeover": True, "awaiting_proposal_selection": False, "lifecycle": "closed", "marketing_opt_out": False,
+                "booking_stage": None}
+
+    async def noop(*_a, **_k): return None
+    async def idle(_cid): return 1.0                                  # an agent is active
+    async def add(_t, role, content, **_k): saved.append((role, content))
+
+    monkeypatch.setattr(wa.repo, "get_whatsapp_conversation", get_conv)
+    monkeypatch.setattr(wa.repo, "touch_whatsapp_conversation", noop)
+    monkeypatch.setattr(wa.repo, "whatsapp_agent_idle_minutes", idle)
+    monkeypatch.setattr(wa.repository, "add_message", add)
+    msg = {"kind": "text", "text": text, "wa_id": "9", "contact_name": "A", "phone_number_id": "1"}
+    await wa._handle_message_for_channel(msg, {"agency_id": 5})
+    return r, saved
+
+
+async def test_stop_is_honoured_even_while_an_agent_has_the_chat(monkeypatch):
+    r, saved = await _takeover_message(monkeypatch, "STOP")
+    assert r.opt_out == [True] and ("closed", "opted_out") in r.lifecycle           # consent recorded
+    assert any("won't send you any follow-up" in (s or "") for s in r.sent)         # and acknowledged
+
+
+async def test_goodbye_during_a_takeover_is_recorded_without_the_bot_speaking(monkeypatch):
+    r, saved = await _takeover_message(monkeypatch, "bye")
+    assert r.lifecycle and r.lifecycle[0][1] == "goodbye" and r.sent == []          # state recorded, agent's chat left alone
+    assert saved == [("user", "bye")]
+
+
+async def test_writing_during_a_takeover_reopens_a_closed_chat(monkeypatch):
+    r, saved = await _takeover_message(monkeypatch, "actually I have a question")
+    assert r.lifecycle == [("active", "customer_returned")] and r.sent == []
