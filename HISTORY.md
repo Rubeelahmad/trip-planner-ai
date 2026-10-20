@@ -6,6 +6,18 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-10-21 (later) — Full live conversation test and the bugs it found
+
+Ran the whole WhatsApp conversation live (see `scripts/e2e_whatsapp_full.py`, 34 checks, now 34/34).
+It found and fixed: (1) after a booking, any question ("can I add baggage?") made the planner draft
+and resend the itinerary; a question about a booked trip now goes to an agent; (2) STOP and goodbye
+were ignored while an agent had the chat, so consent was not honoured during a takeover; they are now
+recorded and acknowledged (STOP) or recorded quietly (goodbye), and a customer writing again reopens
+the chat; (3) a typed "I want to change the hotel" right after "My trips" was rejected as a bad trip
+reference; it is now acted on.
+
+---
+
 ## 2026-10-21 — Start chats from the dashboard (new chat, 24-hour window, templates)
 
 An agency could already open a chat with a lead, but WhatsApp rejects a free-form first message
