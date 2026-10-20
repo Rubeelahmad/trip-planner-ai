@@ -190,6 +190,26 @@ Source: `app/platform/routers/agency.py`. Prefix `/api/agency`. Every route is s
 | POST | `/api/agency/bookings/{lead_id}/cancel/quote` | AU | Preview a Duffel order cancellation refund (nothing cancelled). 404 / 502. | path |
 | POST | `/api/agency/bookings/{lead_id}/cancel/confirm` | AA | Confirm cancellation (201). | path |
 
+### WhatsApp inbox (the WhatsApp Leads page)
+
+| Method | Path | Auth | Purpose | Params |
+|---|---|---|---|---|
+| GET | `/api/agency/whatsapp/inbox` | AU | One row per customer of the agency, newest message first: name, email, lead status, last-message preview, unread count, latest TRP reference, handoff flag. | `q?` (name, phone, email or TRP ref), `filter` (`all`\|`unread`\|`open`\|`handoff`\|`closed`\|`follow_up`\|`mine`), `limit`, keyset cursor `before_at` + `before_id` (the last row's `last_at` and `id`); returns `has_more` |
+| GET | `/api/agency/whatsapp/inbox/{conversation_id}/messages` | AU | The newest page of one conversation (oldest-first inside the page) plus `has_more`; 404 for another agency's id. Does not mark it read. | `before_id?`, `limit` (1-100) |
+| POST | `/api/agency/whatsapp/inbox/{conversation_id}/read` | AU | Clears the unread count (204). | none |
+| POST | `/api/agency/whatsapp/inbox/start` | AU | Open (or find) a chat with a lead of this agency, or with a new number (it becomes a lead, source `whatsapp_outreach`). Sends nothing. 404 for another agency's lead, 422 for a bad number. | `lead_id` **or** `phone` (+ `name?`) |
+| POST | `/api/agency/whatsapp/inbox/{conversation_id}/template` | AU | Send the agency's approved outreach template (the only message WhatsApp allows outside the 24-hour window). Stores it in the chat and starts a takeover. 409 if no template is configured; 502 with Meta's reason if it rejects it. | none |
+| PUT | `/api/agency/whatsapp/outreach-template` | AA | Name, language and (optional) text of the agency's approved template; `{{1}}` = customer's first name, `{{2}}` = agency name. | `name?` (`[a-z0-9_]+`), `language`, `body?` |
+| GET | `/api/agency/whatsapp/inbox/{conversation_id}/profile` | AU | The customer's profile: contact details (full number), lead status/source/notes, first message, last inbound time, message counts, recent TRP references with destinations, language, follow-up consent and assignee. | none |
+| GET | `/api/agency/whatsapp/inbox/{conversation_id}/links` | AU | Every link and file the AI or an agent sent in this chat (itinerary and proposal PDFs, payment links), newest first, labelled; `is_pdf` marks documents. Read from the whole history, not just the loaded page. | none |
+| POST | `/api/agency/whatsapp/inbox/{conversation_id}/lifecycle` | AU | Agent closes, reopens, pauses or flags the chat for follow-up. 409 if the customer opted out of follow-ups. Sends nothing to the customer. | `state` (`active`\|`paused`\|`closed`\|`follow_up_required`), `reason?` |
+| POST | `/api/agency/whatsapp/inbox/{conversation_id}/assign` | AU | Assign the chat to yourself or clear it (an id is never taken from the request). | `assign_to_me` (bool) |
+| GET | `/api/agency/whatsapp/inbox/{conversation_id}/history` | AU | Audit trail of lifecycle changes, opt-outs and assignments (who, when, why). | none |
+
+The messages endpoint also returns `window_open` / `window_closes_at` (the 24-hour reply window, counted from the customer's last message) and `template_configured`; `POST /api/agency/leads/{id}/whatsapp/reply` answers 409 while the window is closed. It also returns `delivered_through` and `read_through` (every message sent at or before those times has reached / been read on the customer's phone) and `ai_resume_minutes` (how long the AI waits after an agent's last reply before taking the chat back).
+
+Realtime: the `/api/agency/ws` event `{type: "whatsapp_message", wa_id, phase?}` is sent twice per customer message — immediately on arrival (`phase: "received"`, with `name`, full `phone`, `email`, `ai_will_reply`, `preview`, `conversation_id`, `message_id`) and again after the reply; a delivery receipt sends `phase: "status"`. Messages in the inbox carry `delivery_status` (`sent`\|`delivered`\|`read`\|`failed`) and `delivery_error` for messages an agent sent.
+
 ### WhatsApp per lead
 
 | Method | Path | Auth | Purpose | Body |

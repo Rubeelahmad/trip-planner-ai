@@ -8,7 +8,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import HeroScene, { type HeroSceneName } from "@/components/portal/HeroScene";
+import { type HeroSceneName } from "@/components/portal/HeroScene";
 import { AlertTriangle, ArrowDownRight, ArrowUpRight, Inbox, Loader2, X, type LucideIcon } from "lucide-react";
 
 // --- Button ----------------------------------------------------------------------
@@ -247,21 +247,20 @@ export function PageHeader({
   description,
   actions,
   eyebrow,
-  scene = "dawn",
 }: {
   title: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
   eyebrow?: ReactNode;
+  /** Accepted for older callers; the dashboard header is a slim bar now, with no scene. */
   scene?: HeroSceneName;
 }) {
   return (
-    <div className="relative isolate mb-6 flex flex-col gap-4 overflow-hidden rounded-3xl bg-[#0f0824] px-6 py-7 text-white sm:flex-row sm:items-end sm:justify-between sm:px-8 sm:py-9">
-      <HeroScene scene={scene} shade="left" />
+    <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0">
-        {eyebrow && <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-[#ffd9a0]">{eyebrow}</p>}
-        <h1 className="font-display text-3xl font-normal tracking-tight sm:text-4xl">{title}</h1>
-        {description && <p className="mt-2 max-w-2xl text-sm text-white/80">{description}</p>}
+        {eyebrow && <p className="text-[11px] font-semibold uppercase tracking-wider text-brand">{eyebrow}</p>}
+        <h1 className="font-display text-2xl font-normal tracking-tight sm:text-[28px]">{title}</h1>
+        {description && <p className="mt-0.5 max-w-3xl text-sm text-muted">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>

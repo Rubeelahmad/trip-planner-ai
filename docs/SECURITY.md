@@ -150,6 +150,13 @@ I grepped `logger.*` calls in `app/`. No call logs passwords, JWTs or API keys. 
 
 ## Known gaps and recommendations
 
+### WhatsApp chat security (added 2026-10-19)
+Webhook signatures are required in production and replays are ignored by message id. Each customer is rate limited, conversations are ordered by a Redis lock, and the AI turn count is capped. Money and irreversible actions never start from free text: booking needs a confirmation tap, the fare is re-checked live before a payment link is created, and cancel/refund/payment problems go to a person. Handoff summaries mask card-like numbers. Tenant isolation is tested against the real database ([test_tenant_isolation_db.py](../tests/test_tenant_isolation_db.py)): another agency gets 404 for a lead, its WhatsApp conversation and its handoff summary, cannot take over or resume it, and a trip reference only opens on its own conversation.
+
+Passenger details collected over WhatsApp are validated, held only in an encrypted draft (2-hour expiry, cleared on cancel or when the booking row exists), shown back with the passport masked, stored encrypted on the booking record, and purged once the airline order exists. The inbound message queue is durable and de-duplicated, so a retried or replayed message is never acted on twice.
+
+WhatsApp consent: a customer's STOP/unsubscribe is honoured immediately and permanently for follow-ups (`marketing_opt_out`), enforced in the proactive-message query itself, not only in the UI; an agent cannot flag an opted-out customer for follow-up (409). Delivery receipts are signature-verified like messages. Inbox endpoints, lifecycle, assignment (yourself only, same agency only) and history are scoped by agency in SQL; another agency's id is a 404.
+
 ### Status after the hardening pass (2026-10-19)
 
 | Gap | Status |

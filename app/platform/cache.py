@@ -10,6 +10,7 @@ off, or just never configured, without anything breaking. Every public
 function here is safe to call unconditionally from repo.py regardless of
 whether Redis is configured or currently reachable.
 """
+import contextlib
 import json
 import logging
 from typing import Any
@@ -170,3 +171,78 @@ async def has_flag(key: str) -> bool:
         return bool(await _client.exists(key))
     except RedisError:
         return False
+
+
+# --- cross-instance mutual exclusion ------------------------------------------------
+
+_local_locks: dict[str, "asyncio.Lock"] = {}
+
+_RELEASE_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
+_EXTEND_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end"
+
+
+def _local_lock(key: str) -> "asyncio.Lock":
+    import asyncio
+
+    if len(_local_locks) > 5000:  # bounded: drop locks nobody holds
+        for k in [k for k, lock in _local_locks.items() if not lock.locked()]:
+            _local_locks.pop(k, None)
+    return _local_locks.setdefault(key, asyncio.Lock())
+
+
+
+@contextlib.asynccontextmanager
+async def distributed_lock(key: str, *, ttl: int = 180, wait: float = 90.0):
+    """Mutual exclusion for `key` across ALL backend instances (Redis
+    SET NX with an owner token, released only by its owner, auto-extended
+    while held so a long AI turn can't lose it mid-run). Always also takes
+    an in-process lock first, so waiters in the same process queue in
+    order without polling Redis.
+
+    Degrades rather than fails: with Redis unavailable it is just the
+    in-process lock, and if the wait runs out it proceeds anyway (logged) —
+    losing strict ordering is better than dropping a customer's message."""
+    import asyncio
+    import random
+    import time
+    import uuid
+
+    local = _local_lock(key)
+    async with local:
+        token = uuid.uuid4().hex
+        redis_key = f"lock:{key}"
+        held = False
+        keeper: "asyncio.Task | None" = None
+        if _active():
+            deadline = time.monotonic() + wait
+            try:
+                while True:
+                    if await _client.set(redis_key, token, nx=True, px=ttl * 1000):
+                        held = True
+                        break
+                    if time.monotonic() >= deadline:
+                        logger.warning("lock %s not acquired within %.0fs — proceeding without it", key, wait)
+                        break
+                    await asyncio.sleep(0.05 + random.random() * 0.1)
+            except RedisError:
+                logger.warning("Redis lock unavailable for %s — using the in-process lock only", key, exc_info=True)
+            if held:
+                async def _keep_alive() -> None:
+                    while True:
+                        await asyncio.sleep(ttl / 3)
+                        try:
+                            await _client.eval(_EXTEND_SCRIPT, 1, redis_key, token, ttl * 1000)
+                        except RedisError:
+                            return
+
+                keeper = asyncio.create_task(_keep_alive())
+        try:
+            yield
+        finally:
+            if keeper is not None:
+                keeper.cancel()
+            if held:
+                try:
+                    await _client.eval(_RELEASE_SCRIPT, 1, redis_key, token)
+                except RedisError:
+                    logger.warning("Redis lock release failed for %s (it will expire on its own)", key)

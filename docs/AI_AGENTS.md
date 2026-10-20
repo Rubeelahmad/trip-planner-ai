@@ -76,7 +76,7 @@ Defined in [`app/agents/state.py`](../app/agents/state.py). `new_state()` seeds 
 | `home_currency` | None | 3-letter code |
 | `preferences` | None | Free text |
 | `dates_assumed` | False | Set by `resolve_dates` |
-| `wants_flights`, `wants_hotels` | True | System-computed by regex, never LLM-extracted |
+| `wants_flights`, `wants_hotels` | True | System-computed by regex, never LLM-extracted; False only on an explicit opt-out |
 
 `missing_required_fields()` returns `"destination"` if no destination, and `"travel dates or trip length"` if neither `start_date` nor `duration_days`.
 
@@ -97,7 +97,7 @@ Defined in [`app/agents/state.py`](../app/agents/state.py). `new_state()` seeds 
 
 Other behaviours in `extract_details`:
 - Destination change (case-insensitive, both known) or date/duration change is a **pivot**: clears `completed_agents`, all results, selections, draft, `guardrail_notes`, `output_retries`, `supervisor_hops`.
-- `wants_flights/wants_hotels` come from `_FLIGHT_WORDS` / `_HOTEL_WORDS` regexes over all human messages (only the latest message on a destination pivot). Only hotel words -> flights off; only flight words -> hotels off; both or neither -> both on.
+- `wants_flights/wants_hotels` are both True by default, so every trip is offered a flight step AND a hotel step (each with its own skip, on the web and on WhatsApp). A domain turns False only when the traveler explicitly opts out ("no flights needed", "I already booked my hotel", "staying with friends") via `_NO_FLIGHT_RE` / `_NO_HOTEL_RE`; a later "yes, also find flights" turns it back on. Mentioning only hotels (or only a flight) no longer narrows the trip. Opting out of both leaves both on. Only the latest message is read on a destination pivot.
 - Without a pivot, a latest message containing a domain word plus a change word (`cheaper`, `instead`, `swap`, ...) removes that worker from `completed_agents` and clears its result and selection so it re-runs.
 - `resolve_dates` ([`dates.py`](../app/agents/dates.py)): missing start = today (UTC) + 7 days (`dates_assumed=True`); missing end = start + `duration_days` or 7; missing `duration_days` = `max(end - start, 1)`.
 
@@ -228,7 +228,7 @@ WhatsApp calls the same `run_turn` / `get_graph` ([`app/platform/routers/whatsap
 ## 12. Known limitations
 
 - Locks and LLM rate-limit cooldowns are in-process only; multi-instance needs a Postgres advisory lock or Redis (see runner comment and project notes).
-- `wants_flights/wants_hotels` use regexes, so a message mentioning both domains re-searches both (acknowledged in `extractor.py`).
+- The re-search trigger (`_wants_fresh_worker`) is a broad regex, so a revise message mentioning both domains re-searches both (acknowledged in `extractor.py`).
 - Weather forecast only covers roughly the next 15 days (`dates.py` comment), hence the 7-day default lead.
 - Output grounding check is price-only and `$`-only; non-USD prices are not checked.
 - After retries are exhausted a failing draft still reaches approval.

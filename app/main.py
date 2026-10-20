@@ -32,7 +32,7 @@ from app.platform.routers.public import router as public_router
 from app.platform.routers.public import popular_previews_cold_sweep_loop, popular_previews_warm_loop
 from app.platform.routers.stripe_webhook import router as stripe_webhook_router
 from app.platform.routers.whatsapp import router as whatsapp_router
-from app.platform.routers.whatsapp import whatsapp_takeover_sweep_loop
+from app.platform.routers.whatsapp import whatsapp_inbox_recovery_loop, whatsapp_takeover_sweep_loop
 from app.platform.security import resolve_jwt_secret
 from app.platform.seed import run_seed
 from app.routers.chat import router as chat_router
@@ -66,6 +66,14 @@ async def lifespan(app: FastAPI):
             logging.getLogger("trip_planner").info("seeded popular_daily_counts with %d rows from activity_events", seeded)
     except Exception:  # noqa: BLE001 — the page falls back to curated rows; never block startup on this
         logging.getLogger("trip_planner").exception("popular_daily_counts backfill failed")
+    try:
+        from app.db import repository
+
+        filled = await repository.backfill_trip_refs()
+        if filled:
+            logging.getLogger("trip_planner").info("gave %d existing trips a public reference", filled)
+    except Exception:  # noqa: BLE001 — never block startup on this
+        logging.getLogger("trip_planner").exception("trip reference backfill failed")
     await init_cache()
     try:
         await run_seed()
@@ -77,16 +85,20 @@ async def lifespan(app: FastAPI):
         raise
     logger.info("trip planner ready (environment=%s, llm_provider=%s)", settings.environment, settings.llm_provider)
     sweep_task = asyncio.create_task(whatsapp_takeover_sweep_loop())
+    inbox_task = asyncio.create_task(whatsapp_inbox_recovery_loop())
     popular_warm_task = asyncio.create_task(popular_previews_warm_loop())
     popular_cold_sweep_task = asyncio.create_task(popular_previews_cold_sweep_loop())
     try:
         yield
     finally:
         sweep_task.cancel()
+        inbox_task.cancel()
         popular_warm_task.cancel()
         popular_cold_sweep_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await sweep_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await inbox_task
         with contextlib.suppress(asyncio.CancelledError):
             await popular_warm_task
         with contextlib.suppress(asyncio.CancelledError):

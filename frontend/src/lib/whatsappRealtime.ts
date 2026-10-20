@@ -11,6 +11,18 @@ import { agencyWebSocketUrl } from "@/lib/b2bApi";
 export interface WhatsAppRealtimeEvent {
   type: "whatsapp_message";
   wa_id: string;
+  /** "received" = fired the moment a customer's message arrives (before the AI replies). */
+  phase?: "received" | "status";
+  /** Only on "received": who wrote, so a notification can name them. */
+  message_id?: string;
+  conversation_id?: number | null;
+  /** On "received": true when the AI (not a person) is about to answer, i.e. show "typing…". */
+  ai_will_reply?: boolean;
+  name?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  preview?: string | null;
+  trip_ref?: string | null;
 }
 
 type Listener = (event: WhatsAppRealtimeEvent) => void;

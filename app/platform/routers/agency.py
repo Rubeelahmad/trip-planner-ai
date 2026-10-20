@@ -6,11 +6,13 @@ import csv
 import io
 import logging
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import asyncpg
 import httpx
 import jwt
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
@@ -60,7 +62,7 @@ from app.platform.schemas import (
 from app.platform.paddle_gateway import AlreadyPaidError, PaddleGatewayError
 from app.platform.security import decode_access_token, hash_password
 from app.platform.stripe_gateway import StripeGatewayError
-from app.platform.whatsapp_gateway import WhatsAppSendError, send_post_booking_menu, send_text_message
+from app.platform.whatsapp_gateway import WhatsAppSendError, send_post_booking_menu, send_template_message, send_text_message
 
 logger = logging.getLogger("trip_planner.platform.agency")
 
@@ -434,9 +436,11 @@ async def _ensure_whatsapp_conversation(agency_id: int, lead: dict) -> dict:
     thread = await repository.create_thread(
         f"WhatsApp — {lead['name']}", agency_id=agency_id, visitor_id=f"wa-{wa_id}",
     )
-    return await repo.create_whatsapp_conversation(
+    conversation = await repo.create_whatsapp_conversation(
         agency_id, wa_id, thread["id"], lead["id"], lead["name"], menu_pending=False,
     )
+    await repo.mark_whatsapp_conversation_never_wrote(conversation["id"])  # the customer hasn't written: no window yet
+    return conversation
 
 
 @router.post("/leads/{lead_id}/whatsapp/start", status_code=201)
@@ -470,6 +474,7 @@ async def lead_whatsapp_conversation(lead_id: int, user: CurrentUser = Depends(r
         "wa_id": conversation["wa_id"],
         "contact_name": conversation["contact_name"],
         "human_takeover": conversation["human_takeover"],
+        "handoff_summary": conversation.get("handoff_summary") if conversation["human_takeover"] else None,
         "last_inbound_at": conversation["last_inbound_at"],
         "messages": messages,
     }
@@ -487,10 +492,15 @@ async def send_whatsapp_reply(lead_id: int, req: WhatsAppReplySend, user: Curren
     channel = await repo.get_whatsapp_channel_by_agency(user.agency_id)
     if channel is None or not channel["is_active"]:
         raise HTTPException(status_code=409, detail="Your WhatsApp channel isn't connected.")
+    if not _window_open(await repo.whatsapp_last_customer_message_at(conversation["thread_id"])):
+        raise HTTPException(
+            status_code=409,
+            detail="The 24-hour WhatsApp reply window is closed. Send a template message first; once the customer replies you can chat freely.",
+        )
 
     try:
         access_token = crypto.decrypt_secret(channel["access_token_encrypted"])
-        await send_text_message(
+        wamid = await send_text_message(
             phone_number_id=channel["phone_number_id"], access_token=access_token,
             to=conversation["wa_id"], text=req.text,
         )
@@ -498,7 +508,8 @@ async def send_whatsapp_reply(lead_id: int, req: WhatsAppReplySend, user: Curren
         raise HTTPException(status_code=502, detail="Could not send that message on WhatsApp — please try again.") from e
 
     message = await repository.add_message(
-        conversation["thread_id"], "assistant", req.text, metadata={"sent_by": "agent", "agent_user_id": user.id},
+        conversation["thread_id"], "assistant", req.text,
+        metadata={"sent_by": "agent", "agent_user_id": user.id, **({"wamid": wamid} if wamid else {})},
     )
     await repo.set_whatsapp_conversation_takeover(user.agency_id, lead_id, True)
     await ws_manager.manager.broadcast(user.agency_id, {"type": "whatsapp_message", "wa_id": conversation["wa_id"]})
@@ -1775,6 +1786,249 @@ async def get_whatsapp_channel(user: CurrentUser = Depends(require_agency_user))
         "webhook_available": settings.whatsapp_webhook_enabled and settings.whatsapp_encryption_configured,
         "request_pending": pending_request is not None,
     }
+
+
+@router.get("/whatsapp/inbox")
+async def whatsapp_inbox(
+    q: str | None = Query(None, max_length=100),
+    filter: str = Query("all", pattern="^(all|unread|open|handoff|closed|follow_up|mine)$"),
+    limit: int = Query(50, ge=1, le=100),
+    before_at: datetime | None = Query(None), before_id: int | None = Query(None, ge=1),
+    user: CurrentUser = Depends(require_agency_user),
+):
+    """The WhatsApp Leads page's customer list for this agency. Page with the
+    keyset cursor: pass the last row's `last_at` and `id` as before_at/before_id."""
+    rows = await repo.list_whatsapp_inbox(
+        user.agency_id, q=q, filter=filter, limit=limit, before_at=before_at, before_id=before_id, user_id=user.id,
+    )
+    return {"conversations": rows, "has_more": len(rows) == limit}
+
+
+@router.get("/whatsapp/inbox/{conversation_id}/messages")
+async def whatsapp_inbox_messages(
+    conversation_id: int, before_id: int | None = Query(None, ge=1), limit: int = Query(40, ge=1, le=100),
+    user: CurrentUser = Depends(require_agency_user),
+):
+    """One customer's conversation, newest page first-loaded (oldest-first order
+    inside the page); pass before_id to page back. Another agency's conversation
+    id is a plain 404. Reading does not mark it read — see POST .../read."""
+    conversation = await repo.get_whatsapp_inbox_conversation(user.agency_id, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    thread_id = conversation["thread_id"]
+    messages, has_more = await repo.list_whatsapp_inbox_messages(thread_id, before_id=before_id, limit=limit)
+    conversation = {k: v for k, v in conversation.items() if k != "thread_id"}
+    receipts = await repo.whatsapp_receipt_watermarks(user.agency_id, conversation["wa_id"])
+    last_customer = await repo.whatsapp_last_customer_message_at(thread_id)
+    channel = await repo.get_whatsapp_channel_by_agency(user.agency_id)
+    return {
+        "conversation": conversation, "messages": messages, "has_more": has_more,
+        # WhatsApp lets a business send free-form messages only within 24 hours of the customer's last message
+        "window_open": _window_open(last_customer),
+        "window_closes_at": (last_customer + _WINDOW) if _window_open(last_customer) else None,
+        "template_configured": bool(channel and channel.get("outreach_template_name")),
+        "ai_resume_minutes": settings.whatsapp_takeover_auto_release_minutes,
+        # everything we sent at or before these times has reached / been read on the customer's phone
+        "delivered_through": receipts["delivered_through"], "read_through": receipts["read_through"],
+    }
+
+
+_WINDOW = timedelta(hours=24)
+
+
+def _window_open(last_customer_message_at) -> bool:
+    return last_customer_message_at is not None and datetime.now(timezone.utc) - last_customer_message_at < _WINDOW
+
+
+class WhatsAppOutreachTemplate(BaseModel):
+    name: str | None = Field(default=None, max_length=512, pattern=r"^[a-z0-9_]+$")
+    language: str = Field(default="en", pattern=r"^[a-z]{2,3}(_[A-Z]{2})?$")
+    body: str | None = Field(default=None, max_length=1024)
+
+
+@router.put("/whatsapp/outreach-template")
+async def set_outreach_template(req: WhatsAppOutreachTemplate, user: CurrentUser = Depends(require_agency_admin)):
+    """The approved message template used to start a chat or reopen one after 24 hours. It lives in
+    the agency's own Meta account; this stores its name and language (and optionally its text, so
+    the chat can show what was sent). {{1}} is filled with the customer's first name, {{2}} with
+    the agency name."""
+    if not await repo.set_whatsapp_outreach_template(user.agency_id, req.name or None, req.language, (req.body or "").strip() or None):
+        raise HTTPException(status_code=409, detail="Your WhatsApp channel isn't connected.")
+    return repo.public_whatsapp_channel(await repo.get_whatsapp_channel_by_agency(user.agency_id))
+
+
+class WhatsAppInboxStart(BaseModel):
+    lead_id: int | None = None
+    phone: str | None = Field(default=None, max_length=32)
+    name: str | None = Field(default=None, max_length=120)
+
+
+@router.post("/whatsapp/inbox/start", status_code=201)
+async def whatsapp_inbox_start(req: WhatsAppInboxStart, user: CurrentUser = Depends(require_agency_user)):
+    """Opens (or finds) a chat with a lead of this agency, or with a new number — a new number
+    becomes a lead. Sends nothing; the first message to a customer who hasn't written must be a
+    template (see /template)."""
+    if (req.lead_id is None) == (req.phone is None):
+        raise HTTPException(status_code=422, detail="Give either a lead or a phone number.")
+    if req.lead_id is not None:
+        lead = await repo.get_agency_lead(user.agency_id, req.lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail="Lead not found")
+    else:
+        digits = re.sub(r"\D", "", req.phone or "")
+        if not 8 <= len(digits) <= 15:
+            raise HTTPException(status_code=422, detail="Enter the number with its country code, e.g. +971 50 123 4567.")
+        created = await repository.upsert_lead(
+            (req.name or "").strip() or "WhatsApp customer", "", f"+{digits}", agency_id=user.agency_id, source="whatsapp_outreach",
+        )
+        lead = await repo.get_agency_lead(user.agency_id, created["id"])
+    conversation = await _ensure_whatsapp_conversation(user.agency_id, lead)
+    return {"conversation_id": conversation["id"], "lead_id": lead["id"]}
+
+
+@router.post("/whatsapp/inbox/{conversation_id}/template", status_code=201)
+async def whatsapp_inbox_send_template(conversation_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """Sends the agency's approved outreach template to this customer: the one kind of message
+    WhatsApp allows outside the 24-hour window. When the customer replies, the window opens."""
+    conversation = await repo.get_whatsapp_inbox_conversation(user.agency_id, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    channel = await repo.get_whatsapp_channel_by_agency(user.agency_id)
+    if channel is None or not channel["is_active"]:
+        raise HTTPException(status_code=409, detail="Your WhatsApp channel isn't connected.")
+    template = channel.get("outreach_template_name")
+    if not template:
+        raise HTTPException(status_code=409, detail="No outreach template is set up yet. Add one in Embed & branding, WhatsApp.")
+    agency = await repo.get_agency(user.agency_id)
+    body = channel.get("outreach_template_body") or ""
+    wanted = len(set(re.findall(r"\{\{(\d+)\}\}", body))) if body else 2
+    first_name = ((conversation["name"] or "").split() or ["there"])[0]
+    params = [first_name, (agency or {}).get("name") or ""][:wanted]
+    try:
+        wamid = await send_template_message(
+            phone_number_id=channel["phone_number_id"], access_token=crypto.decrypt_secret(channel["access_token_encrypted"]),
+            to=conversation["wa_id"], template_name=template, language_code=channel.get("outreach_template_lang") or "en",
+            body_params=params,
+        )
+    except (WhatsAppSendError, ValueError) as e:
+        raise HTTPException(status_code=502, detail=f"WhatsApp rejected the template: {str(e)[:240]}") from e
+    shown = body
+    for i, value in enumerate(params, start=1):
+        shown = shown.replace("{{%d}}" % i, value)
+    message = await repository.add_message(
+        conversation["thread_id"], "assistant", shown or f"Template message \u201c{template}\u201d sent",
+        metadata={"sent_by": "agent", "agent_user_id": user.id, "template": template, **({"wamid": wamid} if wamid else {})},
+    )
+    if wamid:
+        await repo.record_whatsapp_outbound(wamid, channel["phone_number_id"], conversation["wa_id"])
+    if conversation["lead_id"]:
+        await repo.set_whatsapp_conversation_takeover(user.agency_id, conversation["lead_id"], True)
+    await ws_manager.manager.broadcast(user.agency_id, {"type": "whatsapp_message", "wa_id": conversation["wa_id"]})
+    return message
+
+
+@router.get("/whatsapp/inbox/{conversation_id}/profile")
+async def whatsapp_inbox_profile(conversation_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """The customer's profile: contact details, lead info, activity counts, trips, consent."""
+    profile = await repo.get_whatsapp_inbox_profile(user.agency_id, conversation_id)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return profile
+
+
+_LINK_RE = re.compile(r"https?://[^\s)\]>]+")
+
+
+def _conversation_links(rows: list[dict]) -> list[dict]:
+    """Links and files sent to the customer, newest first, each labelled with the text
+    just before it (same line, else the nearest earlier line) — covers every
+    link-sending message without each one needing structured data."""
+    out, seen = [], set()
+    for row in rows:
+        found: list[tuple[str, str]] = []
+        pdf = (row["metadata"] or {}).get("proposal_pdf_url")
+        if pdf:
+            found.append((pdf, "Proposal PDF"))
+        lines = row["content"].split("\n")
+        for i, line in enumerate(lines):
+            m = _LINK_RE.search(line)
+            if not m:
+                continue
+            label = re.sub(r"[:\s—-]+$", "", line[: m.start()]).strip()
+            if not label:
+                label = next((lines[j].strip() for j in range(i - 1, -1, -1) if lines[j].strip()), "")
+            label = re.sub(r"[:\s—-]+$", "", re.sub(r"^\d+[.)]\s*", "", label).replace("*", "")).strip() or "Link"
+            found.append((m.group(0), label[:120]))
+        for url, label in found:
+            if url in seen:
+                continue
+            seen.add(url)
+            out.append({"url": url, "label": label, "created_at": row["created_at"], "is_pdf": ".pdf" in url.lower().split("?")[0]})
+    return out
+
+
+@router.get("/whatsapp/inbox/{conversation_id}/links")
+async def whatsapp_inbox_links(conversation_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """Every link and file (itinerary and proposal PDFs, payment links) sent in this chat."""
+    conversation = await repo.get_whatsapp_inbox_conversation(user.agency_id, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    rows = await repo.list_whatsapp_inbox_link_messages(conversation["thread_id"])
+    return {"links": _conversation_links(rows)}
+
+
+class WhatsAppLifecycleSet(BaseModel):
+    state: Literal["active", "paused", "closed", "follow_up_required"]
+    reason: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/whatsapp/inbox/{conversation_id}/lifecycle")
+async def whatsapp_inbox_set_lifecycle(
+    conversation_id: int, req: WhatsAppLifecycleSet, user: CurrentUser = Depends(require_agency_user),
+):
+    """An agent closes, reopens, pauses or flags a conversation for follow-up. Recorded
+    in the conversation's audit trail; never sends anything to the customer."""
+    conversation = await repo.get_whatsapp_inbox_conversation(user.agency_id, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    if req.state == "follow_up_required" and conversation["marketing_opt_out"]:
+        raise HTTPException(status_code=409, detail="This customer has opted out of follow-up messages.")
+    await repo.set_whatsapp_lifecycle(
+        user.agency_id, conversation_id, req.state, reason=req.reason or "agent_action", actor=f"agent:{user.id}",
+    )
+    updated = await repo.get_whatsapp_inbox_conversation(user.agency_id, conversation_id)
+    return {k: v for k, v in updated.items() if k != "thread_id"}
+
+
+class WhatsAppAssign(BaseModel):
+    assign_to_me: bool
+
+
+@router.post("/whatsapp/inbox/{conversation_id}/assign")
+async def whatsapp_inbox_assign(conversation_id: int, req: WhatsAppAssign, user: CurrentUser = Depends(require_agency_user)):
+    """Assigns the conversation to the signed-in user, or clears the assignment.
+    (Only yourself: the id is never taken from the request.)"""
+    if not await repo.assign_whatsapp_conversation(
+        user.agency_id, conversation_id, user.id if req.assign_to_me else None, actor=f"agent:{user.id}",
+    ):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    updated = await repo.get_whatsapp_inbox_conversation(user.agency_id, conversation_id)
+    return {k: v for k, v in updated.items() if k != "thread_id"}
+
+
+@router.get("/whatsapp/inbox/{conversation_id}/history")
+async def whatsapp_inbox_history(conversation_id: int, user: CurrentUser = Depends(require_agency_user)):
+    """Audit trail: lifecycle changes, opt-outs, assignments — who and when."""
+    if await repo.get_whatsapp_inbox_conversation(user.agency_id, conversation_id) is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"events": await repo.list_whatsapp_conversation_events(user.agency_id, conversation_id)}
+
+
+@router.post("/whatsapp/inbox/{conversation_id}/read", status_code=204)
+async def whatsapp_inbox_mark_read(conversation_id: int, user: CurrentUser = Depends(require_agency_user)):
+    if await repo.get_whatsapp_inbox_conversation(user.agency_id, conversation_id) is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    await repo.mark_whatsapp_inbox_read(user.agency_id, conversation_id)
 
 
 @router.post("/whatsapp/test")

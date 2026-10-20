@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from app.agents.dates import resolve_dates
 from app.agents.llm_utils import ainvoke_structured_with_retry
 from app.agents.state import AgentState, TripDetails
+from app.config import settings
 from app.llm import get_llm
 
 logger = logging.getLogger("trip_planner.extractor")
@@ -31,7 +32,7 @@ especially the latest message.
 - Only set a field if you're reasonably confident; otherwise leave it null \
 — including `adults`: leave it null if the traveler count wasn't mentioned \
 in this conversation, don't guess a default.
-"""
+{asked}"""
 
 
 class ExtractedTripDetails(BaseModel):
@@ -113,24 +114,46 @@ def _all_human_text(messages) -> str:
     )
 
 
+# Flights and hotels are BOTH offered for every trip — a traveler who only
+# mentions "5-star hotels" still gets the flight step, and one who only
+# mentions a flight still gets the hotel step; each step has an explicit
+# "skip" so nobody is forced to pick. A domain is left out only when the
+# traveler explicitly says they don't want it ("no flights needed", "I
+# already booked my hotel", "without a hotel").
+_NO_FLIGHT_RE = re.compile(
+    r"\b(?:no|without|skip|not need(?:ed)?|don'?t need|do not need|don'?t want|do not want|already (?:have|booked|got|sorted|bought)|have my own|own)\b[^.;!?,\n]{0,30}\b(?:flights?|airfare|plane tickets?|air tickets?)\b"
+    r"|\b(?:flights?|airfare|plane tickets?)\b[^.;!?,\n]{0,25}\b(?:not needed|not required|unnecessary|already (?:booked|sorted|bought))\b",
+    re.I,
+)
+_NO_HOTEL_RE = re.compile(
+    r"\b(?:no|without|skip|not need(?:ed)?|don'?t need|do not need|don'?t want|do not want|already (?:have|booked|got|sorted)|have my own|own)\b[^.;!?,\n]{0,30}\b(?:hotels?|accommodation|lodging)\b"
+    r"|\b(?:hotels?|accommodation|lodging)\b[^.;!?,\n]{0,25}\b(?:not needed|not required|unnecessary|already (?:booked|sorted))\b"
+    r"|\b(?:staying|stay) with (?:friends|family|relatives)\b",
+    re.I,
+)
+
+
+_ADD_RE = re.compile(r"\b(add|also|include|yes|too|as well|show|find|search|need|want|book)\b", re.I)
+
+
 def _domain_scope_from_text(text: str) -> tuple[bool, bool]:
-    has_flight = bool(_FLIGHT_WORDS.search(text))
-    has_hotel = bool(_HOTEL_WORDS.search(text))
-    if has_hotel and not has_flight:
-        return False, True
-    if has_flight and not has_hotel:
-        return True, False
-    return True, True
+    """(wants_flights, wants_hotels): True for both unless the text
+    explicitly opts one out. Opting out of both leaves both on — there
+    would be nothing left to plan around."""
+    wants_flights = not _NO_FLIGHT_RE.search(text)
+    wants_hotels = not _NO_HOTEL_RE.search(text)
+    if not wants_flights and not wants_hotels:
+        return True, True
+    return wants_flights, wants_hotels
 
 
 def _domain_scope(messages) -> tuple[bool, bool]:
     """(wants_flights, wants_hotels) — recomputed from the conversation's
     own wording every turn (see TripDetails.wants_flights' docstring).
-    Mentioning both, or neither, means a full trip (both True); mentioning
-    only one domain's words narrows to just that one — e.g. "find me
-    hotels in rome" never says "flight", so flights aren't forced. If the
-    traveler later also mentions the other domain (asking for flights
-    too), this widens back to both True on the very next turn.
+    Both are True by default; a domain turns False only when the traveler
+    explicitly opts out of it (see _domain_scope_from_text). Because it
+    scans the whole thread, an explicit opt-out stays in force for later
+    turns of the same trip.
 
     Scans the WHOLE thread's human messages, not just the latest one —
     deliberately, so "show me hotels" then later "what about flights"
@@ -139,7 +162,22 @@ def _domain_scope(messages) -> tuple[bool, bool]:
     (see extract_details) so an earlier, unrelated trip's wording in the
     same thread ("find me hotels in rome") doesn't leak into and narrow a
     completely different later trip ("plan a trip to Muscat, Oman")."""
-    return _domain_scope_from_text(_all_human_text(messages))
+    wants_flights = wants_hotels = True
+    for msg in messages:
+        if not (isinstance(msg, HumanMessage) and isinstance(msg.content, str)):
+            continue
+        text = msg.content
+        if _NO_FLIGHT_RE.search(text):
+            wants_flights = False
+        elif not wants_flights and _FLIGHT_WORDS.search(text) and _ADD_RE.search(text):
+            wants_flights = True  # "yes, also find flights" after an opt-out
+        if _NO_HOTEL_RE.search(text):
+            wants_hotels = False
+        elif not wants_hotels and _HOTEL_WORDS.search(text) and _ADD_RE.search(text):
+            wants_hotels = True
+    if not wants_flights and not wants_hotels:
+        return True, True
+    return wants_flights, wants_hotels
 
 
 def _wants_fresh_worker(text: str, domain_re: re.Pattern) -> bool:
@@ -157,12 +195,20 @@ async def extract_details(state: AgentState) -> Command:
 
     prior = TripDetails(**(state.get("trip_request") or {}))
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    asked = state.get("missing_fields") or []
+    asked_note = (
+        "- The assistant's last message asked the traveler for: " + ", ".join(asked) + ". A short reply "
+        "(a bare city, a date, a number of days) answers THAT question — a bare city name given for "
+        "'departure city' is the ORIGIN, never the destination. Never replace a destination that is "
+        "already known unless the traveler clearly says they want to go somewhere else.\n"
+        if asked else ""
+    )
     system = SystemMessage(
-        content=_SYSTEM_TEMPLATE.format(today=today, known=prior.model_dump_json())
+        content=_SYSTEM_TEMPLATE.format(today=today, known=prior.model_dump_json(), asked=asked_note)
     )
 
     try:
-        extracted = await ainvoke_structured_with_retry(structured_llm, [system, *state["messages"]])
+        extracted = await ainvoke_structured_with_retry(structured_llm, [system, *state["messages"][-settings.llm_history_messages:]])
     except Exception:  # noqa: BLE001 - never let extraction crash the turn
         logger.exception("trip-detail extraction failed after retry, treating as nothing extracted")
         extracted = ExtractedTripDetails()
@@ -173,7 +219,7 @@ async def extract_details(state: AgentState) -> Command:
         # The traveler (or an earlier auto-fill) genuinely stated an origin
         # this turn — no longer just a guess.
         merged.origin_auto_detected = False
-    elif not merged.origin and state.get("client_location_hint"):
+    elif not merged.origin and state.get("client_location_hint") and not state.get("strict_inputs"):
         # Never asked for — filled in silently from their IP so the
         # traveler is never interrupted with "where are you flying from?"
         # when they didn't mention it. Surfaced to the UI via
@@ -182,7 +228,10 @@ async def extract_details(state: AgentState) -> Command:
         merged.origin = state["client_location_hint"]
         merged.origin_auto_detected = True
 
-    missing = merged.missing_required_fields()
+    strict = bool(state.get("strict_inputs"))
+    missing = merged.missing_required_fields(
+        strict=strict, wants_flights=_domain_scope(state["messages"])[0] if strict else True,
+    )
 
     if missing:
         return Command(

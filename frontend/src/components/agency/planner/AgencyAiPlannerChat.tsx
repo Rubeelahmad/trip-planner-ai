@@ -22,6 +22,7 @@ import HotelSelectionCard from "@/components/chat/HotelSelectionCard";
 import { SelectedFlightCard, SelectedHotelCard } from "@/components/ResultCards";
 import { Spinner } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
+import { PlannerHistoryPanel } from "@/components/agency/planner/PlannerHistoryPanel";
 import { agencyApi, type TripProposal } from "@/lib/b2bApi";
 import type { ApprovalInterrupt, InterruptPayload } from "@/lib/chatApi";
 import type { FlightOfferOption, HotelOfferOption } from "@/lib/api";
@@ -121,6 +122,7 @@ export default function AgencyAiPlannerChat({
   const [generatingProposals, setGeneratingProposals] = useState(false);
   const [savingTierIndex, setSavingTierIndex] = useState<number | null>(null);
   const [savedTierShareTokens, setSavedTierShareTokens] = useState<Record<number, string>>({});
+  const [historyKey, setHistoryKey] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -272,6 +274,7 @@ export default function AgencyAiPlannerChat({
       });
       toast.success(t("agencyPlanner.proposalSaved"));
       setSavedTierShareTokens((prev) => ({ ...prev, [index]: plan.share_token }));
+      setHistoryKey((k) => k + 1); // the new proposal shows up in the history panel right away
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("agencyPlanner.couldNotSaveProposal"));
     } finally {
@@ -284,7 +287,8 @@ export default function AgencyAiPlannerChat({
   }
 
   return (
-    <div className="mx-auto flex h-[calc(100dvh-140px)] max-w-4xl flex-col overflow-hidden rounded-2xl border border-border bg-background">
+    <div className="mx-auto flex h-[calc(100dvh-7rem)] max-w-[1500px] gap-3">
+    <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-background">
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3">
         <button
           type="button"
@@ -326,7 +330,7 @@ export default function AgencyAiPlannerChat({
         <>
           <div ref={scrollRef} className="flex-1 space-y-4 overflow-y-auto p-4">
             {messages.length === 0 && !pendingInterrupt ? (
-              <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center gap-5 py-2 text-center">
+              <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col items-center justify-center gap-5 py-2 text-center">
                 <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand/10 text-brand ring-1 ring-brand/15">
                   <Sparkles className="h-6 w-6" />
                 </div>
@@ -413,6 +417,8 @@ export default function AgencyAiPlannerChat({
           </div>
         </>
       )}
+    </div>
+    <PlannerHistoryPanel refreshKey={historyKey} />
     </div>
   );
 }

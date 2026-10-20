@@ -6,6 +6,7 @@ own connection for the duration of the call, released back to the pool
 afterward).
 """
 import asyncio
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -127,7 +128,7 @@ async def get_trip_search(search_id: int) -> dict | None:
     pool = get_pool()
     row = await pool.fetchrow(
         """
-        SELECT id, thread_id, query, trip_request, flights_result, hotels_result,
+        SELECT id, public_ref, thread_id, query, trip_request, flights_result, hotels_result,
                weather_result, itinerary, status, guardrail_notes, pdf_url, created_at, completed_at
         FROM trip_searches WHERE id = $1
         """,
@@ -187,8 +188,36 @@ async def list_messages(thread_id: uuid.UUID) -> list[dict]:
 
 # --- trip searches --------------------------------------------------------
 
+_REF_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford base32: no I, L, O, U
+_REF_SPACE = 32 ** 5
+_REF_RE = re.compile(r"TRP[-\s]?([0-9A-HJKMNP-TV-Z]{5})", re.IGNORECASE)
+
+
+def ref_for_id(search_id: int) -> str:
+    """Stable, collision-free customer reference for a trip search id.
+    (id * odd-multiplier + offset) mod 2^25 is a bijection on that range, so
+    two ids can never share a reference, and consecutive ids don't read as a
+    counter. Not a secret — ownership is always checked separately."""
+    n = (search_id * 48271 + 12345) % _REF_SPACE
+    chars = []
+    for _ in range(5):
+        chars.append(_REF_ALPHABET[n % 32])
+        n //= 32
+    return "TRP-" + "".join(reversed(chars))
+
+
+def parse_trip_ref(text: str) -> tuple[str, str | int] | None:
+    """('ref', 'TRP-7K42M') for a customer-facing reference, ('id', 42) for
+    a bare number (older '#42' references), None when neither is present."""
+    m = _REF_RE.search(text or "")
+    if m:
+        return "ref", "TRP-" + m.group(1).upper()
+    digits = re.search(r"\d+", text or "")
+    return ("id", int(digits.group())) if digits else None
+
+
 async def create_trip_search(
-    thread_id: uuid.UUID, query: str, trip_request: dict | None = None
+    thread_id: uuid.UUID, query: str, trip_request: dict | None = None, *, parent_search_id: int | None = None
 ) -> int:
     pool = get_pool()
     row = await pool.fetchrow(
@@ -201,7 +230,149 @@ async def create_trip_search(
         query,
         trip_request or {},
     )
+    if parent_search_id is not None:
+        # A revision: same trip for the customer, so it shares its root's
+        # reference instead of getting one of its own.
+        root = await trip_root_id(parent_search_id)
+        await pool.execute("UPDATE trip_searches SET root_search_id = $2 WHERE id = $1", row["id"], root)
+    else:
+        await pool.execute("UPDATE trip_searches SET public_ref = $2 WHERE id = $1", row["id"], ref_for_id(row["id"]))
     return row["id"]
+
+
+async def backfill_trip_refs() -> int:
+    """Gives every pre-existing trip search its public reference. Cheap and
+    idempotent — only touches rows that don't have one yet."""
+    pool = get_pool()
+    rows = await pool.fetch("SELECT id FROM trip_searches WHERE public_ref IS NULL")
+    for r in rows:
+        await pool.execute("UPDATE trip_searches SET public_ref = $2 WHERE id = $1 AND public_ref IS NULL", r["id"], ref_for_id(r["id"]))
+    return len(rows)
+
+
+async def get_trip_search_by_ref(public_ref: str) -> dict | None:
+    row = await get_pool().fetchrow("SELECT id FROM trip_searches WHERE public_ref = $1", public_ref)
+    return await get_trip_search(row["id"]) if row else None
+
+
+async def list_thread_trip_searches(thread_id: uuid.UUID, limit: int = 9) -> list[dict]:
+    """A conversation's own trips (one row per TRIP, newest first — revisions
+    are versions of their root, not separate trips) that got far enough to
+    have a destination, with how many versions exist and the latest change."""
+    rows = await get_pool().fetch(
+        """
+        SELECT ts.id, ts.public_ref, ts.trip_request, ts.status, ts.created_at,
+               (SELECT count(*) FROM trip_versions v WHERE v.trip_search_id = ts.id) AS versions,
+               (SELECT change_summary FROM trip_versions v WHERE v.trip_search_id = ts.id ORDER BY version DESC LIMIT 1) AS latest_change
+        FROM trip_searches ts
+        WHERE ts.thread_id = $1 AND ts.root_search_id IS NULL AND ts.public_ref IS NOT NULL
+          AND ts.status IN ('completed', 'awaiting_human')
+          AND COALESCE(ts.trip_request->>'destination', '') <> ''
+        ORDER BY ts.id DESC LIMIT $2
+        """,
+        thread_id, limit,
+    )
+    return [dict(r) for r in rows]
+
+
+async def trip_root_id(search_id: int) -> int:
+    row = await get_pool().fetchrow("SELECT id, root_search_id FROM trip_searches WHERE id = $1", search_id)
+    return (row["root_search_id"] or row["id"]) if row else search_id
+
+
+async def list_trip_versions(root_search_id: int) -> list[dict]:
+    rows = await get_pool().fetch(
+        "SELECT version, change_summary, notes, snapshot, pdf_url, source_search_id, created_at FROM trip_versions "
+        "WHERE trip_search_id = $1 ORDER BY version",
+        root_search_id,
+    )
+    return [dict(r) for r in rows]
+
+
+async def record_trip_version(search_id: int, snapshot: dict) -> dict | None:
+    """Stores a version of the trip this search belongs to, unless the plan is
+    identical to the latest version. A search with no root yet is merged into
+    an earlier finished plan in the same conversation that has the same
+    destination (the customer revising a trip by plain text), otherwise it
+    becomes its own trip. Returns the new version, or None when nothing
+    changed."""
+    from app.platform import trip_versions
+
+    pool = get_pool()
+    s = await pool.fetchrow("SELECT id, thread_id, root_search_id FROM trip_searches WHERE id = $1", search_id)
+    if s is None:
+        return None
+    root = s["root_search_id"] or search_id
+    destination = ((snapshot.get("trip") or {}).get("destination") or "").strip().lower()
+    if s["root_search_id"] and destination:
+        # A revision that moved to a different destination is a different
+        # trip for the customer ("actually, plan Paris instead"): split it off
+        # as its own trip with its own reference.
+        base = await pool.fetchrow(
+            "SELECT snapshot FROM trip_versions WHERE trip_search_id = $1 ORDER BY version DESC LIMIT 1", s["root_search_id"],
+        )
+        base_dest = (((base or {}).get("snapshot") or {}).get("trip") or {}).get("destination") or ""
+        if base_dest and base_dest.strip().lower() != destination:
+            await pool.execute(
+                "UPDATE trip_searches SET root_search_id = NULL, public_ref = $2 WHERE id = $1", search_id, ref_for_id(search_id),
+            )
+            root = search_id
+            s = {**dict(s), "root_search_id": None}
+    if not s["root_search_id"] and destination:
+        earlier = await pool.fetchrow(
+            """
+            SELECT ts.id FROM trip_searches ts
+            WHERE ts.thread_id = $1 AND ts.id <> $2 AND ts.root_search_id IS NULL
+              AND lower(ts.trip_request->>'destination') = $3
+              AND EXISTS (SELECT 1 FROM trip_versions v WHERE v.trip_search_id = ts.id)
+            ORDER BY ts.id DESC LIMIT 1
+            """,
+            s["thread_id"], search_id, destination,
+        )
+        if earlier:
+            root = earlier["id"]
+            await pool.execute("UPDATE trip_searches SET root_search_id = $2, public_ref = NULL WHERE id = $1", search_id, root)
+    latest = await pool.fetchrow(
+        "SELECT version, snapshot FROM trip_versions WHERE trip_search_id = $1 ORDER BY version DESC LIMIT 1", root,
+    )
+    if latest and trip_versions.same_plan(latest["snapshot"], snapshot):
+        return None
+    summary, notes = trip_versions.diff_snapshots(latest["snapshot"] if latest else None, snapshot)
+    version = (latest["version"] if latest else 0) + 1
+    row = await pool.fetchrow(
+        """
+        INSERT INTO trip_versions (trip_search_id, version, source_search_id, change_summary, notes, snapshot)
+        VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb)
+        ON CONFLICT (trip_search_id, version) DO NOTHING
+        RETURNING version, change_summary, notes
+        """,
+        root, version, search_id, summary, notes, snapshot,
+    )
+    return dict(row) if row else None
+
+
+async def latest_search_in_trip(root_search_id: int) -> dict | None:
+    """The newest saved search (the root or any revision) of a trip, with the
+    data needed to load it back into the planner."""
+    row = await get_pool().fetchrow(
+        """
+        SELECT id, trip_request, flights_result, hotels_result, weather_result, status
+        FROM trip_searches WHERE id = $1 OR root_search_id = $1
+        ORDER BY id DESC LIMIT 1
+        """,
+        root_search_id,
+    )
+    return dict(row) if row else None
+
+
+async def attach_version_pdf(search_id: int, pdf_url: str) -> None:
+    """Remembers which PDF belongs to the latest version of this trip."""
+    root = await trip_root_id(search_id)
+    await get_pool().execute(
+        "UPDATE trip_versions SET pdf_url = $2 WHERE trip_search_id = $1 AND version = "
+        "(SELECT max(version) FROM trip_versions WHERE trip_search_id = $1)",
+        root, pdf_url,
+    )
 
 
 _JSONB_COLUMNS = {

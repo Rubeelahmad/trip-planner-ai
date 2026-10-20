@@ -58,7 +58,7 @@ function PaymentGatewaySection({ status, onSaved }: { status: AdminPaymentGatewa
           </span>
           <span className={`flex items-center gap-1.5 ${status.stripe_enabled ? "text-success" : "text-muted"}`}>
             {status.stripe_enabled ? <CheckCircle2 className="h-3.5 w-3.5" /> : <AlertTriangle className="h-3.5 w-3.5" />}
-            Stripe {status.stripe_enabled ? "configured" : "not configured"}
+            Stripe {status.stripe_enabled ? "configured" : "disabled — Paddle is the only gateway"}
           </span>
         </div>
       </div>

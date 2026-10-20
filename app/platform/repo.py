@@ -1899,6 +1899,53 @@ async def whatsapp_takeover_idle_minutes(conversation_id: int) -> float | None:
     return (datetime.now(timezone.utc) - row["created_at"]).total_seconds() / 60
 
 
+_AGENT_SESSION_REPLY = """
+    SELECT max(m.created_at) FROM messages m
+    WHERE m.thread_id = wc.thread_id AND m.metadata->>'sent_by' = 'agent'
+      AND m.created_at >= wc.human_takeover_at - interval '30 seconds'
+"""
+
+
+async def whatsapp_agent_idle_minutes(conversation_id: int) -> float | None:
+    """Minutes since a human agent last wrote in this conversation during the
+    CURRENT takeover (each agent reply renews the takeover). None when no agent
+    has replied this session, e.g. the AI handed it over and nobody has answered
+    yet. This is what lets the AI take a chat back after an agent has gone quiet."""
+    last = await get_pool().fetchval(
+        f"SELECT ({_AGENT_SESSION_REPLY}) FROM whatsapp_conversations wc WHERE wc.id = $1", conversation_id,
+    )
+    return None if last is None else (datetime.now(timezone.utc) - last).total_seconds() / 60
+
+
+async def list_agent_inactive_takeovers(idle_minutes: int) -> list[dict]:
+    """Conversations in human takeover where an agent DID reply but has been silent
+    for at least idle_minutes. Fed to the sweep, which hands them back to the AI and
+    answers the customer if their latest message is still unanswered."""
+    wa_conv_cols = ", ".join(f"wc.{c}" for c in _WA_CONV_COLUMNS.split(", "))
+    rows = await get_pool().fetch(
+        f"""
+        SELECT {wa_conv_cols}, ch.phone_number_id, ch.access_token_encrypted,
+               last_msg.role AS last_message_role, last_msg.content AS last_message_content
+        FROM whatsapp_conversations wc
+        JOIN agency_whatsapp_channels ch ON ch.agency_id = wc.agency_id AND ch.is_active
+        JOIN LATERAL (
+            SELECT role, content FROM messages WHERE thread_id = wc.thread_id ORDER BY created_at DESC LIMIT 1
+        ) last_msg ON TRUE
+        WHERE wc.human_takeover AND NOT wc.awaiting_custom_proposal
+          AND ({_AGENT_SESSION_REPLY}) < now() - make_interval(mins => $1)
+        """,
+        idle_minutes,
+    )
+    return [dict(r) for r in rows]
+
+
+async def record_whatsapp_conversation_event(
+    agency_id: int, conversation_id: int, kind: str, from_value, to_value, reason, actor: str,
+) -> None:
+    async with get_pool().acquire() as conn:
+        await _log_conversation_event(conn, conversation_id, agency_id, kind, from_value, to_value, reason, actor)
+
+
 async def list_stale_whatsapp_takeovers(idle_minutes: int) -> list[dict]:
     """Every conversation, across every agency, currently in human_takeover
     where the traveler's latest message has gone unanswered for at least
@@ -1989,6 +2036,11 @@ async def list_abandoned_whatsapp_conversations(idle_minutes: int, max_age_days:
           AND NOT wc.awaiting_custom_proposal AND NOT wc.awaiting_proposal_selection
           AND NOT wc.awaiting_feedback
           AND last_msg.role = 'assistant'
+          -- consent and lifecycle: never nudge someone who opted out, said goodbye,
+          -- or paused — and only inside WhatsApp's 24-hour customer-service window,
+          -- outside which a free-form message is rejected (a template would be needed).
+          AND NOT wc.marketing_opt_out AND wc.lifecycle = 'active'
+          AND wc.last_inbound_at > now() - interval '23 hours'
           AND last_msg.created_at < now() - make_interval(mins => $1)
           AND last_msg.created_at > now() - make_interval(days => $2)
           AND (wc.abandonment_nudge_sent_at IS NULL OR wc.abandonment_nudge_sent_at < last_msg.created_at)
@@ -2088,7 +2140,8 @@ async def update_agency_lead(
 
 _WA_CHANNEL_SELECT = """
     SELECT id, agency_id, phone_number_id, waba_id, display_phone_number,
-           access_token_encrypted, app_secret_encrypted, is_active, created_at, updated_at
+           access_token_encrypted, app_secret_encrypted, is_active, created_at, updated_at,
+           outreach_template_name, outreach_template_lang, outreach_template_body
     FROM agency_whatsapp_channels
 """
 
@@ -2207,6 +2260,9 @@ def public_whatsapp_channel(channel: dict | None) -> dict | None:
         "display_phone_number": channel["display_phone_number"],
         "is_active": channel["is_active"],
         "has_app_secret": channel["app_secret_encrypted"] is not None,
+        "outreach_template_name": channel.get("outreach_template_name"),
+        "outreach_template_lang": channel.get("outreach_template_lang") or "en",
+        "outreach_template_body": channel.get("outreach_template_body"),
         "created_at": channel["created_at"],
         "updated_at": channel["updated_at"],
     }
@@ -2270,7 +2326,9 @@ _WA_CONV_COLUMNS = (
     "awaiting_email, email_asked, pending_ai_message, booking_offer_pending, itinerary_review_pending, "
     "awaiting_reference, awaiting_packages_destination, awaiting_custom_proposal, "
     "awaiting_proposal_selection, pending_proposals, awaiting_feedback, feedback_requested, "
-    "abandonment_nudge_sent_at, last_inbound_at, last_read_at, created_at, style_stage"
+    "abandonment_nudge_sent_at, last_inbound_at, last_read_at, created_at, style_stage, "
+    "handoff_summary, handoff_reason, failure_count, booking_stage, booking_stage_at, language, "
+    "lifecycle, marketing_opt_out, assigned_user_id"
 )
 
 
@@ -2318,6 +2376,28 @@ async def create_whatsapp_conversation(
     return _row(row)
 
 
+async def set_whatsapp_outreach_template(agency_id: int, name: str | None, language: str, body: str | None) -> bool:
+    row = await get_pool().fetchrow(
+        "UPDATE agency_whatsapp_channels SET outreach_template_name = $2, outreach_template_lang = $3, "
+        "outreach_template_body = $4, updated_at = now() WHERE agency_id = $1 RETURNING phone_number_id",
+        agency_id, name, language, body,
+    )
+    if row is None:
+        return False
+    await invalidate_whatsapp_channel_cache(agency_id, row["phone_number_id"])
+    return True
+
+
+async def whatsapp_last_customer_message_at(thread_id):
+    """When the customer last wrote — what WhatsApp's 24-hour reply window runs from."""
+    return await get_pool().fetchval("SELECT max(created_at) FROM messages WHERE thread_id = $1 AND role = 'user'", thread_id)
+
+
+async def mark_whatsapp_conversation_never_wrote(conversation_id: int) -> None:
+    """A conversation the agency started: the customer hasn't written, so no 'active now' and no window."""
+    await get_pool().execute("UPDATE whatsapp_conversations SET last_inbound_at = 'epoch' WHERE id = $1", conversation_id)
+
+
 async def touch_whatsapp_conversation(conversation_id: int) -> None:
     await get_pool().execute(
         "UPDATE whatsapp_conversations SET last_inbound_at = now() WHERE id = $1", conversation_id
@@ -2332,6 +2412,322 @@ async def mark_whatsapp_conversation_read(agency_id: int, lead_id: int) -> None:
     await get_pool().execute(
         "UPDATE whatsapp_conversations SET last_read_at = now() WHERE agency_id = $1 AND lead_id = $2",
         agency_id, lead_id,
+    )
+
+
+_INBOX_FILTERS = {"all", "unread", "open", "handoff", "closed", "follow_up", "mine"}
+
+
+async def list_whatsapp_inbox(
+    agency_id: int, *, q: str | None = None, filter: str = "all", limit: int = 50,
+    before_at=None, before_id: int | None = None, user_id: int | None = None,
+) -> list[dict]:
+    """One row per WhatsApp customer of THIS agency, newest activity first:
+    identity, last message preview, unread count, lead status, lifecycle and
+    latest TRP reference. Scoped by agency_id in SQL. Paged with a keyset
+    cursor (before_at + before_id = the last row already shown), so a page
+    costs the same however deep it is and nothing is skipped or repeated when
+    new messages arrive in between."""
+    if filter not in _INBOX_FILTERS:
+        filter = "all"
+    where, args = ["wc.agency_id = $1"], [agency_id]
+
+    def add(value) -> str:
+        args.append(value)
+        return f"${len(args)}"
+
+    if q and q.strip():
+        p = add(f"%{q.strip().lower()}%")
+        where.append(
+            f"(lower(COALESCE(wc.contact_name, l.name, '')) LIKE {p} OR wc.wa_id LIKE {p} "
+            f"OR lower(COALESCE(l.email, '')) LIKE {p} OR lower(COALESCE(ts.public_ref, '')) LIKE {p})"
+        )
+    if filter == "unread":
+        where.append("COALESCE(un.n, 0) > 0")
+    elif filter == "handoff":
+        where.append("wc.human_takeover")
+    elif filter == "open":
+        where.append("COALESCE(l.status, 'new') IN ('new', 'contacted', 'quoted') AND wc.lifecycle <> 'closed'")
+    elif filter == "closed":
+        where.append("(l.status IN ('booked', 'lost') OR wc.lifecycle = 'closed')")
+    elif filter == "follow_up":
+        where.append("wc.lifecycle IN ('follow_up_required', 'paused') AND COALESCE(l.status, 'new') NOT IN ('booked', 'lost')")
+    elif filter == "mine":
+        where.append(f"wc.assigned_user_id = {add(user_id)}")
+    if before_at is not None and before_id is not None:
+        pa, pi = add(before_at), add(before_id)
+        where.append(f"(COALESCE(lm.created_at, wc.last_inbound_at), wc.id) < ({pa}::timestamptz, {pi}::bigint)")
+    pl = add(max(1, min(limit, 100)))
+    rows = await get_pool().fetch(
+        f"""
+        SELECT wc.id, wc.lead_id, wc.wa_id, COALESCE(wc.contact_name, l.name) AS name, l.email,
+               COALESCE(l.status, 'new') AS lead_status, wc.human_takeover,
+               wc.lifecycle, wc.lifecycle_reason, wc.follow_up_due_at, wc.marketing_opt_out, wc.assigned_user_id,
+               wc.last_inbound_at,
+               lm.content AS last_content, lm.role AS last_role,
+               COALESCE(lm.created_at, wc.last_inbound_at) AS last_at,
+               COALESCE(un.n, 0) AS unread_count, ts.public_ref AS trip_ref
+        FROM whatsapp_conversations wc
+        LEFT JOIN leads l ON l.id = wc.lead_id
+        LEFT JOIN LATERAL (
+            SELECT content, role, created_at FROM messages m WHERE m.thread_id = wc.thread_id
+            ORDER BY created_at DESC, id DESC LIMIT 1
+        ) lm ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT count(*) AS n FROM messages m
+            WHERE m.thread_id = wc.thread_id AND m.role = 'user' AND m.created_at > wc.last_read_at
+        ) un ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT public_ref FROM trip_searches t
+            WHERE t.thread_id = wc.thread_id AND t.public_ref IS NOT NULL ORDER BY t.id DESC LIMIT 1
+        ) ts ON TRUE
+        WHERE {' AND '.join(where)}
+        ORDER BY COALESCE(lm.created_at, wc.last_inbound_at) DESC, wc.id DESC
+        LIMIT {pl}
+        """,
+        *args,
+    )
+    return [dict(r) for r in rows]
+
+
+_LIFECYCLES = {"active", "paused", "closed", "follow_up_required"}
+
+
+async def _log_conversation_event(conn, conversation_id: int, agency_id: int, kind: str, from_value, to_value, reason, actor: str) -> None:
+    await conn.execute(
+        "INSERT INTO whatsapp_conversation_events (conversation_id, agency_id, kind, from_value, to_value, reason, actor) "
+        "VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        conversation_id, agency_id, kind, from_value, to_value, reason, actor,
+    )
+
+
+async def set_whatsapp_lifecycle(
+    agency_id: int, conversation_id: int, state: str, *, reason: str, actor: str,
+    follow_up_delay_hours: int | None = None, intent: str | None = None,
+) -> bool:
+    """Moves a conversation to a lifecycle state and records why and who. Returns
+    False (and writes nothing) if it is already there or doesn't belong to the agency.
+    follow_up_required stamps a due time; it never sends anything by itself."""
+    if state not in _LIFECYCLES:
+        raise ValueError(f"unknown lifecycle: {state}")
+    async with get_pool().acquire() as conn:
+        async with conn.transaction():
+            current = await conn.fetchrow(
+                "SELECT lifecycle FROM whatsapp_conversations WHERE id = $1 AND agency_id = $2 FOR UPDATE",
+                conversation_id, agency_id,
+            )
+            if current is None or current["lifecycle"] == state:
+                if current is not None and intent:
+                    await conn.execute("UPDATE whatsapp_conversations SET last_intent = $2 WHERE id = $1", conversation_id, intent)
+                return False
+            await conn.execute(
+                """
+                UPDATE whatsapp_conversations
+                SET lifecycle = $2, lifecycle_reason = $3, lifecycle_at = now(),
+                    follow_up_due_at = CASE WHEN $2 = 'follow_up_required' THEN now() + make_interval(hours => $4) ELSE NULL END,
+                    last_intent = COALESCE($5, last_intent)
+                WHERE id = $1
+                """,
+                conversation_id, state, reason, follow_up_delay_hours or 24, intent,
+            )
+            await _log_conversation_event(conn, conversation_id, agency_id, "lifecycle", current["lifecycle"], state, reason, actor)
+    return True
+
+
+async def set_whatsapp_marketing_opt_out(agency_id: int, conversation_id: int, opted_out: bool, *, reason: str, actor: str) -> bool:
+    async with get_pool().acquire() as conn:
+        async with conn.transaction():
+            current = await conn.fetchrow(
+                "SELECT marketing_opt_out FROM whatsapp_conversations WHERE id = $1 AND agency_id = $2 FOR UPDATE",
+                conversation_id, agency_id,
+            )
+            if current is None or current["marketing_opt_out"] == opted_out:
+                return False
+            await conn.execute(
+                "UPDATE whatsapp_conversations SET marketing_opt_out = $2, "
+                "follow_up_due_at = CASE WHEN $2 THEN NULL ELSE follow_up_due_at END WHERE id = $1",
+                conversation_id, opted_out,
+            )
+            await _log_conversation_event(
+                conn, conversation_id, agency_id, "opt_out" if opted_out else "opt_in",
+                str(current["marketing_opt_out"]), str(opted_out), reason, actor,
+            )
+    return True
+
+
+async def assign_whatsapp_conversation(agency_id: int, conversation_id: int, user_id: int | None, *, actor: str) -> bool:
+    """Assigns to (or clears) a member of THIS agency. An id from another
+    agency can never be stored."""
+    async with get_pool().acquire() as conn:
+        async with conn.transaction():
+            current = await conn.fetchrow(
+                "SELECT assigned_user_id FROM whatsapp_conversations WHERE id = $1 AND agency_id = $2 FOR UPDATE",
+                conversation_id, agency_id,
+            )
+            if current is None:
+                return False
+            if user_id is not None and not await conn.fetchval(
+                "SELECT 1 FROM users WHERE id = $1 AND agency_id = $2", user_id, agency_id
+            ):
+                return False
+            await conn.execute("UPDATE whatsapp_conversations SET assigned_user_id = $2 WHERE id = $1", conversation_id, user_id)
+            await _log_conversation_event(
+                conn, conversation_id, agency_id, "assignment", str(current["assigned_user_id"]), str(user_id), None, actor,
+            )
+    return True
+
+
+async def list_whatsapp_conversation_events(agency_id: int, conversation_id: int, limit: int = 50) -> list[dict]:
+    rows = await get_pool().fetch(
+        "SELECT kind, from_value, to_value, reason, actor, created_at FROM whatsapp_conversation_events "
+        "WHERE conversation_id = $1 AND agency_id = $2 ORDER BY id DESC LIMIT $3",
+        conversation_id, agency_id, max(1, min(limit, 200)),
+    )
+    return [dict(r) for r in rows]
+
+
+async def record_whatsapp_outbound(wamid: str, phone_number_id: str, wa_id: str) -> None:
+    await get_pool().execute(
+        "INSERT INTO whatsapp_outbound (wamid, phone_number_id, wa_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        wamid, phone_number_id, wa_id,
+    )
+
+
+async def update_whatsapp_outbound_status(wamid: str, status: str) -> None:
+    """Furthest receipt wins (sent < delivered < read); a failure is not a receipt for the watermark."""
+    if status not in ("sent", "delivered", "read"):
+        return
+    await get_pool().execute(
+        """
+        UPDATE whatsapp_outbound SET status = $2
+        WHERE wamid = $1
+          AND (CASE $2 WHEN 'sent' THEN 1 WHEN 'delivered' THEN 2 ELSE 3 END)
+            > (CASE status WHEN 'sent' THEN 1 WHEN 'delivered' THEN 2 ELSE 3 END)
+        """,
+        wamid, status,
+    )
+
+
+async def whatsapp_receipt_watermarks(agency_id: int, wa_id: str) -> dict:
+    """When the customer's phone last confirmed receiving / reading what we sent. Receipts
+    are per message, but a read of a later message means the earlier ones were seen, so
+    everything sent at or before these times is delivered / read."""
+    row = await get_pool().fetchrow(
+        """
+        SELECT max(o.sent_at) FILTER (WHERE o.status IN ('delivered', 'read')) AS delivered_through,
+               max(o.sent_at) FILTER (WHERE o.status = 'read') AS read_through
+        FROM whatsapp_outbound o
+        JOIN agency_whatsapp_channels ch ON ch.phone_number_id = o.phone_number_id AND ch.agency_id = $1
+        WHERE o.wa_id = $2
+        """,
+        agency_id, wa_id,
+    )
+    return {"delivered_through": row["delivered_through"], "read_through": row["read_through"]}
+
+
+async def get_whatsapp_inbox_profile(agency_id: int, conversation_id: int) -> dict | None:
+    """Everything the agency knows about this customer, for the profile tab."""
+    pool = get_pool()
+    row = await pool.fetchrow(
+        """
+        SELECT wc.id, wc.wa_id, wc.thread_id, wc.created_at AS first_contact_at, wc.last_inbound_at, wc.language,
+               wc.marketing_opt_out, wc.assigned_user_id, COALESCE(wc.contact_name, l.name) AS name, l.email, l.phone,
+               l.source, l.created_at AS lead_since, COALESCE(l.status, 'new') AS lead_status, l.notes,
+               u.full_name AS assigned_to
+        FROM whatsapp_conversations wc
+        LEFT JOIN leads l ON l.id = wc.lead_id
+        LEFT JOIN users u ON u.id = wc.assigned_user_id
+        WHERE wc.id = $1 AND wc.agency_id = $2
+        """,
+        conversation_id, agency_id,
+    )
+    if row is None:
+        return None
+    out = dict(row)
+    counts = await pool.fetchrow(
+        "SELECT count(*) FILTER (WHERE role = 'user') AS from_customer, count(*) FILTER (WHERE role = 'assistant') AS to_customer "
+        "FROM messages WHERE thread_id = $1",
+        out["thread_id"],
+    )
+    out.update(dict(counts))
+    refs = await pool.fetch(
+        "SELECT public_ref, trip_request->>'destination' AS destination FROM trip_searches "
+        "WHERE thread_id = $1 AND public_ref IS NOT NULL ORDER BY id DESC LIMIT 6",
+        out["thread_id"],
+    )
+    out["trips"] = [dict(r) for r in refs]
+    out.pop("thread_id")
+    return out
+
+
+async def record_whatsapp_message_status(agency_id: int, wamid: str, status: str, error: str | None = None) -> None:
+    """Keeps the furthest-along status for a sent message (a late 'sent' never
+    overwrites 'read'); 'failed' always wins."""
+    if status not in ("sent", "delivered", "read", "failed"):
+        return
+    await get_pool().execute(
+        """
+        INSERT INTO whatsapp_message_status (wamid, agency_id, status, error) VALUES ($1, $2, $3, $4)
+        ON CONFLICT (wamid) DO UPDATE SET status = EXCLUDED.status, error = EXCLUDED.error, updated_at = now()
+        WHERE whatsapp_message_status.agency_id = EXCLUDED.agency_id
+          AND (CASE EXCLUDED.status WHEN 'sent' THEN 1 WHEN 'delivered' THEN 2 WHEN 'read' THEN 3 ELSE 4 END)
+            > (CASE whatsapp_message_status.status WHEN 'sent' THEN 1 WHEN 'delivered' THEN 2 WHEN 'read' THEN 3 ELSE 4 END)
+        """,
+        wamid, agency_id, status, error[:300] if error else None,
+    )
+
+
+async def get_whatsapp_inbox_conversation(agency_id: int, conversation_id: int) -> dict | None:
+    row = await get_pool().fetchrow(
+        """
+        SELECT wc.id, wc.lead_id, wc.wa_id, wc.thread_id, COALESCE(wc.contact_name, l.name) AS name, l.email,
+               COALESCE(l.status, 'new') AS lead_status, wc.human_takeover, wc.last_inbound_at,
+               wc.lifecycle, wc.lifecycle_reason, wc.follow_up_due_at, wc.marketing_opt_out, wc.assigned_user_id
+        FROM whatsapp_conversations wc LEFT JOIN leads l ON l.id = wc.lead_id
+        WHERE wc.id = $1 AND wc.agency_id = $2
+        """,
+        conversation_id, agency_id,
+    )
+    return dict(row) if row else None
+
+
+async def list_whatsapp_inbox_messages(thread_id, *, before_id: int | None = None, limit: int = 40) -> tuple[list[dict], bool]:
+    """The newest `limit` messages (older ones via before_id), oldest first,
+    plus whether more exist — a long history is never downloaded in one go."""
+    limit = max(1, min(limit, 100))
+    rows = await get_pool().fetch(
+        """
+        SELECT m.id, m.role, m.content, m.metadata, m.created_at, st.status AS delivery_status, st.error AS delivery_error
+        FROM messages m LEFT JOIN whatsapp_message_status st ON st.wamid = m.metadata->>'wamid'
+        WHERE m.thread_id = $1 AND m.role IN ('user', 'assistant') AND ($2::bigint IS NULL OR m.id < $2)
+        ORDER BY m.id DESC LIMIT $3
+        """,
+        thread_id, before_id, limit + 1,
+    )
+    has_more = len(rows) > limit
+    return [dict(r) for r in reversed(rows[:limit])], has_more
+
+
+async def list_whatsapp_inbox_link_messages(thread_id, limit: int = 300) -> list[dict]:
+    """The assistant messages of a conversation that carry a link or a file, newest
+    first — the raw material for the inbox's "Files & links" tab, so it covers the
+    whole history without the browser downloading it."""
+    rows = await get_pool().fetch(
+        """
+        SELECT id, content, metadata, created_at FROM messages
+        WHERE thread_id = $1 AND role = 'assistant'
+          AND (content LIKE '%http://%' OR content LIKE '%https://%' OR metadata ? 'proposal_pdf_url')
+        ORDER BY id DESC LIMIT $2
+        """,
+        thread_id, limit,
+    )
+    return [dict(r) for r in rows]
+
+
+async def mark_whatsapp_inbox_read(agency_id: int, conversation_id: int) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET last_read_at = now() WHERE id = $1 AND agency_id = $2",
+        conversation_id, agency_id,
     )
 
 
@@ -2369,6 +2765,121 @@ async def set_whatsapp_conversation_email_gate(conversation_id: int, *, awaiting
         """,
         awaiting, pending_message, conversation_id,
     )
+
+
+async def set_whatsapp_conversation_handoff(conversation_id: int, summary: dict, reason: str) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET handoff_summary = $2::jsonb, handoff_reason = $3 WHERE id = $1",
+        conversation_id, summary, reason,
+    )
+
+
+async def record_whatsapp_turn_outcome(conversation_id: int, *, failed: bool) -> int:
+    """Counts consecutive failed AI turns (reset by any success) and returns
+    the new count."""
+    row = await get_pool().fetchrow(
+        "UPDATE whatsapp_conversations SET failure_count = CASE WHEN $2 THEN failure_count + 1 ELSE 0 END "
+        "WHERE id = $1 RETURNING failure_count",
+        conversation_id, failed,
+    )
+    return int(row["failure_count"]) if row else 0
+
+
+async def set_whatsapp_conversation_language(conversation_id: int, language: str) -> None:
+    await get_pool().execute("UPDATE whatsapp_conversations SET language = $2 WHERE id = $1", conversation_id, "ar" if language == "ar" else "en")
+
+
+async def set_whatsapp_booking_draft(conversation_id: int, *, stage: str | None, sealed_draft: str | None) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET booking_stage = $2, booking_draft = $3, "
+        "booking_stage_at = CASE WHEN $2::text IS NULL THEN NULL ELSE now() END WHERE id = $1",
+        conversation_id, stage, sealed_draft,
+    )
+
+
+async def get_whatsapp_booking_draft(conversation_id: int) -> str | None:
+    return await get_pool().fetchval("SELECT booking_draft FROM whatsapp_conversations WHERE id = $1", conversation_id)
+
+
+async def enqueue_whatsapp_inbox(message_id: str, payload: dict) -> bool:
+    """Saves an inbound message; True only the first time this id is seen
+    (a duplicate delivery returns False and must not be processed again)."""
+    row = await get_pool().fetchrow(
+        "INSERT INTO whatsapp_inbox (message_id, payload) VALUES ($1, $2::jsonb) ON CONFLICT DO NOTHING RETURNING message_id",
+        message_id, payload,
+    )
+    return row is not None
+
+
+async def begin_whatsapp_inbox(message_id: str) -> bool:
+    """Called when processing actually starts (after the conversation lock is
+    held): False when it is already finished or has used its attempts, so a
+    replay of a message that completed in the meantime is skipped."""
+    row = await get_pool().fetchrow(
+        "UPDATE whatsapp_inbox SET status = 'processing', attempts = attempts + 1, updated_at = now() "
+        "WHERE message_id = $1 AND status IN ('pending', 'processing') AND attempts < 3 RETURNING message_id",
+        message_id,
+    )
+    return row is not None
+
+
+async def finish_whatsapp_inbox(message_id: str, *, error: str | None = None) -> None:
+    await get_pool().execute(
+        "UPDATE whatsapp_inbox SET status = CASE WHEN $2::text IS NULL THEN 'done' WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END, "
+        "last_error = $2, updated_at = now() WHERE message_id = $1",
+        message_id, error[:500] if error else None,
+    )
+
+
+async def claim_stale_whatsapp_inbox(*, stale_seconds: int = 300, max_age_minutes: int = 30, limit: int = 20) -> list[dict]:
+    """Unfinished messages to replay: still pending, or 'processing' for so
+    long the worker must have died. Rows older than max_age_minutes are
+    marked failed instead — answering a customer half an hour late is worse
+    than saying nothing. FOR UPDATE SKIP LOCKED lets several instances share
+    the work without taking the same message."""
+    pool = get_pool()
+    await pool.execute(
+        "UPDATE whatsapp_inbox SET status = 'failed', last_error = coalesce(last_error, 'expired before it could be processed') "
+        "WHERE status IN ('pending', 'processing') AND created_at < now() - ($1 || ' minutes')::interval",
+        str(max_age_minutes),
+    )
+    rows = await pool.fetch(
+        """
+        WITH picked AS (
+            SELECT message_id FROM whatsapp_inbox
+            WHERE attempts < 3 AND (
+                (status = 'pending' AND created_at < now() - interval '60 seconds')
+                OR (status = 'processing' AND updated_at < now() - ($1 || ' seconds')::interval)
+            )
+            ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED
+        )
+        UPDATE whatsapp_inbox i SET status = 'processing', updated_at = now()
+        FROM picked WHERE i.message_id = picked.message_id
+        RETURNING i.message_id, i.payload
+        """,
+        str(stale_seconds), limit,
+    )
+    return [{"message_id": r["message_id"], **dict(r["payload"])} for r in rows]
+
+
+async def purge_old_whatsapp_inbox(days: int = 7) -> None:
+    await get_pool().execute("DELETE FROM whatsapp_inbox WHERE status IN ('done', 'failed') AND updated_at < now() - ($1 || ' days')::interval", str(days))
+
+
+async def claim_whatsapp_message(message_id: str) -> bool:
+    """True the first time a WhatsApp message id is seen, False for every
+    redelivery — the INSERT is atomic, so two simultaneous deliveries can't
+    both win."""
+    import random
+
+    pool = get_pool()
+    row = await pool.fetchrow(
+        "INSERT INTO whatsapp_processed_messages (message_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING message_id",
+        message_id,
+    )
+    if random.random() < 0.01:  # keep the table small without a scheduler
+        await pool.execute("DELETE FROM whatsapp_processed_messages WHERE created_at < now() - interval '7 days'")
+    return row is not None
 
 
 async def set_whatsapp_conversation_style_stage(conversation_id: int, stage: str | None) -> None:
@@ -3390,12 +3901,19 @@ async def get_primary_payment_gateway() -> str:
     registration required to accept real payments; Stripe needs one) until
     an admin explicitly sets it otherwise. See routers/agency.py's
     _with_checkout_url, the single place this actually branches."""
-    return await get_platform_setting(_PRIMARY_PAYMENT_GATEWAY_KEY, default="paddle")
+    stored = await get_platform_setting(_PRIMARY_PAYMENT_GATEWAY_KEY, default="paddle")
+    from app.config import settings
+
+    return stored if (stored == "paddle" or settings.allow_stripe) else "paddle"
 
 
 async def set_primary_payment_gateway(gateway: str, *, updated_by: int) -> str:
+    from app.config import settings
+
     if gateway not in PAYMENT_GATEWAYS:
         raise ValueError(f"Unknown payment gateway: {gateway}")
+    if gateway == "stripe" and not settings.allow_stripe:
+        raise ValueError("Stripe is disabled — Paddle is the only payment gateway (set ALLOW_STRIPE to change that).")
     return await set_platform_setting(_PRIMARY_PAYMENT_GATEWAY_KEY, gateway, updated_by=updated_by)
 
 

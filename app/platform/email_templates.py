@@ -862,6 +862,47 @@ def password_changed_html(name: str, *, when: str) -> str:
 
 # --- platform-team notifications ------------------------------------------------
 
+def handoff_html(summary: dict, agency: dict, *, dashboard_url: str | None = None) -> str:
+    """To the agency — a WhatsApp conversation was passed to a person, with
+    everything needed to pick it up without scrolling back."""
+    c, t = summary["customer"], summary["trip"]
+    rows = [_detail_row("Customer", _esc(c.get("name") or "Unknown")), _detail_row("WhatsApp", _esc(c.get("phone") or ""))]
+    if c.get("email"):
+        rows.append(_detail_row("Email", _mailto(c["email"])))
+    if t.get("destination"):
+        route = f"{_esc(t.get('origin') or '?')} &rarr; {_esc(t['destination'])}"
+        rows.append(_detail_row(f"Trip {t.get('reference') or ''}".strip(), f"{route}<br>{_esc(t.get('dates') or 'dates not set')}" + (f" &middot; {_esc(t['travellers'])}" if t.get("travellers") else "")))
+    for key, label in (("flight", "Flight"), ("hotel", "Hotel"), ("version", "Version")):
+        if t.get(key):
+            rows.append(_detail_row(label, _esc(t[key])))
+    if summary.get("open_question"):
+        rows.append(_detail_row("Waiting on", _esc(summary["open_question"])))
+    checks = "".join(_callout(_esc(n), "warn") for n in t.get("check") or [])
+    recent = "".join(
+        f'<div style="margin:0 0 6px 0;font:400 13px/1.55 {_SANS};color:{_INK if m["role"] == "user" else _MUTED};">'
+        f'<strong>{"Customer" if m["role"] == "user" else "Assistant"}:</strong> {_esc(m["text"])}</div>'
+        for m in (summary.get("recent_messages") or [])[-6:]
+    )
+    actions = []
+    if dashboard_url:
+        actions.append(_button("Open the conversation", dashboard_url))
+    wa = _wa_link(c.get("phone") or "")
+    if wa:
+        actions.append(_button("WhatsApp the customer", wa, variant="secondary"))
+    body = (
+        _hero("Needs a person", f"{_esc(c.get('name') or 'A customer')} needs you", _esc(summary["why"]))
+        + _callout(f"<strong>Next step:</strong> {_esc(summary['recommended_action'])}", "info")
+        + _card(rows)
+        + checks
+        + (f'<div style="margin:18px 0 8px 0;font:700 11px {_SANS};letter-spacing:1.4px;text-transform:uppercase;color:{_SOFT};">Latest messages</div>{recent}' if recent else "")
+        + (_buttons(*actions) if actions else "")
+    )
+    return _wrap(
+        f"{c.get('name') or 'A customer'} needs a person", body, tag="Handoff",
+        preheader=summary["why"], reason=_AGENCY_REASON,
+    )
+
+
 def refund_requested_admin_html(request: dict, agency: dict, *, large: bool = False) -> str:
     """To the platform team — a new refund request needs a decision.
     `large` (see notifications._LARGE_REFUND_THRESHOLD_CENTS) just adds a

@@ -28,7 +28,7 @@ import PhoneInput from "@/components/ui/PhoneInput";
 import { isValidPhone } from "@/lib/leadInfo";
 import { toast } from "@/components/ui/toast";
 import { LEAD_STATUSES, LEAD_STATUS_META, LeadStatusBadge } from "@/components/dashboard/status";
-import { agencyApi, type Lead, type LeadDetail, type LeadPlan, type LeadStatus, type TripProposal, type WhatsAppMessage } from "@/lib/b2bApi";
+import { agencyApi, type HandoffSummary, type Lead, type LeadDetail, type LeadPlan, type LeadStatus, type TripProposal, type WhatsAppMessage } from "@/lib/b2bApi";
 import { useApi, useMutation } from "@/lib/useApi";
 import { formatDate, formatMoney, formatPrice } from "@/lib/format";
 import { useWhatsAppRealtime } from "@/lib/whatsappRealtime";
@@ -413,6 +413,7 @@ function WhatsAppConversationSection({
   const proposalsMutation = useMutation(agencyApi.generateLeadProposals);
   const sendProposalMutation = useMutation(agencyApi.sendLeadProposal);
   const sendAllProposalsMutation = useMutation(agencyApi.sendAllLeadProposals);
+  const [chatOpened, setChatOpened] = useState(false);
   const [draft, setDraft] = useState("");
   const [waTab, setWaTab] = useState<"chat" | "links">("chat");
   const links = useMemo(() => extractConversationLinks(data?.messages ?? []), [data?.messages]);
@@ -515,6 +516,22 @@ function WhatsAppConversationSection({
     toast.success(`Sent all ${proposals.length} options as links to the traveller.`);
   }
 
+  // A conversation with nothing in it has nothing to show: keep one slim row instead of the whole
+  // chat window, and open the window on demand (or as soon as a message arrives).
+  if (data && data.messages.length === 0 && !chatOpened) {
+    return (
+      <section aria-label="WhatsApp" className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-border px-3 py-2 text-xs text-muted">
+        <span className="flex items-center gap-2">
+          <MessageCircle className="h-4 w-4 text-success" aria-hidden />
+          No WhatsApp messages yet
+        </span>
+        <Button size="sm" variant="ghost" onClick={() => setChatOpened(true)}>
+          Start chat
+        </Button>
+      </section>
+    );
+  }
+
   return (
     <section aria-labelledby="lead-whatsapp" className="space-y-3">
       <div className="flex items-start justify-between gap-2">
@@ -560,6 +577,7 @@ function WhatsAppConversationSection({
         <Skeleton className="h-32 w-full rounded-xl" />
       ) : (
         <>
+          {data.handoff_summary && <HandoffCard summary={data.handoff_summary} />}
           <div className="flex gap-1 text-xs">
             <button
               type="button"
@@ -1041,7 +1059,7 @@ function NotesEditor({
   );
 }
 
-function PlanCard({ plan }: { plan: LeadPlan }) {
+export function PlanCard({ plan }: { plan: LeadPlan }) {
   const tr = plan.trip_request;
   const dates = tripDateRange(tr?.start_date, tr?.end_date);
   const duration = tr?.duration_days ? `${tr.duration_days} day${tr.duration_days === 1 ? "" : "s"}` : null;
@@ -1119,6 +1137,30 @@ function DrawerSkeleton() {
         <Skeleton className="h-36 w-full rounded-xl" />
       </div>
       <Skeleton className="h-44 w-full rounded-2xl" />
+    </div>
+  );
+}
+
+
+/** The summary written when the AI passed this conversation to a person —
+ * why, what to do next, the trip, and what the customer was last asked. */
+function HandoffCard({ summary }: { summary: HandoffSummary }) {
+  const t = summary.trip;
+  const line = [t.reference, t.origin && t.destination ? `${t.origin} → ${t.destination}` : t.destination, t.dates, t.travellers]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <div className="rounded-xl border border-brand/25 bg-brand/5 p-3 text-xs">
+      <p className="font-semibold text-brand">Handed to you · {summary.why}</p>
+      <p className="mt-1 text-foreground"><span className="font-semibold">Next step:</span> {summary.recommended_action}</p>
+      {line && <p className="mt-2 text-foreground"><span className="font-semibold">Trip:</span> {line}</p>}
+      {t.flight && <p className="text-muted">Flight: {t.flight}</p>}
+      {t.hotel && <p className="text-muted">Hotel: {t.hotel}</p>}
+      {t.version && <p className="text-muted">Version: {t.version}</p>}
+      {t.check.map((n) => (
+        <p key={n} className="mt-1 rounded-md bg-warning/10 px-2 py-1 text-foreground">⚠ {n}</p>
+      ))}
+      {summary.open_question && <p className="mt-2 italic text-muted">Customer was asked: “{summary.open_question}”</p>}
     </div>
   );
 }

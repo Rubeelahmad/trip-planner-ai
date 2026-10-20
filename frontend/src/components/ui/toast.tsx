@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import clsx from "clsx";
 import { AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 
@@ -9,6 +10,9 @@ interface ToastItem {
   id: number;
   tone: ToastTone;
   message: string;
+  /** Optional bold first line and a destination the toast opens when clicked. */
+  title?: string;
+  href?: string;
 }
 
 type Listener = (items: ToastItem[]) => void;
@@ -21,9 +25,9 @@ function emit() {
   for (const l of listeners) l(items);
 }
 
-function push(tone: ToastTone, message: string) {
+function push(tone: ToastTone, message: string, extra?: { title?: string; href?: string }) {
   const id = nextId++;
-  items = [...items, { id, tone, message }].slice(-4);
+  items = [...items, { id, tone, message, ...extra }].slice(-4);
   emit();
   setTimeout(() => dismiss(id), tone === "error" ? 6000 : 3500);
 }
@@ -38,7 +42,7 @@ function dismiss(id: number) {
 export const toast = {
   success: (message: string) => push("success", message),
   error: (message: string) => push("error", message),
-  info: (message: string) => push("info", message),
+  info: (message: string, extra?: { title?: string; href?: string }) => push("info", message, extra),
 };
 
 export function Toaster() {
@@ -74,7 +78,17 @@ export function Toaster() {
                 t.tone === "info" && "text-brand"
               )}
             />
-            <span className="flex-1">{t.message}</span>
+            {t.href ? (
+              <Link href={t.href} onClick={() => dismiss(t.id)} className="min-w-0 flex-1">
+                {t.title && <span className="block truncate font-semibold">{t.title}</span>}
+                <span className="line-clamp-2 break-words">{t.message}</span>
+              </Link>
+            ) : (
+              <span className="flex-1">
+                {t.title && <span className="block font-semibold">{t.title}</span>}
+                {t.message}
+              </span>
+            )}
             <button onClick={() => dismiss(t.id)} aria-label="Dismiss" className="text-muted hover:text-foreground">
               <X className="h-3.5 w-3.5" />
             </button>

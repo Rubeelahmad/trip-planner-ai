@@ -5,12 +5,15 @@ to Postgres. Both the streaming and non-streaming API routes call this.
 """
 import asyncio
 import logging
+import sys
 from typing import Any, AsyncIterator
 
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
-from app.agents.graph import get_graph
+from app.agents.errors import describe
+from app.platform import cache
+from app.agents.graph import get_graph, reset_thread_state
 from app.agents.state import new_state
 from app.config import settings
 from app.db import repository
@@ -20,6 +23,24 @@ from app.platform import repo as platform_repo
 from app.tools.ip_geolocation import display_label, locate_ip
 
 logger = logging.getLogger("trip_planner.runner")
+
+_RESET_REPLY = {
+    "en": "I had to restart our planning session because it got out of sync — your earlier messages are still saved. "
+          "Tell me about the trip you'd like to plan and we'll pick up from there. 😊",
+    "ar": "اضطررت إلى إعادة بدء جلسة التخطيط لأنها فقدت التزامن — رسائلك السابقة محفوظة. "
+          "أخبرني عن الرحلة التي تريد تخطيطها وسنكمل من هناك.",
+}
+
+
+def _is_corrupt_checkpoint(exc: BaseException) -> bool:
+    """A LangGraph checkpoint holding conflicting queued writes ("Can
+    receive only one value per step") fails EVERY later read or resume of
+    that thread forever — retrying can never succeed, only resetting the
+    thread's saved state can."""
+    from langgraph.errors import InvalidUpdateError
+
+    return isinstance(exc, InvalidUpdateError)
+
 
 _FALLBACK_ERROR_REPLY = {
     "en": "Something went wrong while planning your trip. Please try again in a moment.",
@@ -60,6 +81,14 @@ async def _record_event_best_effort(event_type: str, *, internal: bool = False, 
 # need a Postgres advisory lock instead; noted as a scaling follow-up.
 _thread_locks: dict[str, asyncio.Lock] = {}
 _thread_locks_guard = asyncio.Lock()
+_ai_semaphore: asyncio.Semaphore | None = None
+
+
+def _ai_slots() -> asyncio.Semaphore:
+    global _ai_semaphore
+    if _ai_semaphore is None:
+        _ai_semaphore = asyncio.Semaphore(max(1, settings.max_concurrent_ai_turns))
+    return _ai_semaphore
 
 
 async def _get_thread_lock(thread_id: str) -> asyncio.Lock:
@@ -113,14 +142,17 @@ async def astream_turn(
     skip_user_message_record: bool = False,
     internal: bool = False,
 ) -> AsyncIterator[dict]:
-    lock = await _get_thread_lock(thread_id)
-    async with lock:
-        async for event in _astream_turn_locked(
-            thread_id, message=message, resume_value=resume_value,
-            agency_id=agency_id, visitor_id=visitor_id, client_ip=client_ip, language=language,
-            skip_user_message_record=skip_user_message_record, internal=internal,
-        ):
-            yield event
+    # One turn per conversation at a time ACROSS instances (Redis lock, with an
+    # in-process fallback), and a cap on how many turns run at once in this
+    # process so a burst queues instead of hitting the model provider's limit.
+    async with cache.distributed_lock(f"thread:{thread_id}", ttl=300, wait=120):
+        async with _ai_slots():
+            async for event in _astream_turn_locked(
+                thread_id, message=message, resume_value=resume_value,
+                agency_id=agency_id, visitor_id=visitor_id, client_ip=client_ip, language=language,
+                skip_user_message_record=skip_user_message_record, internal=internal,
+            ):
+                yield event
 
 
 async def _astream_turn_locked(
@@ -159,7 +191,19 @@ async def _astream_turn_locked(
     config = {"configurable": {"thread_id": thread_id}}
     lang = language if language in ("en", "ar") else "en"
 
-    snapshot_before = await graph.aget_state(config)
+    try:
+        snapshot_before = await graph.aget_state(config)
+    except Exception as exc:  # noqa: BLE001
+        if not _is_corrupt_checkpoint(exc):
+            raise
+        logger.error("thread %s has a corrupt checkpoint — resetting its planner state", thread_id, exc_info=True)
+        await reset_thread_state(thread_id)
+        if resume_value is not None:
+            # A tap/answer meant for a pending step that no longer exists.
+            await repository.add_message(thread_id, "assistant", _RESET_REPLY[lang])
+            yield {"type": "final", "status": "completed", "reply": _RESET_REPLY[lang], "blocked": False}
+            return
+        snapshot_before = await graph.aget_state(config)  # now a clean, empty thread
     prior_values = snapshot_before.values or {}
     is_new_thread = not prior_values
     search_id: int | None = prior_values.get("trip_search_id")
@@ -218,7 +262,7 @@ async def _astream_turn_locked(
                         return
                     credits_charged = cost
 
-                search_id = await repository.create_trip_search(thread_id, f"Revise: {safe_text}"[:2000])
+                search_id = await repository.create_trip_search(thread_id, f"Revise: {safe_text}"[:2000], parent_search_id=search_id)
                 # Picked up by approval.py's revise branch and threaded
                 # into the graph state as the new trip_search_id — not a
                 # real decision field, so it's inert for any caller (e.g.
@@ -231,7 +275,15 @@ async def _astream_turn_locked(
         else:
             await repository.add_message(thread_id, "user", _display_text_for_resume(resume_value))
 
-        graph_input = Command(resume=resume_value, update={"language": lang})
+        # Language is applied as its OWN saved step, and only when it
+        # changed. Passing it as Command(update=...) queued a pending
+        # write that, if this run then failed part-way (an LLM rate limit,
+        # a provider timeout), stayed in the checkpoint — the next resume
+        # queued a second write to the same key and the thread broke for
+        # good ("Can receive only one value per step").
+        if prior_values.get("language") != lang:
+            await graph.aupdate_state(config, {"language": lang})
+        graph_input = Command(resume=resume_value)
     else:
         stripped = (message or "").strip()
         guardrail = check_input(stripped)
@@ -298,7 +350,10 @@ async def _astream_turn_locked(
             except Exception:  # noqa: BLE001
                 logger.info("IP geolocation lookup raised unexpectedly; continuing without an origin hint", exc_info=True)
 
-            seed = new_state(thread_id, client_location_hint=location_hint, language=lang)
+            seed = new_state(
+                thread_id, client_location_hint=location_hint, language=lang,
+                strict_inputs=bool(visitor_id and visitor_id.startswith("wa-")),  # WhatsApp: ask, never guess
+            )
             seed["trip_search_id"] = search_id
             seed["messages"] = [HumanMessage(content=stripped)]
             graph_input = seed
@@ -319,6 +374,8 @@ async def _astream_turn_locked(
                 "output_retries": 0,
                 "guardrail_notes": [],
                 "language": lang,
+                # WhatsApp threads that began before this existed get it too.
+                **({"strict_inputs": True} if visitor_id and visitor_id.startswith("wa-") else {}),
             }
 
     try:
@@ -329,6 +386,15 @@ async def _astream_turn_locked(
                 yield {"type": "step", "node": node_name}
     except Exception:  # noqa: BLE001 - a single failed turn must not crash the API
         logger.exception("graph execution failed for thread_id=%s", thread_id)
+        failed_exc = sys.exc_info()[1]
+        error_reply = _FALLBACK_ERROR_REPLY[lang]
+        if failed_exc is not None:
+            error_reply, _cid, _info = describe(failed_exc, lang)
+            if _is_corrupt_checkpoint(failed_exc):
+                try:
+                    await reset_thread_state(thread_id)
+                except Exception:  # noqa: BLE001
+                    logger.exception("could not reset corrupt thread %s", thread_id)
         if credits_charged and agency_id is not None:
             try:
                 await platform_repo.adjust_credits(
@@ -336,11 +402,11 @@ async def _astream_turn_locked(
                 )
             except Exception:  # noqa: BLE001
                 logger.exception("failed to refund credits for search_id=%s", search_id)
-        await repository.add_message(thread_id, "assistant", _FALLBACK_ERROR_REPLY[lang])
+        await repository.add_message(thread_id, "assistant", error_reply)
         if search_id is not None:
             await repository.update_trip_search(search_id, status="failed")
         await repository.touch_thread(thread_id)
-        yield {"type": "final", "status": "completed", "reply": _FALLBACK_ERROR_REPLY[lang], "error": True}
+        yield {"type": "final", "status": "completed", "reply": error_reply, "error": True}
         return
 
     snapshot = await graph.aget_state(config)
@@ -367,6 +433,12 @@ async def _astream_turn_locked(
             )
         await repository.touch_thread(thread_id, title=title)
         if payload.get("type") == "approval" and search_id is not None:
+            try:
+                from app.platform import trip_versions
+
+                await repository.record_trip_version(search_id, trip_versions.build_snapshot(values))
+            except Exception:  # noqa: BLE001 — versioning must never break the reply
+                logger.exception("could not record trip version for search_id=%s", search_id)
             trip = values.get("trip_request") or {}
             await _record_event_best_effort(
                 "plan_generated", agency_id=agency_id, thread_id=thread_id, visitor_id=visitor_id, internal=internal,

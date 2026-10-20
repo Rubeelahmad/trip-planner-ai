@@ -816,12 +816,109 @@ export interface WhatsAppMessage {
   content: string;
   metadata: { sent_by?: "agent"; agent_user_id?: number; proposal_pdf_url?: string } & Record<string, unknown>;
   created_at: string;
+  /** Meta's receipt for a message an agent sent (the AI's own replies carry none). */
+  delivery_status?: "sent" | "delivered" | "read" | "failed" | null;
+  delivery_error?: string | null;
+}
+
+/** What an agent needs when a conversation is handed from the AI to a person
+ * (built server-side by app/platform/handoff.py). */
+export interface HandoffSummary {
+  reason: string;
+  why: string;
+  recommended_action: string;
+  customer: { name: string | null; phone: string | null; email: string | null };
+  trip: {
+    reference: string | null; origin: string | null; destination: string | null; dates: string | null;
+    travellers: string | null; budget: number | null; flight: string | null; hotel: string | null;
+    version: string | null; check: string[];
+  };
+  open_question: string | null;
+  failures_in_a_row: number;
+  generated_at: string;
+}
+
+export interface WhatsAppInboxItem {
+  id: number;
+  lead_id: number | null;
+  wa_id: string;
+  name: string | null;
+  email: string | null;
+  lead_status: LeadStatus;
+  human_takeover: boolean;
+  lifecycle: WhatsAppLifecycle;
+  lifecycle_reason: string | null;
+  follow_up_due_at: string | null;
+  marketing_opt_out: boolean;
+  assigned_user_id: number | null;
+  /** When the customer last wrote: the nearest thing to "last seen" WhatsApp gives a business. */
+  last_inbound_at: string;
+  last_content: string | null;
+  last_role: "user" | "assistant" | "system" | null;
+  last_at: string;
+  unread_count: number;
+  trip_ref: string | null;
+}
+
+export type WhatsAppInboxFilter = "all" | "unread" | "open" | "handoff" | "closed" | "follow_up" | "mine";
+export interface WhatsAppInboxProfile {
+  id: number;
+  wa_id: string;
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  source: string | null;
+  lead_status: LeadStatus;
+  notes: string | null;
+  language: "en" | "ar";
+  first_contact_at: string;
+  last_inbound_at: string;
+  lead_since: string | null;
+  marketing_opt_out: boolean;
+  assigned_user_id: number | null;
+  assigned_to: string | null;
+  from_customer: number;
+  to_customer: number;
+  trips: { public_ref: string; destination: string | null }[];
+}
+
+export interface WhatsAppFileLink {
+  url: string;
+  label: string;
+  created_at: string;
+  is_pdf: boolean;
+}
+export type WhatsAppLifecycle = "active" | "paused" | "closed" | "follow_up_required";
+export interface WhatsAppConversationEvent {
+  kind: "lifecycle" | "opt_out" | "opt_in" | "assignment";
+  from_value: string | null;
+  to_value: string | null;
+  reason: string | null;
+  actor: string;
+  created_at: string;
+}
+
+export interface WhatsAppInboxPage {
+  conversation: Omit<WhatsAppInboxItem, "last_content" | "last_role" | "last_at" | "unread_count" | "trip_ref"> & { last_inbound_at: string };
+  messages: WhatsAppMessage[];
+  has_more: boolean;
+  /** Minutes without an agent reply after which the AI takes the chat back. */
+  ai_resume_minutes: number;
+  /** Everything we sent at or before these times reached / was read on the customer's phone. */
+  delivered_through: string | null;
+  read_through: string | null;
+  /** WhatsApp allows free-form messages only within 24 hours of the customer's last message. */
+  window_open: boolean;
+  window_closes_at: string | null;
+  template_configured: boolean;
 }
 
 export interface WhatsAppConversation {
   wa_id: string;
   contact_name: string | null;
   human_takeover: boolean;
+  /** Present while a person has the conversation after a handoff. */
+  handoff_summary?: HandoffSummary | null;
   /** When the traveller's last inbound message arrived — WhatsApp's Cloud
    * API has no real presence/typing signal for the business side to read,
    * so this is the best available proxy for "how recently active". */
@@ -845,6 +942,10 @@ export interface WhatsAppChannel {
   display_phone_number: string | null;
   is_active: boolean;
   has_app_secret: boolean;
+  /** The approved template used to start a chat or reopen one after 24 hours. */
+  outreach_template_name: string | null;
+  outreach_template_lang: string;
+  outreach_template_body: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1314,6 +1415,23 @@ export const agencyApi = {
     id: number,
     body: { status?: LeadStatus; notes?: string; phone?: string; booking_value_cents?: number; booking_currency?: string }
   ) => authJson<LeadDetail>(`/api/agency/leads/${id}`, { method: "PATCH", body: json(body) }),
+  whatsappInbox: (p: { q?: string; filter?: WhatsAppInboxFilter; limit?: number; before_at?: string; before_id?: number } = {}) =>
+    authJson<{ conversations: WhatsAppInboxItem[]; has_more: boolean }>(`/api/agency/whatsapp/inbox${qs(p)}`),
+  whatsappInboxMessages: (id: number, p: { before_id?: number; limit?: number } = {}) =>
+    authJson<WhatsAppInboxPage>(`/api/agency/whatsapp/inbox/${id}/messages${qs(p)}`),
+  whatsappInboxSetLifecycle: (id: number, state: WhatsAppLifecycle, reason?: string) =>
+    authJson<WhatsAppInboxPage["conversation"]>(`/api/agency/whatsapp/inbox/${id}/lifecycle`, { method: "POST", body: json({ state, reason }) }),
+  whatsappInboxAssign: (id: number, assignToMe: boolean) =>
+    authJson<WhatsAppInboxPage["conversation"]>(`/api/agency/whatsapp/inbox/${id}/assign`, { method: "POST", body: json({ assign_to_me: assignToMe }) }),
+  whatsappInboxStart: (body: { lead_id: number } | { phone: string; name?: string }) =>
+    authJson<{ conversation_id: number; lead_id: number }>("/api/agency/whatsapp/inbox/start", { method: "POST", body: json(body) }),
+  whatsappInboxSendTemplate: (id: number) =>
+    authJson<WhatsAppMessage>(`/api/agency/whatsapp/inbox/${id}/template`, { method: "POST" }),
+  whatsappInboxProfile: (id: number) => authJson<WhatsAppInboxProfile>(`/api/agency/whatsapp/inbox/${id}/profile`),
+  whatsappInboxLinks: (id: number) => authJson<{ links: WhatsAppFileLink[] }>(`/api/agency/whatsapp/inbox/${id}/links`),
+  whatsappInboxHistory: (id: number) =>
+    authJson<{ events: WhatsAppConversationEvent[] }>(`/api/agency/whatsapp/inbox/${id}/history`),
+  whatsappInboxMarkRead: (id: number) => authJson<void>(`/api/agency/whatsapp/inbox/${id}/read`, { method: "POST" }),
   leadWhatsApp: (id: number) => authJson<WhatsAppConversation>(`/api/agency/leads/${id}/whatsapp`),
   /** Starts a WhatsApp conversation with a lead captured through another channel (PDF download, enquiry) — idempotent. */
   startLeadWhatsApp: (id: number) => authJson<{ wa_id: string }>(`/api/agency/leads/${id}/whatsapp/start`, { method: "POST" }),
@@ -1600,6 +1718,9 @@ export const agencyApi = {
       authJson<{ channel: WhatsAppChannel | null; webhook_available: boolean; request_pending: boolean }>(
         "/api/agency/whatsapp"
       ),
+    /** The approved template that starts a chat. {{1}} = customer's first name, {{2}} = agency name. */
+    setOutreachTemplate: (body: { name: string | null; language: string; body: string | null }) =>
+      authJson<WhatsAppChannel>("/api/agency/whatsapp/outreach-template", { method: "PUT", body: json(body) }),
     /** Asks the platform team to connect it instead — for an agency that would rather not touch Meta's developer console. */
     requestSetup: (note?: string) =>
       authJson<WhatsAppSetupRequest>("/api/agency/whatsapp/request", { method: "POST", body: json({ note }) }),

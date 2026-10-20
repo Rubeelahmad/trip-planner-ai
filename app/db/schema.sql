@@ -1225,3 +1225,127 @@ CREATE INDEX IF NOT EXISTS idx_leads_agency_status ON leads (agency_id, status, 
 -- 'ask' = the style list menu was sent and a tap is awaited, 'style_<key>'
 -- = a style was picked and the traveler's destination/dates are awaited.
 ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS style_stage TEXT;
+
+-- Customer-facing trip reference ("TRP-7K42M"), distinct from the numeric id,
+-- an airline PNR and any provider order id. Generated from the id by a
+-- bijective mapping (see repository.ref_for_id) so it can never collide.
+ALTER TABLE trip_searches ADD COLUMN IF NOT EXISTS public_ref TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_trip_searches_public_ref ON trip_searches (public_ref) WHERE public_ref IS NOT NULL;
+
+-- WhatsApp message ids already handled, so Meta's retried deliveries never
+-- run a conversation turn twice.
+CREATE TABLE IF NOT EXISTS whatsapp_processed_messages (
+    message_id TEXT PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_wa_processed_created ON whatsapp_processed_messages (created_at);
+
+-- Trip versions. A revision of a plan (new hotel, new dates, ...) creates a
+-- new trip_searches row for billing, but for the CUSTOMER it is the same trip:
+-- root_search_id points at the original, and only the root carries the public
+-- TRP- reference. Each time an itinerary is produced a snapshot is stored here.
+ALTER TABLE trip_searches ADD COLUMN IF NOT EXISTS root_search_id BIGINT REFERENCES trip_searches(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_trip_searches_root ON trip_searches (root_search_id) WHERE root_search_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_trip_searches_thread_roots ON trip_searches (thread_id, id DESC) WHERE root_search_id IS NULL;
+CREATE TABLE IF NOT EXISTS trip_versions (
+    id BIGSERIAL PRIMARY KEY,
+    trip_search_id BIGINT NOT NULL REFERENCES trip_searches(id) ON DELETE CASCADE,  -- the ROOT trip
+    version INT NOT NULL,
+    source_search_id BIGINT,
+    change_summary TEXT NOT NULL,
+    notes JSONB NOT NULL DEFAULT '[]'::jsonb,
+    snapshot JSONB NOT NULL,
+    pdf_url TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (trip_search_id, version)
+);
+
+-- Human handoff: the summary built when a conversation passes from the AI to a
+-- person (see app/platform/handoff.py), why, and how many AI failures in a row
+-- this conversation has had (3 triggers an automatic handoff).
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS handoff_summary JSONB;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS handoff_reason TEXT;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS failure_count INT NOT NULL DEFAULT 0;
+
+-- Durable WhatsApp inbox: every inbound message is saved BEFORE it is
+-- processed and marked done afterwards, so a restart or crash mid-turn never
+-- loses a customer's message (a recovery loop replays anything unfinished).
+-- The message id is the primary key, which is also what de-duplicates Meta's
+-- retried deliveries.
+CREATE TABLE IF NOT EXISTS whatsapp_inbox (
+    message_id TEXT PRIMARY KEY,
+    payload JSONB NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+    attempts INT NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_wa_inbox_unfinished ON whatsapp_inbox (status, updated_at) WHERE status IN ('pending', 'processing');
+
+-- WhatsApp flight booking: the passenger details being collected in chat.
+-- booking_draft is ENCRYPTED (identity details) and cleared as soon as the
+-- booking row exists or the customer cancels; stale drafts expire after 2h.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS booking_stage TEXT;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS booking_draft TEXT;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS booking_stage_at TIMESTAMPTZ;
+
+-- The customer's language on WhatsApp ('en' | 'ar'), detected from what they type.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'en';
+
+-- Conversation lifecycle (separate from the lead's sales status and from the
+-- in-flight step flags): active | paused | closed | follow_up_required.
+-- Customer consent to follow-up messages is its own flag (marketing_opt_out)
+-- and is never cleared by the customer writing again.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS lifecycle TEXT NOT NULL DEFAULT 'active';
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS lifecycle_reason TEXT;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS lifecycle_at TIMESTAMPTZ;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS follow_up_due_at TIMESTAMPTZ;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS marketing_opt_out BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS last_intent TEXT;
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS assigned_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_wa_conversations_lifecycle ON whatsapp_conversations (agency_id, lifecycle) WHERE lifecycle <> 'active';
+
+-- Audit trail of every lifecycle / consent / assignment change.
+CREATE TABLE IF NOT EXISTS whatsapp_conversation_events (
+    id BIGSERIAL PRIMARY KEY,
+    conversation_id BIGINT NOT NULL REFERENCES whatsapp_conversations(id) ON DELETE CASCADE,
+    agency_id BIGINT NOT NULL,
+    kind TEXT NOT NULL,             -- lifecycle | opt_out | opt_in | assignment
+    from_value TEXT,
+    to_value TEXT,
+    reason TEXT,
+    actor TEXT NOT NULL,            -- customer | ai | system | agent:<user id>
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_wa_conv_events ON whatsapp_conversation_events (conversation_id, id DESC);
+
+-- Delivery receipts from Meta's status webhooks, keyed by the message id the
+-- send returned (stored in messages.metadata->>'wamid' for agent replies).
+CREATE TABLE IF NOT EXISTS whatsapp_message_status (
+    wamid TEXT PRIMARY KEY,
+    agency_id BIGINT NOT NULL,
+    status TEXT NOT NULL,           -- sent | delivered | read | failed
+    error TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Every message we send to a customer, with Meta's furthest receipt for it. Lets the
+-- inbox show delivered / read ticks for the AI's replies too (a read receipt for a later
+-- message means the earlier ones were seen), not just for messages an agent typed.
+CREATE TABLE IF NOT EXISTS whatsapp_outbound (
+    wamid TEXT PRIMARY KEY,
+    phone_number_id TEXT NOT NULL,
+    wa_id TEXT NOT NULL,
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    status TEXT NOT NULL DEFAULT 'sent'
+);
+CREATE INDEX IF NOT EXISTS idx_wa_outbound_chat ON whatsapp_outbound (phone_number_id, wa_id, sent_at DESC);
+
+-- The approved WhatsApp template an agency uses to start a conversation (or reopen one after the
+-- 24-hour window). Templates live in each agency's own Meta account, so the name is per channel.
+-- outreach_template_body is only our copy of the approved text ({{1}} = customer, {{2}} = agency)
+-- so the chat can show what was sent.
+ALTER TABLE agency_whatsapp_channels ADD COLUMN IF NOT EXISTS outreach_template_name TEXT;
+ALTER TABLE agency_whatsapp_channels ADD COLUMN IF NOT EXISTS outreach_template_lang TEXT NOT NULL DEFAULT 'en';
+ALTER TABLE agency_whatsapp_channels ADD COLUMN IF NOT EXISTS outreach_template_body TEXT;

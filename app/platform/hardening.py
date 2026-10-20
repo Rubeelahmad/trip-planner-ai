@@ -165,10 +165,15 @@ def production_config_problems() -> list[str]:
         problems.append("FRONTEND_BASE_URL must be your public https:// URL (checkout redirects are built from it).")
     if not settings.whatsapp_token_encryption_key:
         problems.append("WHATSAPP_TOKEN_ENCRYPTION_KEY must be set (it also encrypts stored passenger data).")
-    if settings.paddle_api_key and not settings.paddle_webhook_secret:
-        problems.append("PADDLE_WEBHOOK_SECRET must be set when Paddle is enabled.")
-    if settings.stripe_secret_key and not settings.stripe_webhook_secret:
-        problems.append("STRIPE_WEBHOOK_SECRET must be set when Stripe is enabled.")
+    # Paddle is the only payment gateway: production must have it fully live.
+    if not settings.paddle_api_key or not settings.paddle_client_side_token:
+        problems.append("PADDLE_API_KEY and PADDLE_CLIENT_SIDE_TOKEN must be set — Paddle is the only payment gateway.")
+    if not settings.paddle_webhook_secret:
+        problems.append("PADDLE_WEBHOOK_SECRET must be set so payments can be confirmed.")
+    if settings.paddle_environment != "production":
+        problems.append("PADDLE_ENVIRONMENT must be 'production' (it is still the sandbox).")
+    if settings.allow_stripe and settings.stripe_secret_key and not settings.stripe_webhook_secret:
+        problems.append("STRIPE_WEBHOOK_SECRET must be set when Stripe is allowed.")
     if not settings.trusted_hosts_list:
         problems.append("TRUSTED_HOSTS must list the API's public hostname(s).")
     return problems

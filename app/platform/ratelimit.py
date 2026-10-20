@@ -213,3 +213,12 @@ class RateLimitMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
+
+
+async def allow(name: str, ident: str, limit: int, window: int = 60) -> tuple[bool, int]:
+    """Counts one event for (name, ident) in a fixed window and reports
+    (allowed, count). Shares the Redis-or-memory counters the HTTP limiter
+    uses, so it holds across instances when Redis is configured."""
+    policy = Policy(name, limit, window)
+    count = await _count(policy, limit, ident)
+    return count <= limit, count

@@ -115,8 +115,14 @@ def test_production_config_gate(monkeypatch):
     monkeypatch.setattr(settings, "frontend_base_url", "https://app.example.com")
     monkeypatch.setattr(settings, "whatsapp_token_encryption_key", Fernet.generate_key().decode())
     monkeypatch.setattr(settings, "trusted_hosts", "api.example.com")
-    monkeypatch.setattr(settings, "paddle_api_key", "")
-    monkeypatch.setattr(settings, "stripe_secret_key", "")
+    # Paddle is the only gateway, so production needs it fully live
+    assert any("PADDLE" in p for p in hardening.production_config_problems())
+    monkeypatch.setattr(settings, "paddle_api_key", "k")
+    monkeypatch.setattr(settings, "paddle_client_side_token", "live_t")
+    monkeypatch.setattr(settings, "paddle_webhook_secret", "s")
+    monkeypatch.setattr(settings, "paddle_environment", "sandbox")
+    assert any("sandbox" in p for p in hardening.production_config_problems())
+    monkeypatch.setattr(settings, "paddle_environment", "production")
     assert hardening.production_config_problems() == []
 
 

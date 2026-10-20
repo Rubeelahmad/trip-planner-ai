@@ -625,3 +625,19 @@ async def notify_password_changed(email: str, name: str) -> None:
         await email_gateway.send_email(email, "Your Plan To Travel password was changed", text, html=html)
     except email_gateway.EmailSendError:
         logger.warning("password change notice failed", exc_info=True)
+
+
+async def notify_handoff(agency: dict, summary: dict) -> None:
+    """To the agency — a WhatsApp conversation was passed to a person (see
+    platform/handoff.py)."""
+    to = agency.get("lead_notification_email") or agency.get("contact_email")
+    if not settings.smtp_enabled or not to:
+        return
+    from app.platform import handoff
+
+    name = (summary.get("customer") or {}).get("name") or "A customer"
+    try:
+        html = email_templates.handoff_html(summary, agency, dashboard_url=f"{settings.frontend_base_url.rstrip('/')}/agency/leads")
+        await email_gateway.send_email(to, f"{name} needs a person on WhatsApp", handoff.to_text(summary), html=html)
+    except email_gateway.EmailSendError:
+        logger.warning("handoff email failed for agency_id=%s", agency.get("id"), exc_info=True)

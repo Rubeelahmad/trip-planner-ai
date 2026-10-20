@@ -48,7 +48,7 @@ import {
   type SessionUser,
 } from "@/lib/b2bApi";
 import { formatNumber } from "@/lib/format";
-import { useWhatsAppRealtime } from "@/lib/whatsappRealtime";
+import { useWhatsAppRealtime, type WhatsAppRealtimeEvent } from "@/lib/whatsappRealtime";
 
 type Area = "agency" | "admin";
 
@@ -89,6 +89,7 @@ const NAV: Record<Area, NavItem[]> = {
     { href: "/agency", label: "Overview", labelKey: "dashboard.nav.overview", icon: LayoutDashboard },
     { href: "/agency/visitors", label: "Visitors", labelKey: "dashboard.nav.visitors", icon: Users },
     { href: "/agency/leads", label: "Leads", labelKey: "dashboard.nav.leads", icon: UserRoundCheck },
+    { href: "/agency/whatsapp", label: "WhatsApp leads", labelKey: "dashboard.nav.whatsapp", icon: MessageCircle },
     { href: "/agency/bookings", label: "Bookings", labelKey: "dashboard.nav.bookings", icon: Ticket },
     { href: "/agency/proposals", label: "Proposals", labelKey: "dashboard.nav.proposals", icon: FileText },
     { href: "/agency/trip-plans", label: "Trip plans", labelKey: "dashboard.nav.tripPlans", icon: Map },
@@ -148,10 +149,10 @@ function Sidebar({
 
   return (
     <div className="flex h-full flex-col">
-      <div className="px-5 pb-4 pt-5">
+      <div className="px-4 pb-2 pt-3">
         <div className="flex items-center">
-          <Link href={`/${area}`} onClick={onNavigate} className="min-w-0 rounded-2xl bg-surface px-3 py-2 text-foreground shadow-sm">
-            <Logo size="lg" />
+          <Link href={`/${area}`} onClick={onNavigate} className="min-w-0 rounded-xl bg-surface px-2.5 py-1.5 text-foreground shadow-sm">
+            <Logo size="md" tagline="" />
           </Link>
         </div>
         {/* Identity — who's signed in, the tenant/console marker, sign-out
@@ -174,7 +175,7 @@ function Sidebar({
                 href={item.href}
                 onClick={onNavigate}
                 className={clsx(
-                  "flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition",
+                  "flex items-center gap-3 rounded-xl px-3 py-1.5 text-sm font-medium transition",
                   active
                     ? "bg-brand text-brand-foreground shadow-sm"
                     : "text-white/75 hover:bg-white/10 hover:text-white"
@@ -188,7 +189,7 @@ function Sidebar({
         })}
       </nav>
 
-      {area === "agency" && agency && (
+      {area === "agency" && agency && user && (
         <div className="px-3 pb-3">
           <Link
             href="/agency/billing"
@@ -365,13 +366,25 @@ export default function DashboardShell({ area, children }: { area: Area; childre
   // agency notices new activity without needing to refresh any page. Any
   // open LeadDrawer for that conversation gets its own live reload too
   // (see LeadDrawer.tsx's own useWhatsAppRealtime call).
-  const lastNotifiedAt = useRef(0);
-  const onWhatsAppActivity = useCallback(() => {
-    const now = Date.now();
-    if (now - lastNotifiedAt.current < 4000) return; // avoid a toast burst from a fast back-and-forth
-    lastNotifiedAt.current = now;
-    toast.info("New WhatsApp activity — check your leads.");
-  }, []);
+  const { t } = useLanguage();
+  const seenMessages = useRef<Set<string>>(new Set());
+  const onWhatsAppActivity = useCallback((event: WhatsAppRealtimeEvent) => {
+    // Only the "customer's message just arrived" event is worth a toast: the
+    // follow-up event (after the AI replied) would just repeat it.
+    if (event.phase !== "received") return;
+    if (event.message_id) {
+      if (seenMessages.current.has(event.message_id)) return;
+      seenMessages.current.add(event.message_id);
+      if (seenMessages.current.size > 200) seenMessages.current.clear();
+    }
+    if (window.location.pathname.startsWith("/agency/whatsapp")) return; // the inbox itself shows it
+    const who = event.name || t("waInbox.customer");
+    const contact = [event.phone, event.email].filter(Boolean).join(" · ");
+    toast.info(event.preview || "", {
+      title: contact ? `${who} — ${contact}` : who,
+      href: event.conversation_id ? `/agency/whatsapp?c=${event.conversation_id}` : "/agency/whatsapp",
+    });
+  }, [t]);
   useWhatsAppRealtime(onWhatsAppActivity, area === "agency" && Boolean(user));
 
   if (!user) {
@@ -494,18 +507,39 @@ export default function DashboardShell({ area, children }: { area: Area; childre
               </div>
             </header>
           ) : (
-            <header className="sticky top-0 z-30 hidden border-b border-border bg-surface/90 px-8 py-3 backdrop-blur lg:block">
+            <header className="sticky top-0 z-30 hidden border-b border-border bg-surface/90 px-8 py-2 backdrop-blur lg:block">
               <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="flex items-center gap-1.5 text-sm font-bold">
-                    <Building2 className="h-4 w-4 text-brand" />
-                    {agency?.name ?? "Agency Dashboard"}
-                  </p>
-                  <p className="truncate text-xs text-muted">
-                    Track visitors, convert leads, and manage your packages, billing and branding — all from here.
-                  </p>
-                </div>
+                <p className="flex min-w-0 items-center gap-1.5 text-sm font-bold">
+                  <Building2 className="h-4 w-4 shrink-0 text-brand" />
+                  <span className="truncate">{agency?.name ?? "Agency Dashboard"}</span>
+                </p>
                 <div className="flex shrink-0 items-center gap-3">
+                  {agency && (
+                    <>
+                      <Link
+                        href="/agency/billing"
+                        title={agency.credits_balance < 20 ? "Running low: top up" : "Buy more credits"}
+                        className={clsx(
+                          "flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition hover:border-brand/50",
+                          agency.status === "active" && agency.credits_balance < 20 ? "border-warning/50 bg-warning/10 text-warning" : "border-border bg-background"
+                        )}
+                      >
+                        <Coins className="h-4 w-4 text-brand" />
+                        <span className="tabular-nums">{formatNumber(agency.credits_balance)}</span>
+                        <span className="text-brand">{agency.status === "active" && agency.credits_balance < 20 ? "Top up" : "Buy credits"}</span>
+                      </Link>
+                      <a
+                        href={`/?agy=${encodeURIComponent(agency.slug)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center gap-1.5 rounded-xl bg-brand px-3 py-1.5 text-xs font-semibold text-brand-foreground shadow-sm transition hover:opacity-90"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Open AI planner
+                      </a>
+                      <div className="h-6 w-px bg-border" aria-hidden />
+                    </>
+                  )}
                   <LanguageToggle />
                   <ThemeToggle />
                   <div className="h-6 w-px bg-border" aria-hidden />
@@ -532,7 +566,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
               </div>
             </header>
           )}
-          <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 sm:py-8">
+          <main className="min-w-0 flex-1 px-4 py-4 sm:px-6 sm:py-5">
             {/* Wider than the client-facing portal's own `max-w-6xl` (that
                content is reading-width text/cards, which genuinely
                benefits from staying capped even on an ultra-wide monitor)

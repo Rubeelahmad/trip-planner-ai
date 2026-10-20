@@ -108,6 +108,8 @@ async def _search_hotels_uncached(city: str, check_in: str, check_out: str, adul
         hotels.append({
             "name": accommodation.get("name"),
             "hotel_id": accommodation.get("id"),
+            # Needed to re-fetch this property's live rates right before payment.
+            "search_result_id": result.get("id"),
             "price": result.get("cheapest_rate_total_amount"),
             "currency": result.get("cheapest_rate_currency"),
             # Not broken out by room type at search time (that needs a
@@ -132,6 +134,50 @@ async def _search_hotels_uncached(city: str, check_in: str, check_out: str, adul
             "location, not the city actually searched. Switch to a live API key for real per-city results."
         )
     return result
+
+
+async def revalidate_hotel(hotel: dict) -> tuple[str, float | None]:
+    """Re-checks a shown hotel price with the provider (Duffel Stays: fetch
+    the search result's CURRENT rates and take the cheapest total).
+
+    Returns (status, live price): 'ok' within BOOKING_PRICE_TOLERANCE_BPS,
+    'changed' when it moved more, 'expired' when the result is gone,
+    'unavailable' when the provider can't be reached, and 'unverified' for
+    sample data or an offer that carries no search result to re-check (the
+    caller must then say the rate is confirmed by a person, never imply it
+    was checked)."""
+    result_id = hotel.get("search_result_id")
+    if not result_id or str(hotel.get("hotel_id") or "").upper().startswith("MOCK"):
+        return "unverified", None
+    try:
+        data = await duffel_post(f"/stays/search_results/{result_id}/actions/fetch_all_rates", {})
+    except DuffelNotConfigured:
+        return "unverified", None
+    except httpx.HTTPStatusError as e:
+        return ("expired", None) if e.response.status_code == 404 else ("unavailable", None)
+    except httpx.RequestError:
+        return "unavailable", None
+    totals = []
+    for room in ((data.get("data") or {}).get("accommodation") or {}).get("rooms") or []:
+        for rate in room.get("rates") or []:
+            try:
+                totals.append(float(rate.get("total_amount")))
+            except (TypeError, ValueError):
+                continue
+    if not totals:
+        return "expired", None
+    live = min(totals)
+    shown = _as_float(hotel.get("price"))
+    if shown > 0 and abs(live - shown) / shown * 10_000 > settings.booking_price_tolerance_bps:
+        return "changed", live
+    return "ok", live
+
+
+def _as_float(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 _MOCK_AMENITIES = [

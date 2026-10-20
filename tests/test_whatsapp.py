@@ -46,6 +46,24 @@ SAMPLE_PAYLOAD = {
 }
 
 
+from app.platform.whatsapp_gateway import parse_inbound_messages as _parse_with_ids
+
+
+def parse_inbound_messages(payload):
+    """The provider message id is checked in its own test below; the older
+    structure tests compare everything else."""
+    return [{k: v for k, v in m.items() if k != "message_id"} for m in _parse_with_ids(payload)]
+
+
+def test_parse_inbound_messages_carries_the_provider_message_id():
+    payload = {"entry": [{"changes": [{"value": {
+        "metadata": {"phone_number_id": "1"},
+        "contacts": [{"wa_id": "9", "profile": {"name": "A"}}],
+        "messages": [{"from": "9", "id": "wamid.ABC123", "type": "text", "text": {"body": "hi"}}],
+    }}]}]}
+    assert _parse_with_ids(payload)[0]["message_id"] == "wamid.ABC123"
+
+
 def test_parse_inbound_messages_extracts_text_message():
     out = parse_inbound_messages(SAMPLE_PAYLOAD)
     assert out == [

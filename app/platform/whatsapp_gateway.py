@@ -25,7 +25,7 @@ class WhatsAppSendError(Exception):
     response — so callers don't need to know httpx's exception types."""
 
 
-async def send_text_message(*, phone_number_id: str, access_token: str, to: str, text: str) -> None:
+async def send_text_message(*, phone_number_id: str, access_token: str, to: str, text: str) -> str | None:
     """`to` is the recipient's `wa_id` (digits only, no leading +) exactly
     as Meta sends it in the inbound webhook. Only plain text is sent —
     WhatsApp's interactive list/button messages (for rendering flight or
@@ -53,6 +53,63 @@ async def send_text_message(*, phone_number_id: str, access_token: str, to: str,
     except httpx.HTTPError as e:
         logger.error("WhatsApp send request failed: %s", e)
         raise WhatsAppSendError(str(e)) from e
+    try:
+        return resp.json()["messages"][0]["id"]  # the id later delivery receipts refer to
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+async def send_template_message(
+    *, phone_number_id: str, access_token: str, to: str, template_name: str, language_code: str = "en",
+    body_params: list[str] | None = None,
+) -> str | None:
+    """Sends an approved message template. This is the only kind of message WhatsApp lets a
+    business send to someone who hasn't written in the last 24 hours (or ever). `body_params`
+    fill the template's {{1}}, {{2}}… in order. Raises WhatsAppSendError with Meta's own reason
+    (unknown template, not approved, wrong parameter count…)."""
+    url = f"{_GRAPH_BASE}/{settings.whatsapp_api_version}/{phone_number_id}/messages"
+    template: dict = {"name": template_name, "language": {"code": language_code}}
+    if body_params:
+        template["components"] = [{"type": "body", "parameters": [{"type": "text", "text": p[:1000]} for p in body_params]}]
+    body = {"messaging_product": "whatsapp", "to": to, "type": "template", "template": template}
+    try:
+        async with new_client(timeout=10.0) as client:
+            resp = await client.post(url, json=body, headers={"Authorization": f"Bearer {access_token}"})
+        if resp.status_code >= 400:
+            logger.error("WhatsApp template send failed (%s): %s", resp.status_code, resp.text[:500])
+            raise WhatsAppSendError(f"WhatsApp API returned {resp.status_code}: {_meta_error_message(resp)}")
+    except httpx.HTTPError as e:
+        logger.error("WhatsApp template send request failed: %s", e)
+        raise WhatsAppSendError(str(e)) from e
+    return _wamid(resp)
+
+
+def _wamid(resp) -> str | None:
+    """The message id Meta returns for an accepted send (receipts refer to it)."""
+    try:
+        return resp.json()["messages"][0]["id"]
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return None
+
+
+def parse_status_updates(payload: dict) -> list[dict]:
+    """Delivery receipts from a Meta webhook body: one dict per status with the
+    sent message's id ('wamid'), its status (sent|delivered|read|failed), the
+    channel's phone_number_id and, for a failure, Meta's reason."""
+    out: list[dict] = []
+    for entry in payload.get("entry", []):
+        for change in entry.get("changes", []):
+            value = change.get("value", {})
+            phone_number_id = (value.get("metadata") or {}).get("phone_number_id")
+            for st in value.get("statuses", []) or []:
+                if not phone_number_id or not st.get("id") or not st.get("status"):
+                    continue
+                errors = st.get("errors") or [{}]
+                out.append({
+                    "phone_number_id": phone_number_id, "wamid": st["id"], "status": st["status"],
+                    "error": (errors[0].get("title") or errors[0].get("message")) if st["status"] == "failed" else None,
+                })
+    return out
 
 
 def _meta_error_message(resp: httpx.Response) -> str:
@@ -70,7 +127,7 @@ def _meta_error_message(resp: httpx.Response) -> str:
 
 async def send_button_menu(
     *, phone_number_id: str, access_token: str, to: str, body_text: str, buttons: list[tuple[str, str]],
-) -> None:
+) -> str | None:
     """Sends a WhatsApp "reply buttons" interactive message — up to 3
     tappable options (`buttons` is a list of (id, title), title capped at
     WhatsApp's 20-character button limit by the caller). Used for the
@@ -101,12 +158,13 @@ async def send_button_menu(
     except httpx.HTTPError as e:
         logger.error("WhatsApp button send request failed: %s", e)
         raise WhatsAppSendError(str(e)) from e
+    return _wamid(resp)
 
 
 async def send_list_menu(
     *, phone_number_id: str, access_token: str, to: str, body_text: str,
     button_label: str, rows: list[tuple[str, str, str]],
-) -> None:
+) -> str | None:
     """Sends a WhatsApp "list" interactive message — up to 10 tappable rows
     (`rows` is a list of (id, title, description); title capped at 24
     chars and description at 72, WhatsApp's own limits, enforced here by
@@ -147,13 +205,71 @@ async def send_list_menu(
     except httpx.HTTPError as e:
         logger.error("WhatsApp list send request failed: %s", e)
         raise WhatsAppSendError(str(e)) from e
+    return _wamid(resp)
+
+
+async def send_read_receipt(*, phone_number_id: str, access_token: str, message_id: str, typing: bool = True) -> None:
+    """Marks the customer's message as read and shows the "typing…"
+    indicator, so a slow AI turn feels like someone is working on it.
+    Purely cosmetic: failures are logged at debug level and never raised."""
+    body: dict = {"messaging_product": "whatsapp", "status": "read", "message_id": message_id}
+    if typing:
+        body["typing_indicator"] = {"type": "text"}
+    try:
+        async with new_client(timeout=5.0) as client:
+            resp = await client.post(
+                f"{_GRAPH_BASE}/{settings.whatsapp_api_version}/{phone_number_id}/messages",
+                json=body, headers={"Authorization": f"Bearer {access_token}"},
+            )
+        if resp.status_code >= 400:
+            logger.debug("WhatsApp read receipt not accepted (%s): %s", resp.status_code, resp.text[:200])
+    except httpx.HTTPError:
+        logger.debug("WhatsApp read receipt request failed", exc_info=True)
+
+
+async def send_document_bytes(
+    *, phone_number_id: str, access_token: str, to: str, data: bytes, filename: str,
+    caption: str | None = None, mime_type: str = "application/pdf",
+) -> str | None:
+    """Uploads a file to WhatsApp's media store and sends it as a document
+    message. Works without any public URL, so the itinerary reaches the
+    customer even when this server isn't reachable from the internet."""
+    headers = {"Authorization": f"Bearer {access_token}"}
+    base = f"{_GRAPH_BASE}/{settings.whatsapp_api_version}/{phone_number_id}"
+    try:
+        async with new_client(timeout=30.0) as client:
+            up = await client.post(
+                f"{base}/media", headers=headers,
+                data={"messaging_product": "whatsapp", "type": mime_type},
+                files={"file": (filename, data, mime_type)},
+            )
+            if up.status_code >= 400:
+                logger.error("WhatsApp media upload failed (%s): %s", up.status_code, up.text[:300])
+                raise WhatsAppSendError(f"WhatsApp media upload returned {up.status_code}")
+            media_id = up.json().get("id")
+            if not media_id:
+                raise WhatsAppSendError("WhatsApp media upload returned no id")
+            document: dict = {"id": media_id, "filename": filename}
+            if caption:
+                document["caption"] = caption[:1000]
+            sent = await client.post(
+                f"{base}/messages", headers=headers,
+                json={"messaging_product": "whatsapp", "to": to, "type": "document", "document": document},
+            )
+            if sent.status_code >= 400:
+                logger.error("WhatsApp document send failed (%s): %s", sent.status_code, sent.text[:300])
+                raise WhatsAppSendError(f"WhatsApp API returned {sent.status_code}")
+    except httpx.HTTPError as e:
+        logger.error("WhatsApp document send request failed: %s", e)
+        raise WhatsAppSendError(str(e)) from e
+    return _wamid(sent)
 
 
 _POST_BOOKING_PROMPT = "Anything else I can help you with?"
 _POST_BOOKING_BUTTONS = [("plan_new_trip", "Plan a new trip"), ("all_set", "I'm all set, thanks")]
 
 
-async def send_post_booking_menu(*, phone_number_id: str, access_token: str, to: str) -> None:
+async def send_post_booking_menu(*, phone_number_id: str, access_token: str, to: str, lang: str | None = None) -> None:
     """Sent right after a booking is confirmed — either the Stripe
     self-serve "Book now" flow (see stripe_webhook.py) or an agent marking
     a lead "booked" from the dashboard (see agency.py's update_lead).
@@ -162,9 +278,12 @@ async def send_post_booking_menu(*, phone_number_id: str, access_token: str, to:
     falls straight through to a normal AI turn — open-ended enough that the
     graph can run with "plan a new trip" or just acknowledge "I'm all set"
     without this module needing to know anything about booking state."""
+    from app.platform import wa_text
+
     await send_button_menu(
         phone_number_id=phone_number_id, access_token=access_token, to=to,
-        body_text=_POST_BOOKING_PROMPT, buttons=_POST_BOOKING_BUTTONS,
+        body_text=wa_text.localize(_POST_BOOKING_PROMPT, lang) or _POST_BOOKING_PROMPT,
+        buttons=wa_text.localize_buttons(_POST_BOOKING_BUTTONS, lang),
     )
 
 
@@ -272,7 +391,10 @@ def parse_inbound_messages(payload: dict) -> list[dict]:
                 if not wa_id:
                     continue
                 contact_name = ((contacts.get(wa_id) or {}).get("profile") or {}).get("name")
-                base = {"phone_number_id": phone_number_id, "wa_id": wa_id, "contact_name": contact_name}
+                base = {
+                    "phone_number_id": phone_number_id, "wa_id": wa_id, "contact_name": contact_name,
+                    "message_id": msg.get("id"),
+                }
 
                 if msg.get("type") == "text":
                     text = (msg.get("text") or {}).get("body")
@@ -391,20 +513,9 @@ def selection_list_rows(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
         option_id = opt.get("option_id")
         if option_id is None:
             continue
-        labels = opt.get("labels") or []
-        if kind == "flight_selection":
-            title = f"{opt.get('currency', '')} {opt.get('price', '?')}".strip()
-            carrier = None
-            itineraries = opt.get("itineraries") or []
-            if itineraries:
-                segments = itineraries[0].get("segments") or []
-                if segments:
-                    carrier = segments[0].get("carrier")
-            desc = ", ".join(labels) if labels else (f"Carrier {carrier}" if carrier else "Flight option")
-        else:
-            title = str(opt.get("name") or "Hotel")
-            price = f"{opt.get('currency', '')} {opt.get('price', '?')}".strip()
-            desc = f"{price} · {', '.join(labels)}" if labels else price
+        from app.platform import wa_format
+
+        title, desc = wa_format.flight_row(opt) if kind == "flight_selection" else wa_format.hotel_row(opt)
         rows.append((str(option_id), title or "Option", desc or "Option"))
     # Always offered — a traveler may want to decline this step entirely
     # (e.g. they already booked their own flight/hotel). Tapping this row
@@ -558,7 +669,7 @@ def parse_feedback_reply(text: str) -> tuple[int | None, str]:
     return rating, comment[:1000]
 
 
-def reply_text_from_turn_result(result: dict[str, Any], continue_url: str) -> str:
+def reply_text_from_turn_result(result: dict[str, Any], continue_url: str | None) -> str:
     """WhatsApp only gets plain text — no flight/hotel selection cards, no
     approve/reject buttons, so any interrupt is rendered as a numbered list
     or yes/no prompt via format_interrupt_message instead of handing off to
@@ -567,8 +678,7 @@ def reply_text_from_turn_result(result: dict[str, Any], continue_url: str) -> st
         return format_interrupt_message(result.get("interrupt") or {}, continue_url)
     reply = result.get("reply") or "Something went wrong — please try again."
     if len(reply) > 600:
-        return (
-            _itinerary_preview(reply)
-            + f"\n\nView the full details here: {continue_url}"
-        )
+        # No link at all when the site isn't publicly reachable: a localhost
+        # address opens the customer's own phone, not our website.
+        return _itinerary_preview(reply) + (f"\n\nView the full details here: {continue_url}" if continue_url else "")
     return reply

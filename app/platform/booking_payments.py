@@ -58,12 +58,15 @@ async def apply_lead_booking_payment(
             confirmation_text = "Payment received — your trip is booked! ✅ We'll be in touch with your confirmation details shortly."
             if booking_reference:
                 confirmation_text = f"Payment received — your flight is booked! ✅ Booking reference: {booking_reference}"
+            from app.platform import wa_text
+
+            lang = conversation.get("language") or "en"
             await send_text_message(
                 phone_number_id=channel["phone_number_id"], access_token=access_token, to=conversation["wa_id"],
-                text=confirmation_text,
+                text=wa_text.localize(confirmation_text, lang) or confirmation_text,
             )
             await send_post_booking_menu(
-                phone_number_id=channel["phone_number_id"], access_token=access_token, to=conversation["wa_id"],
+                phone_number_id=channel["phone_number_id"], access_token=access_token, to=conversation["wa_id"], lang=lang,
             )
     except (WhatsAppSendError, ValueError):
         logger.exception("failed to send WhatsApp booking confirmation for lead_id=%s", lead["id"])

@@ -117,53 +117,77 @@ def _mark_rate_limited(name: str, exc: Exception) -> None:
     logger.info("%s rate-limited — cooling down for %.1fs before retrying it", name, wait)
 
 
-class _FallbackChatModel:
-    """Wraps two BaseChatModel-like objects (only the three methods this
-    codebase's agent nodes actually call: ainvoke, bind_tools,
-    with_structured_output). bind_tools/with_structured_output return
-    another _FallbackChatModel wrapping both sides' equivalently-configured
-    result, so the same fallback-on-rate-limit logic in _call applies no
-    matter how deep the chain (e.g. llm.with_structured_output(X).ainvoke(...))."""
+def _is_rate_limit(exc: BaseException) -> bool:
+    if getattr(exc, "status_code", None) == 429:
+        return True
+    return any(c.__name__ == "RateLimitError" for c in type(exc).__mro__)
 
-    def __init__(self, primary: BaseChatModel, primary_name: str, secondary: BaseChatModel, secondary_name: str):
-        self._primary = primary
-        self._primary_name = primary_name
-        self._secondary = secondary
-        self._secondary_name = secondary_name
+
+class _ChainChatModel:
+    """An ordered list of equivalent chat models (different models of one
+    provider, and/or a second provider). Every call goes to the first
+    candidate that isn't cooling down after a rate limit; on a 429 the call
+    moves to the next. If all are limited it waits (up to
+    LLM_RATE_LIMIT_MAX_WAIT_SECONDS) for the soonest to refill and retries
+    once, so a burst slows down instead of failing.
+
+    Only the three methods this codebase's nodes call are proxied: ainvoke,
+    bind_tools, with_structured_output — the latter two return another chain
+    over each candidate's equivalently configured result."""
+
+    def __init__(self, candidates: list[tuple[BaseChatModel, str]]):
+        self._candidates = candidates
 
     async def _call(self, method_name: str, *args, **kwargs):
-        from groq import RateLimitError as GroqRateLimitError
-        from openai import RateLimitError as OpenAIRateLimitError
-
-        candidates = []
-        if not _provider_on_cooldown(self._primary_name):
-            candidates.append((self._primary, self._primary_name))
-        candidates.append((self._secondary, self._secondary_name))
+        import asyncio
 
         last_exc: Exception | None = None
-        for model, name in candidates:
-            try:
-                return await getattr(model, method_name)(*args, **kwargs)
-            except (GroqRateLimitError, OpenAIRateLimitError) as exc:
-                logger.warning("%s rate-limited — falling back to the other configured provider", name)
-                _mark_rate_limited(name, exc)
-                last_exc = exc
-        raise last_exc
+        for attempt in (1, 2):
+            available = [(m, n) for m, n in self._candidates if not _provider_on_cooldown(n)]
+            for model, name in available:
+                try:
+                    return await getattr(model, method_name)(*args, **kwargs)
+                except Exception as exc:  # noqa: BLE001
+                    if not _is_rate_limit(exc):
+                        raise
+                    logger.warning("%s rate-limited — trying the next configured model", name)
+                    _mark_rate_limited(name, exc)
+                    last_exc = exc
+            if attempt == 2:
+                break
+            # Everything is limited right now: wait for the soonest refill.
+            soonest = min((_rate_limited_until.get(n, 0.0) - time.monotonic() for _m, n in self._candidates), default=0.0)
+            if soonest <= 0 or soonest > settings.llm_rate_limit_max_wait_seconds:
+                break
+            logger.info("all models rate-limited — waiting %.1fs for the first to refill", soonest)
+            await asyncio.sleep(soonest + 0.25)
+        if last_exc is not None:
+            raise last_exc
+        raise LLMNotConfigured("no chat model is available")
 
     async def ainvoke(self, *args, **kwargs):
         return await self._call("ainvoke", *args, **kwargs)
 
     def bind_tools(self, *args, **kwargs):
-        return _FallbackChatModel(
-            self._primary.bind_tools(*args, **kwargs), self._primary_name,
-            self._secondary.bind_tools(*args, **kwargs), self._secondary_name,
-        )
+        return _ChainChatModel([(m.bind_tools(*args, **kwargs), n) for m, n in self._candidates])
 
     def with_structured_output(self, *args, **kwargs):
-        return _FallbackChatModel(
-            self._primary.with_structured_output(*args, **kwargs), self._primary_name,
-            self._secondary.with_structured_output(*args, **kwargs), self._secondary_name,
-        )
+        return _ChainChatModel([(m.with_structured_output(*args, **kwargs), n) for m, n in self._candidates])
+
+
+_FallbackChatModel = _ChainChatModel  # older name, kept for any caller/test that imports it
+
+
+def _fallback_model_names(provider: str) -> list[str]:
+    primary = _model_for(provider)
+    names = [n.strip() for n in settings.llm_fallback_models.split(",") if n.strip()]
+    return [n for n in dict.fromkeys(names) if n != primary] if provider == "groq" else []
+
+
+def _build_named(provider: str, model: str, temperature: float) -> BaseChatModel:
+    from langchain_groq import ChatGroq
+
+    return ChatGroq(api_key=settings.groq_api_key, model=model, temperature=temperature)
 
 
 @lru_cache
@@ -189,11 +213,12 @@ def get_llm(temperature: float | None = None) -> BaseChatModel:
             "LLM_PROVIDER=groq + GROQ_API_KEY for a free alternative."
         )
 
-    if settings.llm_fallback_enabled and settings.groq_api_key and settings.openai_api_key:
-        secondary_name = "openai" if provider == "groq" else "groq"
-        return _FallbackChatModel(
-            _build_model(provider, temp), provider,
-            _build_model(secondary_name, temp), secondary_name,
-        )
-
-    return _build_model(provider, temp)
+    candidates: list[tuple[BaseChatModel, str]] = [(_build_model(provider, temp), f"{provider}:{_model_for(provider)}")]
+    if settings.llm_fallback_enabled:
+        if provider == "groq" and settings.groq_api_key:
+            for model in _fallback_model_names("groq"):
+                candidates.append((_build_named("groq", model, temp), f"groq:{model}"))
+        if settings.groq_api_key and settings.openai_api_key:
+            secondary = "openai" if provider == "groq" else "groq"
+            candidates.append((_build_model(secondary, temp), f"{secondary}:{_model_for(secondary)}"))
+    return candidates[0][0] if len(candidates) == 1 else _ChainChatModel(candidates)

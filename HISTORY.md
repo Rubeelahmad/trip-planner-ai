@@ -6,6 +6,212 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-10-21 — Start chats from the dashboard (new chat, 24-hour window, templates)
+
+An agency could already open a chat with a lead, but WhatsApp rejects a free-form first message
+(or one after 24 hours of silence); only a Meta-approved template is allowed. Added: *New chat* in
+the inbox (a lead with a phone number, or any new number, which becomes a lead), a per-agency
+outreach template setting (name, language, optional text) in Embed & branding, a *Send template
+message* button that replaces the text box while the window is closed (with a clear 409 instead of
+Meta's raw error from the reply API), and the window computed from the customer's last message.
+Chats the agency starts no longer look "active now" or eligible for nudges.
+
+---
+
+## 2026-10-20 (evening) — Compact dashboard, profile, ticks, presence
+
+**Space.** Dashboard page headers are a slim title row instead of the large gradient card (all
+dashboards), the sidebar logo is smaller with tighter nav rows so every item fits without scrolling,
+and *credits balance / Buy credits* and *Open AI planner* moved from the bottom of the sidebar into
+the top header where they are always visible (the mobile menu keeps its own copy). The WhatsApp page
+drops the banner altogether and uses the full height.
+
+**Chat header.** One compact row: avatar (opens the profile), name, lead status, an AI/Agent chip,
+opted-out badge, presence line, the **full number** and email, a Details button and a "more actions"
+menu (resume AI, close/reopen, follow-up, assign, open lead). The old action row, the always-on
+banner and the inline history list are gone; history lives in the profile.
+
+**Profile tab** (first tab of the Details panel): contact details with copy buttons, status, source,
+lead-since, first message, last active, message counts, trips, language, follow-up consent, assignee,
+notes and the activity trail.
+
+**Ticks and presence.** Delivered / read ticks now cover the AI's replies as well as agent messages
+(`whatsapp_outbound` + receipt watermarks). WhatsApp does not expose a customer's online status or
+typing to businesses, so "Active now / Last active …" is derived from their last message, and the
+inbox shows "AI assistant is typing…" for our own side while a reply is being prepared.
+
+---
+
+## 2026-10-20 (later) — Customer details panel, long-message cards, AI takes the chat back
+
+**Long itineraries in the inbox.** An AI message over about 600 characters (or a headed
+itinerary) is now a compact card: title, three-line preview, "Read full text" (rendered with the
+itinerary markdown) and "Open plans & PDFs". The customer still gets the PDF and a short summary
+on WhatsApp; nothing about that changed.
+
+**Customer details panel** on the WhatsApp Leads page (Details button; a side column on wide
+screens, a slide-over on smaller ones): *Plans* (every AI plan with its itinerary preview and PDF,
+the same cards as the Leads drawer), *Proposals* (generate the AI budget/comfort/premium options,
+preview, save as a trip plan, send one or all as a link into the chat) and *Files & links* (every
+PDF and link already sent, read from the whole history by a new `/links` endpoint).
+
+**The AI takes the chat back.** Previously an agent's takeover only ended if the *customer's*
+message sat unanswered; once an agent had replied and gone quiet the chat stayed human-only
+forever, so a customer writing later got silence. Now 5 minutes without an agent reply ends the
+takeover (sweep plus a check when the customer writes), the AI answers any waiting message, and
+the inbox banner shows the timer. Audited as a `handoff` event.
+
+---
+
+## 2026-10-20 — WhatsApp: no more stale trips, one-message choices, and the WhatsApp Leads inbox
+
+**Root cause of the "Indonesia" trip.** The test number's thread began with an old message
+("5 days to Indonesia"). Tapping *Plan a new trip* later recovered the thread's **first-ever**
+message and replayed it, and the planner's saved state still held that trip (JFK to Jakarta). Fixed:
+once the planner has answered in a thread, *Plan a new trip* resets its state and asks for the
+style and destination; the first message is only reused on a brand-new conversation.
+
+**Also fixed (from the screenshots).** A second "hi" while the menu is waiting no longer re-sends the
+greeting; "thanks" while an itinerary is awaiting review no longer regenerates and re-sends the PDF
+(it keeps the trip and its pending step); localhost links are never sent (no link when the site is
+not publicly reachable); flight and hotel choices are one list message carrying the details and the
+question (falls back to detail text + list only when over WhatsApp's 1,024-character body limit).
+
+**New: WhatsApp Leads page** (`/agency/whatsapp`): searchable customer list (newest message first,
+unread badges, last-message preview, status, TRP reference, filters), full conversation with paging
+of older messages, date separators, optimistic send, take over / hand back to AI, "New messages"
+pill instead of yanking the scroll position, mobile list/chat views. Backed by three new tenant-scoped
+endpoints (see API_REFERENCE). The realtime event now fires the moment a customer's message arrives
+(before the slow AI reply) and carries name, masked phone, email and a preview, so notifications say
+who wrote and open the right conversation.
+
+**Follow-up pass (same day), the items first skipped.**
+- *Ask, never guess:* WhatsApp threads now require destination, departure city (when flying), an
+  explicit departure date and a trip length or return date, asked one at a time. The flight
+  worker used to tell the model to use "the nearest major airport", which is where the invented
+  JFK came from. The extractor now knows what was just asked (a bare city after "which city are
+  you flying from?" is the origin, not a new destination) and the clarifying question no longer
+  turns into a greeting mid-planning. Verified live end to end: Rome, skip email, Dubai, December
+  12, 5 days gives Dubai to Rome flight options in one message.
+- *Lifecycle, consent, follow-up queue:* `lifecycle`, `marketing_opt_out`, due time, assignment and
+  an audit table; STOP is honoured; the abandonment nudge skips opted-out, closed and paused chats
+  and anything outside WhatsApp's 24-hour window (it previously ignored both). Inbox gets Follow-up
+  and Mine filters, close/reopen/flag/assign actions and a history panel.
+- *Delivery receipts:* ticks and "Not delivered" on agent messages from Meta's status webhooks.
+- *Inbox paging:* keyset cursor ("Load more"); measured about 30 ms on 1,500 conversations.
+
+**Still not done.** A named-state enum for the planner's collection steps (the LangGraph state plus
+flags already persist it; only the lifecycle has an audit trail), "More hotels" pagination, an
+outbound follow-up *sender* (eligibility and due time are recorded; nothing is sent, which needs
+approved templates), the optional customer-context side panel, per-message ticks for the AI's own
+replies, and a real-phone check.
+
+---
+
+## 2026-10-19 (cont. 17) — Paddle is the only payment gateway
+
+**Changed.** `ALLOW_STRIPE` (default off) disables Stripe everywhere: `stripe_enabled` is false,
+the booking gateway is forced to Paddle, the admin primary-gateway toggle rejects Stripe, and
+WhatsApp payments go through one Paddle-only helper (`app/platform/payments.py`) with no Stripe
+fallback. Production startup now requires live Paddle credentials. `/pay` also accepts Paddle's
+`?_ptxn=`. Added [docs/PADDLE_GO_LIVE.md](docs/PADDLE_GO_LIVE.md).
+
+**Why.** Stripe has no business entity behind it; a silent fallback to it could take a payment
+that cannot be settled. **Risk recorded:** Paddle's acceptable-use policy targets software, so
+selling airline tickets needs Paddle's written approval before go-live.
+
+---
+
+## 2026-10-19 (cont. 16) — Closing the remaining WhatsApp limits
+
+**Built.** Model fallback chain across models with wait-for-refill (the free tier's 8,000
+tokens/minute no longer fails a turn on the first rate limit) and a shorter extraction
+history. Durable, de-duplicated WhatsApp inbox with a crash-recovery loop. End-to-end flight
+booking from WhatsApp: per-traveller questions with web-grade validation, encrypted draft,
+confirmation summary, live fare re-check, Stripe or Paddle link (Paddle via a new public
+`/pay` page), booking row saved, then the existing webhook issues the Duffel order and
+purges passenger data — verified live on Duffel sandbox (ticket issued, data purged).
+Hotel rate re-check (contract-tested; Stays still 403). Arabic for the whole WhatsApp
+assistant. Load-test script; concurrency tests on the real database.
+
+**Bugs the live runs caught.** Paddle's default checkout link points at localhost in
+development (never sent to a customer now); the glossary rewrote words inside hotel names;
+a raw validation message ("String should have at most 1 character") reached customers;
+the language wasn't saved when the first message was Arabic.
+
+**Cannot be fixed in code.** Provider token limits (needs a paid plan), Duffel Stays access
+(account approval), the final document-message send to a real handset (the upload to Meta
+was verified live), and multi-instance soak testing on real infrastructure.
+
+---
+
+## 2026-10-19 (cont. 15) — Finishing the WhatsApp brief: versions, routing, price re-checks, handoff, scale
+
+**Built.** Trip versioning with change summaries and dependency warnings (revisions share
+the original trip's `TRP-` reference; a new destination is a new trip; picking a trip loads
+it back into the planner). An intent router (rules first, optional model classifier) that
+keeps stored-state operations out of the planner and never starts money or irreversible
+actions from free text. Live fare re-check before any WhatsApp payment link, with the agency
+markup and amount guards applied. Human handoff with a stored, emailed, dashboard-visible
+summary (also automatic after three failures). Stale-menu handling. Redis-backed
+cross-instance ordering, an AI concurrency cap, a per-customer message limit, read receipts
+and typing indicator. Tenant-isolation tests against the real database.
+
+**Bugs the live tests caught.** A new destination typed while an itinerary was waiting for
+approval was filed as "version 3" of the old trip; while the itinerary menu was showing,
+"send the PDF again" / "what changed" / "book it" were taken as edit feedback and re-ran the
+whole AI plan (wasting credits); the old "Your trip is confirmed!" text implied a booking.
+All fixed and covered.
+
+**Still open.** Provider token limits, Paddle over WhatsApp, hotel rate re-validation, a real
+handset test of the PDF attachment, load testing and multi-instance soak testing.
+
+---
+
+## 2026-10-19 (cont. 14) — WhatsApp reliability and quality pass (from real phone testing)
+
+**Root cause of the "Something went wrong" loop.** A real conversation broke permanently:
+every later message failed with LangGraph `InvalidUpdateError: At key 'language': Can
+receive only one value per step`. The runner passed `Command(update={"language": ...})` on
+every resume; when a run failed part-way (the AI provider was rate-limiting), that pending
+write stayed in the saved state and the next resume queued a second one. Fixed by applying a
+language change as its own saved step only when it changed, and by self-healing: an
+unreadable thread is detected and only its planner state reset (messages, lead and trips kept).
+The one corrupt thread in the database was reset.
+
+**Other failures from the test chat.** The itinerary link was `http://127.0.0.1:8000/...`
+(opens the customer's own phone): the PDF is now attached as a WhatsApp document, and a link
+is only sent when `PUBLIC_API_BASE_URL` makes it reachable. "Request a custom proposa" was cut
+by WhatsApp's 24-character limit (now "Custom proposal"; a test checks every menu label).
+"Edit an existing trip" asked for a number nobody has: customers now get a tap list of their
+own trips, and every trip has a `TRP-XXXXX` reference shown in the itinerary message.
+
+**Quality.** Flight options now show airline and flight number, airports and local times,
+duration, stops, cabin, bags, price and fare conditions from the provider's own data; hotels
+show rating, guest score, room, address, amenities and price. Missing data is omitted, sample
+data is labelled. Duplicate Meta deliveries are ignored (message-id claim), messages are
+handled in order per conversation in the background, and errors are classified into specific
+messages (busy, timeout, provider down, internal with a reference id).
+
+**Not done from the larger brief** (see the final report in the chat): full trip versioning,
+a schema-validated intent router replacing the keyword menus, multi-trip disambiguation
+beyond the My trips list, hotel/flight re-validation before booking changes, cross-instance
+message ordering (needs Redis), and a delivered-to-handset test of the document attachment.
+
+---
+
+## 2026-10-19 (cont. 13) — Planner always offers flights AND hotels (with skip)
+
+**Why.** "Plan a 7-day luxury trip to Paris with 5-star hotels for 2 people" went hotels-only
+because the old rule narrowed a trip to whichever single domain's word appeared in the
+message, so the traveler was never asked about flights. Now both steps are always offered
+and each has a skip (web buttons; WhatsApp "Skip this step" row). Only an explicit opt-out
+("no flights needed", "I already booked my hotel") leaves one out, and a later "yes, also
+find flights" turns it back on. Applies to the web planner, WhatsApp and the agency
+planner chat (same graph). Verified live through the WhatsApp handler.
+
+---
+
 ## 2026-10-19 (cont. 12) — Premium footer, redesigned email templates
 
 **Footer.** New `PortalFooter`: call-to-action card, Explore / For agencies / Legal / Contact

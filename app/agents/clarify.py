@@ -14,10 +14,16 @@ _FIELD_PROMPTS = {
     "en": {
         "destination": "where you'd like to go",
         "travel dates or trip length": "your travel dates (or how many days)",
+        "departure city": "which city you'll be flying from",
+        "departure date": "the day you'd like to leave",
+        "trip length or return date": "how many days you'll be away (or your return date)",
     },
     "ar": {
         "destination": "إلى أين تودّ الذهاب",
         "travel dates or trip length": "تواريخ سفرك (أو عدد الأيام)",
+        "departure city": "من أي مدينة ستسافر",
+        "departure date": "اليوم الذي تود المغادرة فيه",
+        "trip length or return date": "كم يوماً ستغيب (أو تاريخ العودة)",
     },
 }
 
@@ -71,6 +77,17 @@ def _question_for(missing_fields: list[str], language: str) -> str:
 
 _LANGUAGE_NAMES = {"en": "English", "ar": "Arabic"}
 
+_GREETING_RULE = (
+    "- Their latest message is just a bare greeting with no trip details at all: welcome them and ask "
+    "what they'd like help with — planning a full trip, searching flights, or searching hotels — with one "
+    "or two concrete examples (e.g. \"plan a trip to Rome\" or \"find flights to Tokyo\").\n"
+)
+_ASK_RULE = (
+    "- Naturally ask for exactly the missing information listed above — specific and conversational, "
+    "not a recitation of a form. Vary your phrasing. Do NOT greet them or offer a menu of what you can do; "
+    "they are already in the middle of planning.\n"
+)
+
 _CLARIFY_SYSTEM_TEMPLATE = """You are a friendly AI trip-planning assistant \
 chatting with a traveler over chat/WhatsApp.
 
@@ -79,14 +96,7 @@ Still missing before planning can start: {missing_summary}
 The traveler's latest message: {latest_text}
 
 Write ONE short, warm, natural reply (1-2 sentences, no more):
-- If their latest message is just a bare greeting with no trip details at \
-all, welcome them and ask what they'd like help with — planning a full \
-trip, searching flights, or searching hotels — with one or two concrete \
-examples (e.g. "plan a trip to Rome" or "find flights to Tokyo").
-- Otherwise, naturally ask for exactly the missing information listed \
-above — specific and conversational, not a recitation of a form. Vary \
-your phrasing; don't default to the same sentence structure every time.
-- Never ask about something already known, and never invent trip details \
+{style_rule}- Never ask about something already known, and never invent trip details \
 that aren't in the JSON above.
 - Write entirely in {language_name}.
 - Reply with ONLY the message to send — no preamble, no quotation marks."""
@@ -109,6 +119,7 @@ async def _generate_question(
             missing_summary=missing_summary,
             latest_text=latest_text or "(start of conversation)",
             language_name=_LANGUAGE_NAMES.get(language, "English"),
+            style_rule=_GREETING_RULE if _BARE_GREETING_RE.match(latest_text or "") else _ASK_RULE,
         )
         llm = get_llm(temperature=0.7)
         response = await llm.ainvoke([SystemMessage(content=prompt)])

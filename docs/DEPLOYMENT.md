@@ -106,6 +106,14 @@ Which gateway handles new agency plan checkouts is a live admin toggle (Super Ad
 | `TRUSTED_HOSTS` | empty | **Prod** | Accepted `Host` headers; production start-up fails if empty. |
 | `MAX_REQUEST_BODY_MB` | `20` | No | Requests above this get 413 before being buffered. |
 | `RATE_LIMIT_ENABLED` / `RATE_LIMIT_MULTIPLIER` / `RATE_LIMIT_BAN_SECONDS` | `true` / `1.0` / `600` | No | Global per-IP API limiter ([app/platform/ratelimit.py](../app/platform/ratelimit.py)); Redis-backed when `REDIS_URL` is set. |
+| `PUBLIC_API_BASE_URL` | empty | **Prod** | API public https origin; itinerary links sent to customers are built from it. Blank = WhatsApp sends the PDF as an attachment and omits the link. |
+| `MAX_CONCURRENT_AI_TURNS` | `8` | No | AI turns running at once per process; the rest queue. Size it to your model provider's tokens-per-minute limit. |
+| `CUSTOMER_MSGS_PER_MINUTE` | `20` | No | Per-customer WhatsApp message cap. |
+| `INTENT_LLM_ENABLED` | `false` | No | Model-based intent classification for unrecognised messages. |
+| `LLM_FALLBACK_MODELS` | `openai/gpt-oss-120b,openai/gpt-oss-20b` | No | Extra models tried when the primary is rate limited. |
+| `LLM_RATE_LIMIT_MAX_WAIT_SECONDS` | `25` | No | How long a turn waits for a model to refill when all are limited. |
+| `LLM_HISTORY_MESSAGES` | `14` | No | Messages sent to the extraction model. |
+| `PUBLIC_WEB_BASE_URL` | empty | **Prod** | Public https origin of the website; payment-page links for customers are built from it (falls back to `FRONTEND_BASE_URL`; a localhost value is never sent). |
 | `MAX_BOOKING_AMOUNT` | `100000` | No | Ceiling on one online booking charge. |
 | `DB_POOL_MIN_SIZE` / `DB_POOL_MAX_SIZE` | `2` / `10` | No | Postgres pool size. |
 | `DB_STATEMENT_TIMEOUT_MS` | `60000` | No | Per-statement ceiling (schema bootstrap and the popular-counts backfill are exempt). |
@@ -227,7 +235,7 @@ docker compose exec -T db pg_restore -U trip_planner_app -d trip_planner --clean
 
 | State | Where | Needed before 2+ instances |
 |---|---|---|
-| Per-thread chat locks | `_thread_locks` in [app/agents/runner.py](../app/agents/runner.py) | Postgres advisory lock or Redis lock. |
+| Per-thread chat locks | `cache.distributed_lock` in [app/platform/cache.py](../app/platform/cache.py), used by [runner.py](../app/agents/runner.py) and the WhatsApp webhook | Redis-backed, so turns and messages for one conversation are ordered across instances. Set `REDIS_URL`; without it the lock is per process. |
 | WebSocket fan-out | [app/platform/ws_manager.py](../app/platform/ws_manager.py) | Redis pub/sub (or LISTEN/NOTIFY). |
 | Lead upsert lock | `_lead_upsert_lock` in [app/db/repository.py](../app/db/repository.py) | Advisory lock. |
 | Rate limiters | [app/platform/ratelimit.py](../app/platform/ratelimit.py) (global) and the per-endpoint `SlidingWindowLimiter`s | The global limiter shares counters through Redis when `REDIS_URL` is set; set it for 2+ instances. The per-endpoint limiters are still per process. |
@@ -238,6 +246,9 @@ Redis itself is optional but strongly advised: without it every Popular Searches
 
 ## 10. Production go-live checklist
 
+- [ ] **WhatsApp outreach template** (per agency that wants to message customers first): create and get a message template approved in the agency's Meta WhatsApp Manager, then enter its name in *Embed & branding, WhatsApp*. Without it an agency can only reply to customers who wrote in the last 24 hours.
+- [ ] **LLM: set `LLM_MODEL=openai/gpt-oss-120b` (paid Groq Developer plan, OpenAI key as overflow) and ship the cost-cutting work before launch:** small model (`gpt-oss-20b`) for routing/extraction/confirmations, Redis cache for repeat trip requests, shorter `LLM_HISTORY_MESSAGES` (14 → ~8), template replies for fixed answers, per-user daily token cap and max output length. Not built yet.
+- [ ] **Paddle is the only payment gateway — complete [PADDLE_GO_LIVE.md](PADDLE_GO_LIVE.md)** (Paddle's approval for travel sales comes first).
 - [ ] Domain and VPS ready; TLS in place; no Cloudflare quick-tunnel or ngrok in the path.
 - [ ] `ENVIRONMENT=production`; `JWT_SECRET` is 32+ random bytes.
 - [ ] `SUPER_ADMIN_EMAIL`/`PASSWORD` (10+ characters) set, first login tested, then password rotated.
@@ -250,7 +261,10 @@ Redis itself is optional but strongly advised: without it every Popular Searches
 - [ ] `DUFFEL_API_KEY` is a live key, or mock data is accepted. Duffel Stays returns 403 until access is approved, so hotels use the mock fallback with no code change needed once granted.
 - [ ] Paddle: `PADDLE_ENVIRONMENT=production`, API key, client token, webhook secret, and webhook pointed at `/api/paddle/webhook` (subscribe to `transaction.completed`). Stripe likewise if used.
 - [ ] WhatsApp: verify token and Fernet key set; each agency's Meta App points at `https://<api-domain>/api/whatsapp/webhook`.
+- [ ] **Scale the chat:** run several uvicorn workers (or instances) behind the proxy with `REDIS_URL` set (shared conversation locks and counters), size `MAX_CONCURRENT_AI_TURNS` to your model provider's tokens-per-minute limit, and move off the free model tier — the free tier allows about 8,000 tokens a minute per model, which a handful of simultaneous customers will exhaust. Run `python scripts/load_test_whatsapp.py` against a development database to measure overhead on your hardware.
+- [ ] **Set `PUBLIC_API_BASE_URL`** to the API's https domain so itinerary links work on a customer's phone (a `127.0.0.1` link opens their own device).
 - [ ] **After the domain is bought: set up email** — domain mailbox, `SMTP_*`/`SMTP_FROM_EMAIL`, SPF + DKIM + DMARC DNS records, `EMAIL_SUPPORT_EMAIL`, `EMAIL_LOGO_URL`, `NEXT_PUBLIC_CONTACT_EMAIL`/`NEXT_PUBLIC_CONTACT_PHONE` (rebuild the frontend), then a real test in Gmail, Outlook and a phone (see [INTEGRATIONS.md](INTEGRATIONS.md)).
+- [ ] **WhatsApp on the agency's own phone (coexistence)** — a number connected to the Cloud API cannot also be used in the phone's WhatsApp app. Meta's coexistence feature allows the WhatsApp *Business* app and the API on one number, but only for numbers onboarded through Embedded Signup. Plan: (1) start Meta Tech Provider approval, business verification and app review early (they take time, and need the production domain); (2) build Embedded Signup to replace the manual phone-number-id and token paste; (3) handle the `smb_message_echoes` webhook so messages typed on the phone show in the dashboard and pause the AI (human takeover); (4) import the history sync Meta provides. Check Meta's current country list first (Nigeria and South Africa are excluded; some sources also list the EU/EEA, UK and South Korea). Until then: one dedicated number per agency for the AI planner.
 - [ ] SMTP (and optionally Google Calendar) configured and a test demo request sent.
 - [ ] Single backend instance; `pg_dump` backup scheduled and a restore tested.
 - [ ] `/health` monitored; `backend_err.log` or container logs collected.

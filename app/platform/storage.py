@@ -88,12 +88,46 @@ def _object_key(*, category: str, ext: str, filename_hint: str | None = None) ->
 
 # --- local disk backend -----------------------------------------------------
 
+def _local_base() -> str:
+    public = (settings.public_api_base_url or "").rstrip("/")
+    return f"{public}/uploads" if public else settings.storage_local_base_url.rstrip("/")
+
+
 def _local_save(key: str, data: bytes) -> str:
     path = Path(settings.storage_local_dir) / key
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
-    base = settings.storage_local_base_url.rstrip("/")
-    return f"{base}/{key}"
+    return f"{_local_base()}/{key}"
+
+
+def is_publicly_reachable(url: str | None) -> bool:
+    """False for loopback / private / unresolved-local hosts — such a link
+    only works on the machine that serves it, never on a customer's phone."""
+    from urllib.parse import urlparse
+
+    host = (urlparse(url or "").hostname or "").lower()
+    if not host or host in ("localhost", "0.0.0.0") or host.endswith(".local"):
+        return False
+    try:
+        import ipaddress
+
+        addr = ipaddress.ip_address(host)
+        return not (addr.is_private or addr.is_loopback or addr.is_link_local)
+    except ValueError:
+        return True
+
+
+def public_url(url: str | None) -> str | None:
+    """Rewrites an older stored local URL (saved while the base was
+    127.0.0.1) onto the configured public origin; returns the URL
+    unchanged when it is already public or no public origin is set."""
+    if not url:
+        return url
+    public = (settings.public_api_base_url or "").rstrip("/")
+    local = settings.storage_local_base_url.rstrip("/")
+    if public and url.startswith(local + "/"):
+        return f"{public}/uploads/{url[len(local) + 1:]}"
+    return url
 
 
 def _local_delete(key: str) -> None:
@@ -253,4 +287,6 @@ __all__ = [
     "delete_url",
     "guess_content_type",
     "new_local_dir_ready",
+    "public_url",
+    "is_publicly_reachable",
 ]

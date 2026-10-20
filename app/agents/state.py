@@ -57,10 +57,21 @@ class TripDetails(BaseModel):
     wants_flights: bool = Field(True, description="System-computed — not extracted from text directly")
     wants_hotels: bool = Field(True, description="System-computed — not extracted from text directly")
 
-    def missing_required_fields(self) -> list[str]:
+    def missing_required_fields(self, *, strict: bool = False, wants_flights: bool = True) -> list[str]:
+        """What must be known before planning can start. `strict` (WhatsApp) never
+        lets a gap be filled with a guess: it also needs the departure city for a
+        flight search, an explicit departure date, and a trip length or return date."""
         missing = []
         if not self.destination:
             missing.append("destination")
+        if strict:
+            if wants_flights and not self.origin:
+                missing.append("departure city")
+            if not self.start_date:
+                missing.append("departure date")
+            if not self.end_date and not self.duration_days:
+                missing.append("trip length or return date")
+            return missing
         if not self.start_date and not self.duration_days:
             missing.append("travel dates or trip length")
         return missing
@@ -85,6 +96,10 @@ class AgentState(TypedDict):
     # else (the conversation, a prior turn) provided one, so a trip can be
     # planned without ever asking "where are you flying from?" first.
     client_location_hint: str | None
+
+    # True for channels where a missing detail must be asked, never guessed
+    # (WhatsApp): no assumed departure city or dates. Absent on older threads = False.
+    strict_inputs: bool
 
     next_agent: str
     completed_agents: list[str]
@@ -125,6 +140,7 @@ def new_state(
     trip_request: dict | None = None,
     client_location_hint: str | None = None,
     language: str = "en",
+    strict_inputs: bool = False,
 ) -> dict:
     """Fields to seed on the *first* turn of a thread. On subsequent turns
     the checkpointer restores the previous state and we only merge in the
@@ -135,6 +151,7 @@ def new_state(
         "trip_request": trip_request or {},
         "missing_fields": [],
         "client_location_hint": client_location_hint,
+        "strict_inputs": strict_inputs,
         "next_agent": "",
         "completed_agents": [],
         "supervisor_hops": 0,

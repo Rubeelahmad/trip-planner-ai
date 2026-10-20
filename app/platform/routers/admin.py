@@ -604,7 +604,10 @@ async def payment_gateway_status():
 
 @router.patch("/payment-gateway")
 async def update_payment_gateway(req: PaymentGatewayUpdate, admin: CurrentUser = Depends(require_super_admin)):
-    primary = await repo.set_primary_payment_gateway(req.primary, updated_by=admin.id)
+    try:
+        primary = await repo.set_primary_payment_gateway(req.primary, updated_by=admin.id)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     await repo.record_admin_action(
         admin_user_id=admin.id, admin_email=admin.email,
         action="payment_gateway.set_primary", details={"primary": primary},

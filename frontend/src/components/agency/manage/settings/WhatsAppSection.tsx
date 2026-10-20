@@ -1,8 +1,8 @@
 "use client";
 
 import { useId, useState } from "react";
-import { CheckCircle2, Clock, HelpCircle, MessageCircle, Send } from "lucide-react";
-import { Button, Card, CardHeader, ErrorNotice, Field, Notice, Skeleton, Textarea } from "@/components/ui";
+import { CheckCircle2, Clock, HelpCircle, MessageCircle, Send, FileText } from "lucide-react";
+import { Button, Card, CardHeader, ErrorNotice, Field, Input, Notice, Skeleton, Textarea } from "@/components/ui";
 import PhoneInput from "@/components/ui/PhoneInput";
 import { toast } from "@/components/ui/toast";
 import { agencyApi } from "@/lib/b2bApi";
@@ -28,6 +28,10 @@ export default function WhatsAppSection({ canManage }: { canManage: boolean }) {
   const [showRequestForm, setShowRequestForm] = useState(false);
   const [requestSent, setRequestSent] = useState(false);
   const [testTo, setTestTo] = useState("");
+  const saveTemplate = useMutation(agencyApi.whatsapp.setOutreachTemplate);
+  const [tplName, setTplName] = useState<string | null>(null);
+  const [tplLang, setTplLang] = useState<string | null>(null);
+  const [tplBody, setTplBody] = useState<string | null>(null);
   const uid = useId();
   const id = (f: string) => `${uid}-${f}`;
 
@@ -112,6 +116,64 @@ export default function WhatsAppSection({ canManage }: { canManage: boolean }) {
             </div>
           ) : (
             <AdminOnlyHint>{t("settings.whatsapp.adminOnlyTest")}</AdminOnlyHint>
+          )}
+
+          {canManage && (
+            <div className="space-y-3 rounded-xl border border-border bg-surface/50 p-4">
+              <p className="flex items-center gap-1.5 text-sm font-semibold">
+                <FileText className="h-4 w-4 text-brand" aria-hidden />
+                {t("settings.whatsapp.templateTitle")}
+              </p>
+              <p className="text-xs leading-relaxed text-muted">{t("settings.whatsapp.templateIntro")}</p>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label={t("settings.whatsapp.templateName")} htmlFor={id("tplName")} className="sm:col-span-2">
+                  <Input
+                    id={id("tplName")}
+                    value={tplName ?? channel.outreach_template_name ?? ""}
+                    onChange={(e) => setTplName(e.target.value.toLowerCase())}
+                    placeholder="trip_followup"
+                    maxLength={512}
+                  />
+                </Field>
+                <Field label={t("settings.whatsapp.templateLang")} htmlFor={id("tplLang")}>
+                  <Input
+                    id={id("tplLang")}
+                    value={tplLang ?? channel.outreach_template_lang ?? "en"}
+                    onChange={(e) => setTplLang(e.target.value)}
+                    placeholder="en"
+                    maxLength={8}
+                  />
+                </Field>
+              </div>
+              <Field label={t("settings.whatsapp.templateBody")} htmlFor={id("tplBody")}>
+                <Textarea
+                  id={id("tplBody")}
+                  value={tplBody ?? channel.outreach_template_body ?? ""}
+                  onChange={(e) => setTplBody(e.target.value)}
+                  rows={2}
+                  maxLength={1024}
+                  placeholder="Hi {{1}}, this is {{2}}. Shall we plan your trip?"
+                />
+              </Field>
+              {saveTemplate.error && <ErrorNotice message={saveTemplate.error} />}
+              <Button
+                size="sm"
+                loading={saveTemplate.busy}
+                onClick={async () => {
+                  const res = await saveTemplate.run({
+                    name: (tplName ?? channel.outreach_template_name ?? "").trim() || null,
+                    language: (tplLang ?? channel.outreach_template_lang ?? "en").trim() || "en",
+                    body: (tplBody ?? channel.outreach_template_body ?? "").trim() || null,
+                  });
+                  if (res) {
+                    toast.success(t("settings.whatsapp.templateSaved"));
+                    reload();
+                  }
+                }}
+              >
+                {t("settings.whatsapp.templateSave")}
+              </Button>
+            </div>
           )}
 
           <p className="text-xs leading-relaxed text-muted">{t("settings.whatsapp.managedByPlatform")}</p>

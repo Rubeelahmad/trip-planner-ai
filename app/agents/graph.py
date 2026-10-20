@@ -86,6 +86,25 @@ async def close_graph() -> None:
     _compiled_graph = None
 
 
+async def reset_thread_state(thread_id: str) -> None:
+    """Deletes ONE thread's saved planner state (its checkpoints), leaving
+    the stored chat messages, lead and trip-search rows untouched. Used to
+    un-brick a conversation whose checkpoint became unreadable (see
+    runner.py's _is_corrupt_checkpoint) — the traveler keeps their history
+    and simply starts a fresh planning run."""
+    await get_graph().checkpointer.adelete_thread(thread_id)
+
+
+async def restore_trip_state(thread_id: str, values: dict) -> None:
+    """Replaces a thread's planner state with `values` (a previously saved
+    trip), so the customer's next message edits THAT trip instead of
+    whichever one the thread last worked on. The thread's current trip is
+    not lost — every plan is stored in trip_searches / trip_versions."""
+    graph = get_graph()
+    await reset_thread_state(thread_id)
+    await graph.aupdate_state({"configurable": {"thread_id": thread_id}}, values, as_node="approval")
+
+
 def get_graph() -> CompiledStateGraph:
     if _compiled_graph is None:
         raise RuntimeError("Graph not initialized — call init_graph() at app startup first.")

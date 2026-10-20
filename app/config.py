@@ -1,6 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,6 +24,21 @@ class Settings(BaseSettings):
     # Empty = accept any (development).
     trusted_hosts: str = ""
     max_request_body_mb: int = 20
+    # The website's PUBLIC https origin, used for links sent to customers
+    # (e.g. the Paddle payment page). Falls back to FRONTEND_BASE_URL; a
+    # localhost value is never sent to a customer.
+    public_web_base_url: str = ""
+    # Optional model-based intent classifier for WhatsApp messages the
+    # deterministic rules don't recognise. Off by default: it adds one model
+    # call per such message, which matters on a rate-limited provider tier.
+    intent_llm_enabled: bool = False
+    # Chat scaling. At most this many AI turns run at once in one process, so
+    # a burst of customers queues instead of tripping the LLM provider's rate
+    # limit (each turn makes several model calls).
+    max_concurrent_ai_turns: int = 8
+    # One customer can't flood a conversation: past this many WhatsApp
+    # messages a minute, extra messages are dropped (with one polite notice).
+    customer_msgs_per_minute: int = 20
     # Global per-client API rate limiting (see app/platform/ratelimit.py).
     # The multiplier scales every limit at once (0.5 = twice as strict).
     rate_limit_enabled: bool = True
@@ -74,6 +90,18 @@ class Settings(BaseSettings):
     # a rate limit instead (e.g. to guarantee zero OpenAI spend even with
     # both keys configured).
     llm_fallback_enabled: bool = True
+    # Extra models of the SAME provider to try, in order, when the primary
+    # model is rate limited. Providers meter tokens per model, so each one is
+    # a separate bucket — this multiplies free-tier capacity without a second
+    # provider. Must support JSON-schema structured output (the gpt-oss models
+    # do). Blank = none.
+    llm_fallback_models: str = "openai/gpt-oss-120b,openai/gpt-oss-20b"
+    # When EVERY model is rate limited, wait up to this long for the soonest
+    # one to refill and retry once, instead of failing the customer's turn.
+    llm_rate_limit_max_wait_seconds: float = 25.0
+    # Longest history sent to the extraction model (older turns add tokens but
+    # almost never change the extracted trip details).
+    llm_history_messages: int = 14
 
     groq_api_key: str = ""
     openai_api_key: str = ""
@@ -164,6 +192,13 @@ class Settings(BaseSettings):
     # change needed either way, both gateways' booking-payment paths stay
     # implemented and tested.
     booking_payment_gateway: Literal["paddle", "stripe"] = "paddle"
+    # Paddle is the platform's ONLY payment gateway for now. Stripe code stays
+    # in the project but is dormant: with this off, stripe_enabled is False
+    # everywhere, booking_payment_gateway is forced to "paddle", and the admin
+    # "primary gateway" toggle cannot select Stripe. Turn it on (and set
+    # BOOKING_PAYMENT_GATEWAY=stripe) only if Paddle declines the business
+    # model, or temporarily to refund/settle older Stripe payments.
+    allow_stripe: bool = False
 
     # How far a freshly-revalidated Duffel offer price may drift from what
     # the traveler saw on the fare-options page before checkout refuses to
@@ -239,6 +274,13 @@ class Settings(BaseSettings):
     # Base URL this server's own /uploads static mount is reachable at,
     # used only when storage_provider="local".
     storage_local_base_url: str = "http://127.0.0.1:8000/uploads"
+    # The API's PUBLIC https origin (your domain, or the tunnel URL in
+    # development) — what a link sent to a customer must be built from. A
+    # loopback address like 127.0.0.1 points at the customer's own phone, so
+    # it is never valid in anything sent to them. When set, local uploads are
+    # served from here; when blank, WhatsApp sends the PDF as a document
+    # attachment instead of a link.
+    public_api_base_url: str = ""
     s3_endpoint_url: str = ""
     s3_region: str = "auto"
     s3_access_key_id: str = ""
@@ -422,17 +464,23 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_allow_origins.split(",") if o.strip()]
 
+    @model_validator(mode="after")
+    def _paddle_only_unless_stripe_allowed(self):
+        if not self.allow_stripe and self.booking_payment_gateway != "paddle":
+            self.booking_payment_gateway = "paddle"
+        return self
+
     @property
     def stripe_enabled(self) -> bool:
         """The secret key alone is enough for real Checkout + the
         sync-on-return confirmation path — see the comment on
         stripe_webhook_secret above for why the webhook is a separate,
         optional concern."""
-        return bool(self.stripe_secret_key)
+        return bool(self.allow_stripe and self.stripe_secret_key)
 
     @property
     def stripe_webhooks_enabled(self) -> bool:
-        return bool(self.stripe_secret_key and self.stripe_webhook_secret)
+        return bool(self.allow_stripe and self.stripe_secret_key and self.stripe_webhook_secret)
 
     @property
     def paddle_enabled(self) -> bool:

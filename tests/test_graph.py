@@ -68,15 +68,14 @@ async def test_happy_path_gathers_data_then_waits_for_approval(compiled_graph):
 
 
 @pytest.mark.asyncio
-async def test_hotels_only_request_never_runs_flights_agent(compiled_graph):
-    """Regression test: 'find me hotels in rome' must not force a flight
-    search just because supervisor.py requires flights+hotels for a
-    generic full-trip request — wants_flights is computed False here
-    since the message never mentions flights (see extractor._domain_scope),
-    so only hotels_agent (and itinerary_agent/approval) should run."""
+async def test_explicit_no_flights_request_never_runs_flights_agent(compiled_graph):
+    """A traveler who explicitly says they don't need flights must not be
+    forced through a flight search (a hotels-only mention alone no longer
+    narrows the trip — see extractor._domain_scope — but an explicit
+    opt-out still does)."""
     config = {"configurable": {"thread_id": "t-hotels-only"}}
     seed = new_state("t-hotels-only")
-    seed["messages"] = [HumanMessage(content="find me hotels in rome")]
+    seed["messages"] = [HumanMessage(content="find me hotels in rome, no flights needed")]
     seed["trip_search_id"] = 1
 
     steps = []
@@ -97,6 +96,28 @@ async def test_hotels_only_request_never_runs_flights_agent(compiled_graph):
 
 
 @pytest.mark.asyncio
+async def test_hotel_only_wording_still_offers_flights_and_hotels(compiled_graph):
+    """A prompt that only mentions '5-star hotels' must still run BOTH the
+    flight and hotel steps (each with its own skip), not silently go
+    hotels-only."""
+    StructuredFake.trip_details_override = {"destination": "Paris", "duration_days": 7, "adults": 2}
+    config = {"configurable": {"thread_id": "t-hotel-wording-both"}}
+    seed = new_state("t-hotel-wording-both")
+    seed["messages"] = [HumanMessage(content="Plan a 7-day luxury trip to Paris with 5-star hotels for 2 people")]
+    seed["trip_search_id"] = 1
+
+    steps = []
+    async for event in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        steps.extend(event.keys())
+    steps.extend(await resume_past_selection(compiled_graph, config))
+
+    assert "flights_agent" in steps and "hotels_agent" in steps
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.values["trip_request"]["wants_flights"] is True
+    assert snapshot.values["trip_request"]["wants_hotels"] is True
+
+
+@pytest.mark.asyncio
 async def test_destination_pivot_resets_domain_scope_not_just_gathered_data(compiled_graph):
     """Regression test: an earlier, unrelated 'find me hotels in rome' must
     not narrow a LATER, different trip in the same thread ('plan a trip to
@@ -107,7 +128,7 @@ async def test_destination_pivot_resets_domain_scope_not_just_gathered_data(comp
     StructuredFake.trip_details_override = {"destination": "Rome", "duration_days": 3, "adults": 1}
     config = {"configurable": {"thread_id": "t-pivot-scope"}}
     seed = new_state("t-pivot-scope")
-    seed["messages"] = [HumanMessage(content="find me hotels in rome")]
+    seed["messages"] = [HumanMessage(content="find me hotels in rome, no flights needed")]
     seed["trip_search_id"] = 1
 
     steps = []
@@ -155,7 +176,7 @@ async def test_revise_adding_flight_to_hotels_only_trip_does_not_lock_hotels_out
     StructuredFake.trip_details_override = {"destination": "Rome", "duration_days": 3, "adults": 1}
     config = {"configurable": {"thread_id": "t-revise-add-flight"}}
     seed = new_state("t-revise-add-flight")
-    seed["messages"] = [HumanMessage(content="find me hotels in rome")]
+    seed["messages"] = [HumanMessage(content="find me hotels in rome, no flights needed")]
     seed["trip_search_id"] = 1
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass

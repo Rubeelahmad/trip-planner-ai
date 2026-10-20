@@ -285,3 +285,20 @@ The `whatsapp_conversations` to `threads` relation is drawn as one-to-zero-or-on
 - Deleting an agency cascades to its users, leads, packages, invoices, credit transactions, proposals, trip plans, WhatsApp rows, flight order requests, ledger entries, refund requests and analytics events. It sets `threads.agency_id`, `price_alerts.agency_id` and `admin_audit_log.agency_id` to NULL.
 - Deleting a thread cascades to its messages, trip searches (and therefore follow-ups) and WhatsApp conversation, and sets `activity_events.thread_id` to NULL.
 - `trip_searches.lead_id` has no explicit delete rule, so deleting a lead that still has trip searches is rejected by the database.
+
+
+## Additions: trip references and WhatsApp de-duplication
+
+- `trip_searches.public_ref` (TEXT, unique where not null): customer-facing reference such as `TRP-7Z76W`, derived from `id` by `repository.ref_for_id`; backfilled at startup.
+- `whatsapp_processed_messages(message_id PK, created_at)`: provider message ids already handled; rows older than 7 days are pruned opportunistically.
+- `whatsapp_conversations.style_stage`: see the WhatsApp greeting flow in [INTEGRATIONS.md](INTEGRATIONS.md).
+- `trip_searches.root_search_id`: a revision points at the original trip; only the root has `public_ref`.
+- `trip_versions(trip_search_id → root, version, source_search_id, change_summary, notes, snapshot, pdf_url)`: one row per produced itinerary; unique per `(trip, version)`.
+- `whatsapp_conversations.handoff_summary` (JSONB), `handoff_reason`, `failure_count` (consecutive failed AI turns).
+- `whatsapp_inbox(message_id PK, payload, status pending|processing|done|failed, attempts, last_error)`: durable inbound queue and de-duplication.
+- `whatsapp_conversations.lifecycle` (`active`\|`paused`\|`closed`\|`follow_up_required`), `lifecycle_reason`, `lifecycle_at`, `follow_up_due_at`, `last_intent`, `marketing_opt_out` (consent to follow-ups, never cleared by the customer writing again), `assigned_user_id`.
+- `whatsapp_conversation_events(conversation_id, agency_id, kind lifecycle|opt_out|opt_in|assignment, from_value, to_value, reason, actor customer|ai|system|agent:<id>)`: audit trail of every change above.
+- `agency_whatsapp_channels.outreach_template_name`, `outreach_template_lang`, `outreach_template_body`: the agency's approved Meta template for starting chats.
+- `whatsapp_outbound(wamid PK, phone_number_id, wa_id, sent_at, status sent|delivered|read)`: every message we send to a customer (text, menus, documents), updated from Meta's receipts; the per-chat `delivered_through` / `read_through` watermarks that drive the inbox ticks are the latest `sent_at` per status.
+- `whatsapp_message_status(wamid PK, agency_id, status sent|delivered|read|failed, error)`: Meta delivery receipts, joined to messages an agent sent via `messages.metadata->>'wamid'`.
+- `whatsapp_conversations.booking_stage`, `booking_draft` (encrypted), `booking_stage_at`: the passenger-details draft; `language` (`en`|`ar`).

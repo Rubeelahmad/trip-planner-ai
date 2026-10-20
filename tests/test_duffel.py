@@ -253,7 +253,7 @@ async def test_search_hotels_transforms_duffel_result_shape():
         "currency": "USD", "room_type": None, "rating": 4,
         "review_score": 8.7, "review_count": 1204, "address": "1 Shibuya Crossing",
         "latitude": 35.66, "longitude": 139.70, "amenities": ["Free WiFi", "Pool"],
-        "photo_url": "https://example.com/photo.jpg",
+        "photo_url": "https://example.com/photo.jpg", "search_result_id": None,
     }
     assert "fixed demo" in result["note"]
 

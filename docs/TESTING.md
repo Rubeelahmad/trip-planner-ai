@@ -1,6 +1,6 @@
 # Testing
 
-State of automated and manual testing, as read from the repo on 2026-10-19. Counts come from `./venv/Scripts/python.exe -m pytest tests --collect-only -q`, which reported **314 tests collected**; all 314 passed when last run (2026-10-19).
+State of automated and manual testing, as read from the repo on 2026-10-19. Counts come from `./venv/Scripts/python.exe -m pytest tests --collect-only -q`, which reported **590 tests collected**; all 590 passed when last run (2026-10-19).
 
 ## How to run
 
@@ -48,9 +48,30 @@ All shared setup is in [tests/conftest.py](../tests/conftest.py):
 | [tests/test_email_templates.py](../tests/test_email_templates.py) | 42 | Every email renders as a complete document, traveler emails carry agency branding and platform emails the platform footer, untrusted input is escaped, hidden preheader, responsive block, hosted-logo override, bulletproof buttons, refund maths. |
 | [tests/test_ratelimit.py](../tests/test_ratelimit.py) | 7 | Route classification, 429 with `Retry-After`, per-client isolation, repeat-offender ban, health exemption, multiplier, fail-open on limiter errors. |
 | [tests/test_security_hardening.py](../tests/test_security_hardening.py) | 27 | SSRF guard, upload magic bytes, security headers, body cap, proxy IP handling, log redaction, production config gate, payment amount/currency guards and underpayment block, Paddle replay window, passenger PII encryption roundtrip, passenger and password validation, guardrail normalisation, tool-data and output sanitising. |
+| [tests/test_wa_lifecycle.py](../tests/test_wa_lifecycle.py) | 48 | Opt-out, goodbye, wrap-up and pause phrases (incl. Arabic); courtesies and normal requests never signal; a bare "stop" in the booking flow is a cancel; consent beats follow-up; the handler records the right state and only replies where needed. |
+| [tests/test_whatsapp_lifecycle_db.py](../tests/test_whatsapp_lifecycle_db.py) | 7 | **Real Postgres**: lifecycle transitions with audit rows, opt-out, abandonment query excludes opted-out/closed/outside-the-24h-window chats, delivery status only moves forward, assignment limited to the same agency, keyset paging without gaps or repeats, endpoint isolation. |
+| [tests/test_whatsapp_outreach_db.py](../tests/test_whatsapp_outreach_db.py) | 4 | **Real Postgres**: new chat from a number or lead (idempotent, bad input, other agency's lead), no window and a clear 409 on a free-form reply, template settings, template send with the right parameters and stored text, customer reply opens the window, one-placeholder and no-placeholder templates, tenant isolation. |
+| [tests/test_whatsapp_receipts_db.py](../tests/test_whatsapp_receipts_db.py) | 2 | **Real Postgres**: a read receipt covers every earlier message but not later ones, status never goes backwards, another agency sees none of it; the profile endpoint's contents, counts, trips and tenant isolation. |
+| [tests/test_whatsapp_takeback_db.py](../tests/test_whatsapp_takeback_db.py) | 4 | **Real Postgres + handler**: the agent-idle clock counts only replies in the current takeover; the sweep selects chats whose agent went quiet (not ones active 2 minutes ago); a customer message during an active agent chat is only recorded; after 9 minutes of agent silence the AI takes over and the release is audited. |
+| [tests/test_wa_delivery_status.py](../tests/test_wa_delivery_status.py) | 4 | Status parsing, signature check on receipts, stored for the right agency. |
+| [tests/test_whatsapp_inbox_scale_db.py](../tests/test_whatsapp_inbox_scale_db.py) | 1 | **Real Postgres**: 1,500 conversations and a 4,000-message history; list, deep page, message page and search stay well under their ceilings (measured about 30 ms, 30 ms, 7 ms, 31 ms). |
+| [tests/test_wa_new_trip.py](../tests/test_wa_new_trip.py) | 2 | "Plan a new trip" after an earlier trip resets the planner and never replays an old first message (the Indonesia bug); a brand-new conversation still uses its own first message. |
+| [tests/test_wa_selection_message.py](../tests/test_wa_selection_message.py) | 3 | Flight/hotel choices go out as one list message (details + question), sample hotels are labelled, over-long lists fall back. |
+| [tests/test_whatsapp_inbox_page_db.py](../tests/test_whatsapp_inbox_page_db.py) | 4 | **Real Postgres**: inbox order, unread counts, filters and search, message paging, mark-read, and agency isolation. |
+| [tests/test_paddle_only.py](../tests/test_paddle_only.py) | 5 | Stripe disabled by default, forced Paddle gateway, admin cannot select Stripe, payments go to Paddle only. |
+| [tests/test_wa_arabic.py](../tests/test_wa_arabic.py) | 25 | Language detection, Arabic coverage and WhatsApp length limits for every menu row, button and prompt, dynamic values preserved, hotel and airline names never translated, flight blocks fully localised, passenger prompts and validation in Arabic, send wrappers, Arabic router keywords. |
+| [tests/test_wa_booking.py](../tests/test_wa_booking.py) | 39 | Passenger questions and order, per-answer validation (dates, names, passport, email), multi-passenger flow, masked summary, encrypted draft, payment-link choice (never a localhost link). |
+| [tests/test_whatsapp_inbox_db.py](../tests/test_whatsapp_inbox_db.py) | 8 | **Real Postgres**: duplicate rejection, never processed twice, 3-attempt limit, replay of stale messages only, no two instances take one message, and through the real webhook: 40 customers sending rapid and duplicated messages stay ordered, complete and unduplicated; a flood from one customer is capped; a saved-but-unprocessed message is replayed after a simulated crash. |
+| [tests/test_llm_chain.py](../tests/test_llm_chain.py) | 8 | Model fallback chain: next model on a rate limit, cooldown memory, waiting for a refill, giving up when the wait is too long, other errors never swallowed. |
+| [tests/test_hotel_revalidation.py](../tests/test_hotel_revalidation.py) | 6 | Hotel rate re-check outcomes against mocked Duffel Stays responses. |
+| [tests/test_tenant_isolation_db.py](../tests/test_tenant_isolation_db.py) | 6 | **Real Postgres** (auto-skipped when none is reachable; cleans up after itself): two agencies each with a lead, conversation and trip; repository calls, dashboard API and WhatsApp trip references all stay inside their own agency, including handoff summaries. |
+| [tests/test_intent_and_handoff.py](../tests/test_intent_and_handoff.py) | 40 | Intent rules and risk flags, planning requests not mistaken for commands, optional model classifier (fallback on low confidence or failure), live-fare re-check outcomes, handoff summary content (card numbers masked) and email, stale-menu handling. |
+| [tests/test_trip_versions.py](../tests/test_trip_versions.py) | 8 | Version snapshots, change summaries and dependency warnings. |
+| [tests/test_scaling.py](../tests/test_scaling.py) | 7 | Redis lock shared by two instances, owner-only release, proceeds after the wait, in-process fallback, independent conversations in parallel, per-customer limit, AI concurrency cap. |
+| [tests/test_whatsapp_quality.py](../tests/test_whatsapp_quality.py) | 28 | Flight and hotel detail blocks and rows (real fields only, +1 day, connections, truncation, sample labelling), trip reference uniqueness and parsing, error classification and correlation ids, corrupt-checkpoint detection, loopback-link handling, WhatsApp menu label limits. |
 | [tests/test_whatsapp_styles.py](../tests/test_whatsapp_styles.py) | 14 | WhatsApp trip-style menu: row limits, parity with the web planner styles, trip-detail and "surprise me" matchers. |
 | [tests/test_whatsapp.py](../tests/test_whatsapp.py) | 49 | WhatsApp: inbound payload parsing (text, button, list, audio), interactive menu payloads, media download, voice transcription, selection list rows, HMAC signature verification, interrupt formatting, reply parsing for selection, approval, booking and review choices, long-reply truncation, Fernet encrypt and decrypt. |
-| **Total** | **314** | |
+| **Total** | **590** | |
 
 Not in the table: `tests/__init__.py` and `tests/conftest.py` contain no tests.
 
@@ -123,3 +144,9 @@ Run against a dev stack: backend with Postgres (and Redis if `REDIS_URL` is set)
 - [ ] Disabling the `popular_searches` feature for an agency hides the page and returns 403 from its API.
 - [ ] `/quick` redirects to `/popular-searches`.
 - [ ] After a backend restart on Windows, confirm in `backend_err.log` that the restart completed (see project memory on the uvicorn reload stall).
+
+
+## Scripts
+
+- `python scripts/load_test_whatsapp.py [customers] [messages_each] [work_ms]` — drives the real webhook with many customers, rapid messages and duplicate deliveries against the configured Postgres (AI turn replaced by a fixed delay) and checks exactly-once, in-order handling. Reference run (200 customers × 5 messages, 50 ms of work, Redis on, one process on a development machine): 1,000/1,000 handled, 0 duplicates, in order, about 160 messages/s of pure overhead; the webhook's 95th-percentile reply time under that 200-at-once burst was about 2 s because the load generator shares the one CPU. Real throughput is bounded by the model provider, not this overhead.
+- `python scripts/preview_emails.py` — renders every email template.
