@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Cairo, Fraunces, Inter } from "next/font/google";
+import { Cairo, Fraunces, Inter, Plus_Jakarta_Sans } from "next/font/google";
 import { THEME_INIT_SCRIPT } from "@/components/ThemeToggle";
 import { LANG_INIT_SCRIPT, LanguageProvider } from "@/lib/i18n/LanguageProvider";
 import "./globals.css";
@@ -28,6 +28,13 @@ const cairo = Cairo({
   subsets: ["arabic", "latin"],
 });
 
+// The wordmark face: a clean geometric sans, close to the lettering of the Plan To Travel logo.
+const jakarta = Plus_Jakarta_Sans({
+  variable: "--font-jakarta",
+  subsets: ["latin"],
+  weight: ["500", "700", "800"],
+});
+
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
 
 export const metadata: Metadata = {
@@ -39,7 +46,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${inter.variable} ${cairo.variable} ${fraunces.variable} h-full antialiased`} suppressHydrationWarning>
+    <html lang="en" className={`${inter.variable} ${cairo.variable} ${fraunces.variable} ${jakarta.variable} h-full antialiased`} suppressHydrationWarning>
       <head>
         {/* Applied before paint so the page never flashes the wrong theme
             (or the wrong language/text-direction) on load — must run

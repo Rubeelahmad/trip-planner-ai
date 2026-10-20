@@ -157,19 +157,44 @@ function ActivePinTracker({
 const CARD_WIDTH_PX = 224;
 const CARD_EDGE_MARGIN_PX = 8;
 
-/** Where to render the floating detail card for the pin at screen
- * position `pos` — continuously clamped to the map's actual (possibly
- * phone-narrow) width, not just flipped between a few fixed buckets that
- * assumed a desktop-width map. */
-function cardStyle(pos: ActivePinPosition): CSSProperties {
-  const maxLeft = Math.max(CARD_EDGE_MARGIN_PX, pos.mapWidth - CARD_WIDTH_PX - CARD_EDGE_MARGIN_PX);
-  const left = Math.min(Math.max(pos.x - CARD_WIDTH_PX / 2, CARD_EDGE_MARGIN_PX), maxLeft);
-  const above = pos.y >= 170;
-  return {
-    left,
-    top: pos.y,
-    transform: `translateY(${above ? "calc(-100% - 16px)" : "16px"})`,
-  };
+/** Where to render the floating detail card for the pin at screen position `pos`, given the card's measured height.
+ * Above the pin if it fits, else below, else beside it; always clamped inside the map so no edge can cut it off.
+ * (A fixed "is there 170px above" rule used to put a ~330px card, photo included, partly above the map.) */
+function cardStyle(pos: ActivePinPosition, cardHeight: number): CSSProperties {
+  const m = CARD_EDGE_MARGIN_PX;
+  const gap = 16;
+  const maxHeight = Math.max(120, pos.mapHeight - 2 * m);
+  const h = Math.min(cardHeight, maxHeight);
+  const clampTop = (t: number) => Math.min(Math.max(t, m), Math.max(m, pos.mapHeight - h - m));
+  const centeredLeft = Math.min(Math.max(pos.x - CARD_WIDTH_PX / 2, m), Math.max(m, pos.mapWidth - CARD_WIDTH_PX - m));
+  const base: CSSProperties = { maxHeight, overflowY: "auto", visibility: cardHeight ? "visible" : "hidden" };
+  const above = pos.y - gap - h;
+  if (above >= m) return { ...base, left: centeredLeft, top: above };
+  if (pos.y + gap + h + m <= pos.mapHeight) return { ...base, left: centeredLeft, top: pos.y + gap };
+  // Neither fits vertically: put it beside the pin, so it never covers the marker the cursor is on.
+  const right = pos.x + 20;
+  if (right + CARD_WIDTH_PX + m <= pos.mapWidth) return { ...base, left: right, top: clampTop(pos.y - h / 2) };
+  if (pos.x - 20 - CARD_WIDTH_PX >= m) return { ...base, left: pos.x - 20 - CARD_WIDTH_PX, top: clampTop(pos.y - h / 2) };
+  return { ...base, left: centeredLeft, top: clampTop(pos.y - h - gap >= m ? pos.y - h - gap : pos.y + gap) };
+}
+
+/** The floating card; measures itself (remounted per pin via `key`) so cardStyle knows how tall it really is. */
+function PinCard({ pin, pos, onEnter, onLeave }: { pin: DestinationPin; pos: ActivePinPosition; onEnter: () => void; onLeave: () => void }) {
+  const [height, setHeight] = useState(0);
+  const measure = useCallback((el: HTMLDivElement | null) => {
+    if (el) setHeight((prev) => (prev === el.scrollHeight + 2 ? prev : el.scrollHeight + 2));
+  }, []);
+  return (
+    <div
+      ref={measure}
+      className="absolute z-1000 rounded-xl border border-border bg-surface p-3 shadow-xl"
+      style={cardStyle(pos, height)}
+      onMouseEnter={onEnter}
+      onMouseLeave={onLeave}
+    >
+      <PopupContent pin={pin} />
+    </div>
+  );
 }
 
 function PopupContent({ pin }: { pin: DestinationPin }) {
@@ -294,7 +319,7 @@ export default function PopularDestinationsMap({
   const activePin = valid.find((p) => p.id === activeId) ?? null;
 
   return (
-    <div className={clsx("relative", className)}>
+    <div className={clsx("relative isolate", className)}>
       <div className="h-full w-full overflow-hidden rounded-2xl">
         <MapContainer
           key={mapInstanceKey}
@@ -334,16 +359,7 @@ export default function PopularDestinationsMap({
         </MapContainer>
       </div>
 
-      {activePin && activePos && (
-        <div
-          className="absolute z-1000 rounded-xl border border-border bg-surface p-3 shadow-xl"
-          style={cardStyle(activePos)}
-          onMouseEnter={cancelClose}
-          onMouseLeave={scheduleClose}
-        >
-          <PopupContent pin={activePin} />
-        </div>
-      )}
+      {activePin && activePos && <PinCard key={activePin.id} pin={activePin} pos={activePos} onEnter={cancelClose} onLeave={scheduleClose} />}
     </div>
   );
 }

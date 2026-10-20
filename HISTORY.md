@@ -6,6 +6,18 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-10-25 (later) — Professional payment result modals
+
+Paddle's plain success screen is replaced by our own result modal (`components/payment/PaymentResultHost.tsx`, `lib/paymentResult.ts`): on `checkout.completed` the overlay is closed and the agency sees invoice number, plan, amount, credits added, date, a copyable reference, a downloadable PDF receipt (`lib/receiptPdf.ts`) and a link to the invoice history; if confirmation is slow it says the payment was received and will update, never "failed". Failed checkouts (`checkout.error` / `checkout.failed`) close the overlay and show a failure modal with the reason, what to do, the reference, Try again and Contact support. Travellers get a "confirming your booking" card before the existing confirmation page. English and Arabic. Not browser-tested against a live Paddle checkout.
+
+---
+
+## 2026-10-25 — New logo, wordmark and the advisors-and-agencies ad
+
+The product mark is now the pin-and-plane logo with the "Plan to Travel" wordmark and the tagline "For Independent Travel Advisors & Agencies" (`components/Logo.tsx`, `app/icon.svg`, `favicon.ico`), drawn as SVG/text rather than the supplied PNG so it stays sharp and works in dark mode. The compact header and mobile bar show the wordmark only (the tagline would crowd the nav); the footer and sign-in/sign-up pages show it. The "Your Brand. Your Website. Your Travel Business." ad is a new `BrandAd` component in a new "For independent travel advisors & agencies" section on `/for-agencies` (English and Arabic); its faint world map is the screenshot's own tint extracted to `public/brand/ad-map.png`. The app's UI colour tokens were not changed to the logo's pink. The wordmark is set in Plus Jakarta Sans ExtraBold, close to the supplied logo lettering (an uppercase spaced version was tried and dropped), and the tagline became "Your travel brand, powered by AI" (the audience wording stays in the for-agencies section). Also fixed the Popular searches map card being cut off at the top of the map, and both Leaflet maps painting over the sticky header when scrolled (each map is now its own stacking context with `isolate`).
+
+---
+
 ## 2026-10-24 — Agency Website & Brand Studio
 
 Independent agencies can now brand and build their public website in the dashboard (`/agency/website`): identity, logos and images, theme presets and tokens, an optional homepage built from 19 section types, navigation, footer, custom pages, SEO, their own policies, with a draft, a preview link, atomic publish, version history and restore. Why this shape: one validated JSON document per agency (draft and published copies) instead of free-form HTML or CSS, so a white-label site can be edited freely without becoming an injection or phishing surface, and so an agency that never opens the studio looks exactly as before (defaults come from its existing name, colour and logo). Platform legal documents and notices are versioned, super-admin-only and added by the server to every agency footer, so no navigation or footer setting can remove them. The main website is untouched and cannot use the studio. Custom-domain verification exists but serving a site on a custom domain, server-rendered per-agency SEO, submenus and more section types are not built (see docs/BRAND_STUDIO.md). The AI planner moved to `/plan` only for agencies that turn their own home page on. Also fixed here: new JSONB writes pass Python objects (the pool codec encodes them), not pre-dumped strings.

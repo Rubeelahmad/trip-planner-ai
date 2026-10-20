@@ -8,6 +8,7 @@ import { getStoredLeadInfo, isValidPhone, setStoredLeadInfo } from "@/lib/leadIn
 import { Button, ErrorNotice, Field, Input, Modal } from "@/components/ui";
 import PhoneInput from "@/components/ui/PhoneInput";
 import { onPaddleBookingCompleted, openPaddleCheckout } from "@/lib/paddle";
+import { showBookingConfirming } from "@/lib/paymentResult";
 import { useTenant } from "@/components/portal/TenantProvider";
 
 interface ContactForm {
@@ -85,6 +86,7 @@ export default function BookingModal({
     return onPaddleBookingCompleted(() => {
       const reference = pendingTransactionId.current;
       if (!reference) return;
+      showBookingConfirming(reference);
       void (async () => {
         // Awaited before navigating — see FlightCheckoutView's identical
         // comment: doesn't depend on a webhook being configured.

@@ -8,6 +8,7 @@ import { Button, Card, Spinner } from "@/components/ui";
 import { useTenant } from "@/components/portal/TenantProvider";
 import { publicApi } from "@/lib/b2bApi";
 import { initPaddle, onPaddleBookingCompleted, openPaddleCheckout } from "@/lib/paddle";
+import { showBookingConfirming } from "@/lib/paymentResult";
 
 /** The page a WhatsApp payment link opens: it loads the Paddle checkout
  * overlay for an existing transaction (`?txn=`), then sends the traveller on
@@ -57,6 +58,7 @@ function PayView() {
   useEffect(() => {
     return onPaddleBookingCompleted(() => {
       setState("paid");
+      showBookingConfirming(txn);
       void (async () => {
         try {
           await publicApi.syncPaddleBooking(txn);

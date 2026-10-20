@@ -43,8 +43,10 @@ export default function Studio() {
     fn(next);
     setDraft(next);
   };
+  // Mutating calls return only the changing parts (draft, versions, pages, domain, warnings); the static parts
+  // (fonts, colour keys, section schema, presets…) stay from the first load, so merge instead of replacing.
   const apply = (state: StudioState) => {
-    setData(state);
+    setData((prev) => ({ ...(prev ?? ({} as StudioState)), ...state }));
     setDraft(null);
   };
 

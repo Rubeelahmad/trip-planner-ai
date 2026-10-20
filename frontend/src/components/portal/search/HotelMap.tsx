@@ -80,7 +80,7 @@ export default function HotelMap({
   }
 
   return (
-    <div className={clsx("overflow-hidden rounded-2xl border border-border", className)}>
+    <div className={clsx("isolate overflow-hidden rounded-2xl border border-border", className)}>
       <MapContainer
         key={mapInstanceKey}
         center={center}

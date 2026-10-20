@@ -249,7 +249,7 @@ export default function Header({ apiOnline }: { apiOnline?: boolean | null }) {
               wideLogo={cfg && logoFor(cfg) ? cfg.assets.logo_width : undefined}
             />
           ) : (
-            <Logo />
+            <Logo tagline="" />
           )}
         </Link>
 

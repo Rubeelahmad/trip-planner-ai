@@ -14,6 +14,7 @@ import { readSelectedFare, readTravelerDraft, stashTravelerDraft } from "@/compo
 import { emptyPassenger, type PassengerForm } from "@/components/portal/search/passengerForm";
 import { travelersPhrase, toAmount } from "@/components/portal/search/utils";
 import { initPaddle, onPaddleBookingCompleted, openPaddleCheckout } from "@/lib/paddle";
+import { showBookingConfirming } from "@/lib/paymentResult";
 import { CheckoutSteps, ExtrasSection, ItineraryDetail, PolicyCard, TravelerDetailsForm, TripBanner } from "@/components/portal/search/bookingFlowShared";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -105,6 +106,7 @@ export default function FlightCheckoutView() {
       const reference = pendingPaddleReference.current;
       if (!reference) return;
       void leadId; // the lead id isn't what the confirmation page keys on — the transaction id is
+      showBookingConfirming(reference);
       void (async () => {
         // Awaited before navigating so the confirmation page's very
         // first status poll already has a good chance of seeing

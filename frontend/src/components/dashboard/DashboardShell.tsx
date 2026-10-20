@@ -40,6 +40,7 @@ import LanguageToggle from "@/components/LanguageToggle";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { Avatar, Notice, Spinner, Tooltip } from "@/components/ui";
+import PaymentResultHost from "@/components/payment/PaymentResultHost";
 import { Toaster, toast } from "@/components/ui/toast";
 import {
   clearSession,
@@ -500,7 +501,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
               <Menu className="h-4 w-4" />
             </button>
             <div className="flex items-center gap-2">
-              <Logo />
+              <Logo tagline="" />
               {area === "admin" && (
                 <span className="rounded-full bg-brand px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-brand-foreground">
                   Admin
@@ -643,6 +644,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
         </div>
       </div>
       <Toaster />
+      <PaymentResultHost />
     </DashboardContext.Provider>
   );
 }

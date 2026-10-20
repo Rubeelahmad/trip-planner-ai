@@ -10,6 +10,7 @@ import { LeadStatusBadge, LEAD_STATUSES } from "@/components/dashboard/status";
 import { Button } from "@/components/ui";
 import ButtonLink from "@/components/portal/marketing/ButtonLink";
 import DemoRequestModal from "@/components/portal/marketing/DemoRequestModal";
+import AudienceSection from "@/components/portal/marketing/AudienceSection";
 import Faq, { type FaqItem } from "@/components/portal/marketing/Faq";
 import {
   FeaturesSection,
@@ -55,6 +56,7 @@ function ForAgencies() {
       <ScrollProgressBar />
       <Hero trialCredits={trialCredits} />
       <StatsSection />
+      <AudienceSection />
       <SectionNav />
       <WhatsAppAutomationSection />
       <UseCasesSection />

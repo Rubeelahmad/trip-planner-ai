@@ -1,5 +1,6 @@
 "use client";
 
+import PaymentResultHost from "@/components/payment/PaymentResultHost";
 import { SiteProvider } from "@/components/portal/SiteProvider";
 import PreviewBanner from "@/components/portal/site/PreviewBanner";
 import { TenantProvider } from "@/components/portal/TenantProvider";
@@ -31,6 +32,7 @@ export default function PlannerLayout({ children }: { children: React.ReactNode 
         {children}
         <WhatsAppFloatingButton />
         <PreviewBanner />
+        <PaymentResultHost />
       </SiteProvider>
     </TenantProvider>
   );

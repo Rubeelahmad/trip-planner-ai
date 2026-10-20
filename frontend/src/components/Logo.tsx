@@ -1,37 +1,39 @@
-/** The Plan To Travel mark: a brand-gradient squircle with a map pin and a
- * paper plane cut out of it (negative space), plus a gold spark. The first
- * gradient stop follows the active brand colour (--brand), so agency-themed
- * surfaces stay on-brand. */
+/** The Plan To Travel mark: a map pin with a target ring, a white route swoosh and a small plane. Fixed brand colours
+ * (it is the platform's own identity, so it does not take an agency's theme). Same artwork as app/icon.svg. */
+const PINK = "#e9185a";
+
 export function LogoIcon({ className = "h-9 w-9" }: { className?: string }) {
   return (
-    <svg viewBox="0 0 48 48" className={className} xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <svg viewBox="0 0 64 64" className={className} xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <defs>
-        <linearGradient id="ptt-mark-bg" x1="3" y1="2" x2="40" y2="46" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="var(--brand)" />
-          <stop offset="0.55" stopColor="#b3125f" />
-          <stop offset="1" stopColor="#3f1257" />
-        </linearGradient>
-        <mask id="ptt-mark-cut">
-          <rect width="48" height="48" fill="#000" />
-          <path d="M24 7.5c-7.6 0-13 5.8-13 12.7 0 9.4 13 20.8 13 20.8s13-11.4 13-20.8C37 13.3 31.6 7.5 24 7.5z" fill="#fff" />
-          <g transform="translate(16.4 12.6) scale(0.66)" fill="#000">
-            <path d="M22 2 15 22 11 13 2 9Z" />
-          </g>
-        </mask>
+        <clipPath id="ptt-pin">
+          <path d="M26 6a20 20 0 0 1 20 20c0 13-12 24-20 34C18 50 6 39 6 26A20 20 0 0 1 26 6z" />
+        </clipPath>
       </defs>
-      <rect x="1.5" y="1.5" width="45" height="45" rx="14" fill="url(#ptt-mark-bg)" />
-      <rect x="1.5" y="1.5" width="45" height="45" rx="14" fill="none" stroke="#fff" strokeOpacity="0.2" />
-      <rect width="48" height="48" fill="#fff" mask="url(#ptt-mark-cut)" />
-      <path d="M36.6 7.2l1.1 2.7 2.7 1.1-2.7 1.1-1.1 2.7-1.1-2.7-2.7-1.1 2.7-1.1z" fill="#ffd9a0" />
+      <g transform="rotate(-14 26 33)">
+        <path d="M26 6a20 20 0 0 1 20 20c0 13-12 24-20 34C18 50 6 39 6 26A20 20 0 0 1 26 6z" fill={PINK} />
+        <g clipPath="url(#ptt-pin)">
+          <path d="M0 42C18 46 40 34 56 12" fill="none" stroke="#fff" strokeWidth="5.5" strokeLinecap="round" />
+        </g>
+        <circle cx="26" cy="24" r="8.5" fill="#fff" />
+        <circle cx="26" cy="24" r="3.6" fill={PINK} />
+      </g>
+      <path
+        transform="translate(42 1) scale(0.92)"
+        fill={PINK}
+        d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"
+      />
     </svg>
   );
 }
+
+export const LOGO_TAGLINE = "Your travel brand, powered by AI";
 
 export default function Logo({
   className = "",
   iconClassName,
   size = "md",
-  tagline = "AI travel platform",
+  tagline = LOGO_TAGLINE,
 }: {
   className?: string;
   iconClassName?: string;
@@ -39,26 +41,27 @@ export default function Logo({
    * mark should read as the anchor of the page, not a small utility
    * wordmark competing with everything else around it. */
   size?: "md" | "lg";
-  /** Set to an empty string to render the wordmark alone. */
+  /** Set to an empty string to render the wordmark alone (the compact header does). */
   tagline?: string;
 }) {
   return (
     <div className={`flex items-center gap-2.5 ${className}`}>
-      <LogoIcon className={iconClassName ?? (size === "lg" ? "h-11 w-11" : "h-9 w-9")} />
-      <div>
+      <LogoIcon className={iconClassName ?? (size === "lg" ? "h-12 w-12" : "h-10 w-10")} />
+      <div style={{ fontFamily: "var(--font-jakarta), var(--font-inter), system-ui, sans-serif" }}>
         <p
+          dir="ltr"
           className={
             size === "lg"
-              ? "font-display text-[23px] font-semibold leading-none tracking-[-0.02em]"
-              : "font-display text-[19px] font-semibold leading-none tracking-[-0.02em]"
+              ? "text-[26px] font-extrabold leading-[0.95] tracking-[-0.045em]"
+              : "text-[22px] font-extrabold leading-[0.95] tracking-[-0.045em]"
           }
         >
-          Plan To{" "}
-          <span className="bg-linear-to-r from-brand to-[#ff7a59] bg-clip-text font-medium italic text-transparent">Travel</span>
+          <span style={{ wordSpacing: "0.12em" }}>
+            Plan to <span style={{ color: PINK }}>Travel</span>
+          </span>
         </p>
         {tagline && (
-          <p className="mt-1.5 flex items-center gap-1.5 text-[9px] font-semibold uppercase leading-none tracking-[0.22em] text-muted">
-            <span aria-hidden className="h-px w-3 bg-linear-to-r from-brand to-transparent" />
+          <p dir="ltr" className="mt-1.5 text-[10px] font-medium leading-none tracking-[0.14em] text-muted">
             {tagline}
           </p>
         )}

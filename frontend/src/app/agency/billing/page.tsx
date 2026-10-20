@@ -8,7 +8,8 @@ import { useDashboard } from "@/components/dashboard/DashboardShell";
 import { useApi, useMutation } from "@/lib/useApi";
 import { agencyApi, publicApi, type BillingType, type Invoice, type Plan } from "@/lib/b2bApi";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
-import { formatMoney } from "@/lib/format";
+import { formatDateTime, formatMoney } from "@/lib/format";
+import { showPaymentResult } from "@/lib/paymentResult";
 import { initPaddle, onPaddleCheckoutCompleted, openPaddleCheckout } from "@/lib/paddle";
 import { ConfirmModal, SectionHeading, ViewOnlyNotice } from "@/components/agency/manage/shared";
 import { CreditsHero, CreditsHeroSkeleton, PlanCard } from "@/components/agency/manage/billing/BillingParts";
@@ -92,6 +93,60 @@ export default function AgencyBillingPage() {
   const [stripeReturn, setStripeReturn] = useState<StripeReturn | null>(readStripeReturn);
   const [confirmingPayment, setConfirmingPayment] = useState(false);
 
+  /** The success card for a paid invoice: what was bought, the reference, a receipt and where to see the invoice. */
+  function showInvoicePaid(inv: Invoice) {
+    const amount = formatMoney(inv.amount_cents, inv.currency);
+    const when = formatDateTime(inv.paid_at ?? new Date().toISOString());
+    const reference = inv.paddle_transaction_id ?? inv.stripe_payment_intent_id ?? undefined;
+    showPaymentResult({
+      status: "success",
+      title: t("payResult.successTitle"),
+      message: inv.credits > 0 ? `${t("payResult.successMessage")} ${inv.credits} ${t("payResult.creditsAdded").toLowerCase()}.` : t("payResult.successMessage"),
+      details: [
+        { label: t("payResult.invoice"), value: `#${inv.id}` },
+        { label: t("payResult.description"), value: inv.description },
+        { label: t("payResult.amountPaid"), value: amount },
+        ...(inv.credits > 0 ? [{ label: t("payResult.creditsAdded"), value: `+${inv.credits}` }] : []),
+        { label: t("payResult.date"), value: when },
+      ],
+      reference,
+      note: t("payResult.receiptEmailed"),
+      receipt: {
+        receiptNo: `INV-${inv.id}`,
+        date: when,
+        billedTo: (billing.data?.agency ?? sessionAgency)?.name ?? "",
+        description: inv.description,
+        amount,
+        credits: inv.credits > 0 ? inv.credits : undefined,
+        reference,
+        status: "Paid",
+      },
+      actions: [
+        {
+          label: t("payResult.viewInvoices"),
+          kind: "primary",
+          onClick: () => setTimeout(() => document.getElementById("invoices")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80),
+        },
+      ],
+    });
+  }
+
+  function showPaymentPending(invoiceId?: number) {
+    showPaymentResult({
+      status: "pending",
+      title: t("payResult.pendingTitle"),
+      message: t("payResult.pendingMessage"),
+      reference: invoiceId ? `${t("payResult.invoice")} #${invoiceId}` : undefined,
+      note: t("payResult.receiptEmailed"),
+      actions: [{ label: t("payResult.viewInvoices"), kind: "primary", onClick: () => setTimeout(() => document.getElementById("invoices")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80) }],
+    });
+  }
+
+  function showConfirming() {
+    showPaymentResult({ status: "pending", dismissible: false, title: t("payResult.confirmingTitle"), message: t("payResult.confirmingMessage") });
+  }
+
+
   useEffect(() => {
     if (!stripeReturn) return;
     stripQueryParams();
@@ -113,7 +168,7 @@ export default function AgencyBillingPage() {
         if (cancelled) return;
         if (updated && updated.status !== "pending") {
           if (updated.status === "paid") {
-            toast.success(t("billing.paymentConfirmed"));
+            showInvoicePaid(updated);
           }
           billing.reload();
           void refresh();
@@ -146,14 +201,19 @@ export default function AgencyBillingPage() {
   useEffect(() => {
     return onPaddleCheckoutCompleted((invoiceId) => {
       setConfirmingPayment(true);
+      showConfirming();
       agencyApi
         .syncPaddleInvoice(invoiceId)
         .then((updated) => {
-          if (updated.status === "paid") toast.success(t("billing.paymentConfirmed"));
+          if (updated.status === "paid") showInvoicePaid(updated);
+          else showPaymentPending(invoiceId);
           billing.reload();
           void refresh();
         })
-        .catch(() => undefined)
+        .catch(() => {
+          // Paddle reported the payment; our confirmation call failed. The webhook settles it, so say that rather than "failed".
+          showPaymentPending(invoiceId);
+        })
         .finally(() => setConfirmingPayment(false));
     });
     // billing/refresh/t are stable identities; this only needs to register once.
@@ -208,7 +268,7 @@ export default function AgencyBillingPage() {
       // Reopening a plan whose prior Paddle transaction was already paid
       // (see the backend's AlreadyPaidError handling) — settled server-side
       // just now, nothing left for this buyer to do.
-      toast.success(t("billing.paymentConfirmed"));
+      showInvoicePaid(invoice);
       billing.reload();
       void refresh();
       return;
@@ -230,7 +290,7 @@ export default function AgencyBillingPage() {
       if (updated?.checkout_url) window.location.assign(updated.checkout_url);
       else if (updated?.paddle_transaction_id) openPaddleCheckout(updated.paddle_transaction_id);
       else if (updated?.status === "paid") {
-        toast.success(t("billing.paymentConfirmed"));
+        showInvoicePaid(updated);
         billing.reload();
         void refresh();
       } else toast.error(t("billing.checkoutStartFailed"));
@@ -425,7 +485,7 @@ export default function AgencyBillingPage() {
         </p>
       </section>
 
-      <section className="mt-10 space-y-6">
+      <section id="invoices" className="mt-10 scroll-mt-24 space-y-6">
         <InvoicesTable
           invoices={invoices}
           canManage={isAgencyAdmin}
