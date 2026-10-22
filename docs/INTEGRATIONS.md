@@ -11,7 +11,8 @@ Every third-party service the backend actually talks to, taken from the code in 
 | [Nominatim](#nominatim-geocoding) | Geocoding | Keyless | `app/tools/geocode.py` |
 | [ip-api.com](#ip-geolocation) | IP to city auto-fill | Keyless | `app/tools/ip_geolocation.py` |
 | [open.er-api.com](#currency) | FX rates | Keyless | `app/tools/currency.py` |
-| [Paddle](#paddle) | Agency billing and traveler booking payments | Optional | `app/platform/paddle_gateway.py`, `routers/paddle_webhook.py` |
+| [Paddle](#paddle) | Agency software billing only (never travel) | Optional | `app/platform/paddle_gateway.py`, `routers/paddle_webhook.py` |
+| [Travel payment provider](#travel-payment-provider) | Traveller flight and hotel payments and refunds | Disabled by default | `app/platform/travel_payments/` |
 | [Stripe](#stripe) | Same, alternative gateway | Optional | `app/platform/stripe_gateway.py`, `routers/stripe_webhook.py` |
 | [WhatsApp Cloud API](#whatsapp-cloud-api) | Lead channel, AI chat, human takeover | Optional | `app/platform/whatsapp_gateway.py`, `routers/whatsapp.py` |
 | [SMTP email](#email-smtp) | Notifications, proposals | Optional | `app/platform/email_gateway.py`, `notifications.py` |
@@ -80,24 +81,31 @@ Not going through it: Stripe (the `stripe` SDK, run via `asyncio.to_thread`), SM
 
 ## Paddle
 
-- **Purpose**: merchant-of-record gateway. Default gateway for traveler flight/hotel booking payments (`BOOKING_PAYMENT_GATEWAY`, default `paddle`) and one of two gateways for agency plan/credit invoices (live toggle `PATCH /api/admin/payment-gateway`, not an env flag).
-- **Files**: `app/platform/paddle_gateway.py`, `app/platform/routers/paddle_webhook.py`, `app/platform/refunds.py`, `app/platform/booking_payments.py`.
+- **Purpose**: merchant-of-record gateway for **agency software billing only**: plan subscriptions and credit packs (live toggle `PATCH /api/admin/payment-gateway`, not an env flag). **It is never used for travel**: Paddle's acceptable-use policy prohibits travel reservation services, so a traveller's payment, a refund of it and a cancellation do not touch Paddle (see [TRAVEL_PAYMENT_ARCHITECTURE.md](TRAVEL_PAYMENT_ARCHITECTURE.md)).
+- **Files**: `app/platform/paddle_gateway.py`, `app/platform/routers/paddle_webhook.py`, `app/platform/refunds.py` (agency plan refunds).
 - **Env vars**: `PADDLE_API_KEY`, `PADDLE_CLIENT_SIDE_TOKEN`, `PADDLE_WEBHOOK_SECRET`, `PADDLE_ENVIRONMENT` (`sandbox` default, or `production`; selects `https://sandbox-api.paddle.com` vs `https://api.paddle.com`), `FRONTEND_BASE_URL`.
 - **Enabled flags**: `paddle_enabled` needs API key and client-side token. `paddle_webhooks_enabled` needs API key and webhook secret.
-- **Flow**: server creates a transaction (`create_transaction` for invoices, `create_lead_booking_transaction` for bookings); the frontend opens the Paddle.js overlay using the client-side token (exposed by `GET /api/public/plans`). Confirmation arrives by webhook, and also proactively via `POST /api/public/bookings/sync-paddle` and `POST /api/agency/billing/invoices/{id}/sync-paddle`.
-- **Webhook** (`POST /api/paddle/webhook`): verifies `Paddle-Signature` (`ts=..;h1=..`) as HMAC-SHA256 of `"{ts}:{raw body}"` with the webhook secret, constant-time compare. Handles `transaction.completed` (booking via `custom_data.booking_lead_id`, or invoice via `custom_data.invoice_id`) and `adjustment.updated` (refund status sync). Other events return 200. Idempotent per event/transaction id.
-- **Failure**: 404 if webhooks not enabled; 400 on missing/invalid signature; 500 on DB error so Paddle retries; gateway errors surface as `PaddleGatewayError` (routers map to 502). Refunds go through `refund_transaction` and are confirmed via `get_adjustment_details`.
-- **Gotchas**: no timestamp-age check on the signature was found in `verify_webhook_signature`. Sandbox and production are separate Paddle accounts, not just different keys. The webhook needs a publicly reachable URL; the sync endpoints exist so local development works without it.
+- **Flow**: the server creates a transaction for an agency invoice (`create_transaction`); the agency Billing page opens the Paddle.js overlay using the client-side token. Confirmation arrives by webhook, and also proactively via `POST /api/agency/billing/invoices/{id}/sync-paddle`.
+- **Webhook** (`POST /api/paddle/webhook`): verifies `Paddle-Signature` (`ts=..;h1=..`) as HMAC-SHA256 of `"{ts}:{raw body}"` with the webhook secret, constant-time compare and a 5-minute replay window. Handles `transaction.completed` / `.paid` for an invoice (`custom_data.invoice_id`) and `adjustment.updated` (agency refund status sync). A transaction that carries `booking_lead_id` (a travel booking from before this rule) is logged and ignored, never applied to a booking. Idempotent per event id.
+- **Failure**: 404 if webhooks not enabled; 400 on missing/invalid signature; 500 on DB error so Paddle retries; gateway errors surface as `PaddleGatewayError` (routers map to 502).
+- **Gotchas**: sandbox and production are separate Paddle accounts, not just different keys. The webhook needs a publicly reachable URL; the sync endpoint exists so local development works without it.
+
+## Travel payment provider
+
+- **Purpose**: collects and refunds a traveller's flight and hotel payment through a provider-independent adapter ([TRAVEL_PAYMENT_ARCHITECTURE.md](TRAVEL_PAYMENT_ARCHITECTURE.md)). Selected by `TRAVEL_PAYMENT_PROVIDER`: `none` (default, no online travel checkout), `sandbox` (a database-backed test provider, refused in production) or `stripe`.
+- **Files**: `app/platform/travel_payments/` (`base.py` contract, `sandbox.py`, `stripe_provider.py`, `service.py`), `app/platform/payment_links.py`, `app/platform/booking_payments.py`, `app/platform/booking_refunds.py`.
+- **Live gate**: a real provider is refused in production until `TRAVEL_PAYMENTS_SETTLEMENT_VERIFIED=true`, because no arrangement has been verified that lets the customer pay, the airline be paid without a prefunded Duffel balance and the 3 % markup be collected and split. The statement of what Duffel supports is served by `GET /api/admin/finance/arrangement`.
+- **Failure**: no provider enabled gives 409 "Online booking isn't set up for this agency yet."; a provider error surfaces as 502; a refund the provider refuses with a 4xx fails at once, anything unknown stays `processing` and is re-checked, never re-created.
 
 ## Stripe
 
-- **Purpose**: alternative gateway for the same two flows. Fully implemented in parallel; selected per flow as described under Paddle.
+- **Purpose**: alternative gateway for agency billing, and the `stripe` travel payment provider (checkout, refunds with idempotency keys, dispute events). Written against Stripe's documented API and **not verified with live keys**; whether Stripe accepts travel reservations as a business model is the account owner's question to ask.
 - **Files**: `app/platform/stripe_gateway.py`, `app/platform/routers/stripe_webhook.py`.
 - **Env vars**: `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET`, `FRONTEND_BASE_URL` (success/cancel URLs).
 - **Enabled flags**: `stripe_enabled` needs only the secret key; `stripe_webhooks_enabled` needs key and webhook secret.
 - **Behaviour**: Checkout Sessions. `create_checkout_session` reuses an invoice's still-open session instead of creating a duplicate. `sync_invoice_status` confirms payment on return from checkout without the webhook. Refunds via `stripe.Refund.create`. The SDK is blocking and is wrapped in `asyncio.to_thread`.
 - **Webhook** (`POST /api/stripe/webhook`): `Stripe-Signature` verified by `stripe.Webhook.construct_event`. Acts only on `checkout.session.completed` with `payment_status == "paid"` and metadata `booking_lead_id` or `invoice_id`/`client_reference_id`. Missing ids return 200 (no retry); DB errors return 500 (retry).
-- **Fallback**: with no Stripe key and no Paddle, checkout falls back to creating a pending invoice that the platform team marks paid manually (`POST /api/admin/invoices/{id}/mark-paid`), per the comments in `config.py`.
+- **Fallback**: with no Stripe key and no Paddle, agency billing checkout falls back to creating a pending invoice that the platform team marks paid manually (`POST /api/admin/invoices/{id}/mark-paid`), per the comments in `config.py`.
 - **Gotcha**: `booking_payment_gateway` of `stripe` with `STRIPE_SECRET_KEY` unset returns 409 `Online booking isn't set up for this agency yet.` from the booking endpoints.
 
 ## WhatsApp Cloud API

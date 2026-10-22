@@ -21,13 +21,13 @@ from app.agents.runner import run_turn
 from app.config import settings
 from app.db import repository
 from app.agents.errors import describe
-from app.platform import intent_router, lifecycle, wa_booking, wa_text
+from app.platform import booking_records, intent_router, lifecycle, wa_booking, wa_text
 from app.platform.deps import service_paused
 import dataclasses
 import json
 from datetime import datetime, timedelta, timezone
 
-from app.platform.booking_pricing import quote_booking
+from app.platform.booking_pricing import quote_for_agency
 from app.platform.payment_guards import booking_attempts, validated_amount_cents
 from app.tools import flights as flights_tool
 from app.tools import hotels as hotels_tool
@@ -148,6 +148,68 @@ _STYLE_ROWS = [(key, title, desc) for key, (title, desc, _example) in _STYLES.it
 _SURPRISE_RE = re.compile(r"^\s*(surprise( me)?|anything|any|you choose|you decide|suggest( something)?|فاجئني|أي شيء|اقترح(?: علي)?)\s*[.!?؟]?\s*$", re.IGNORECASE)
 
 
+# "I want to change city", "different destination", "somewhere else": the traveller is rejecting the destination, not
+# answering the flight / hotel question on screen. (Hotel and flight changes have their own wording, not matched here.)
+_CHANGE_DEST_RE = re.compile(
+    r"\b(?:change|switch|pick|choose|select|try)\b[^.?!]{0,20}\b(?:city|cities|destination|place|country|location)\b"
+    r"|\b(?:different|another|other|new)\s+(?:city|destination|place|country|location)\b"
+    r"|\bsomewhere\s+else\b|\bnot\s+(?:this|that)\s+(?:city|destination|place)\b",
+    re.IGNORECASE,
+)
+
+
+def _trip_context_line(trip_request: dict, *, keep_dates: bool = True, keep_destination: bool = False) -> str:
+    """What to carry over when the traveller changes the destination (keep_dates) or the dates (keep_destination):
+    where they fly from, the part that isn't changing, and for how many."""
+    parts = []
+    if keep_destination and trip_request.get("destination"):
+        parts.append(f"to {trip_request['destination']}")
+    if trip_request.get("origin"):
+        parts.append(f"flying from {trip_request['origin']}")
+    if keep_dates:
+        if trip_request.get("start_date"):
+            parts.append(f"departing {trip_request['start_date']}")
+        if trip_request.get("end_date"):
+            parts.append(f"returning {trip_request['end_date']}")
+        elif trip_request.get("duration_days"):
+            parts.append(f"for {trip_request['duration_days']} days")
+    elif trip_request.get("duration_days"):
+        parts.append(f"for {trip_request['duration_days']} days")
+    if trip_request.get("adults"):
+        parts.append(f"{trip_request['adults']} traveller(s)")
+    return ", ".join(parts)
+
+
+async def _restart_with_change(conversation: dict, channel: dict, wa_id: str, kind: str, trip_request: dict | None = None) -> None:
+    """The traveller wants a different destination ("destination") or different dates ("dates"). Drop the paused
+    planner step, remember the parts of the trip that stay the same, and ask only for the new value."""
+    thread_id = str(conversation["thread_id"])
+    if trip_request is None:
+        try:
+            snap = await get_graph().aget_state({"configurable": {"thread_id": thread_id}})
+            trip_request = (snap.values or {}).get("trip_request") or {}
+        except Exception:  # noqa: BLE001 — unreadable state: just ask without the carried details
+            trip_request = {}
+    dest = kind == "destination"
+    carried = _trip_context_line(trip_request, keep_dates=dest, keep_destination=not dest)
+    await reset_thread_state(thread_id)
+    await repo.set_whatsapp_conversation_email_gate(conversation["id"], awaiting=False, pending_message=carried or None)
+    await repo.set_whatsapp_conversation_style_stage(conversation["id"], "change_destination" if dest else "change_dates")
+    if dest:
+        text = "Of course! Which city or destination would you like instead?"
+        text += " I'll keep your travel dates and group size." if carried else ""
+    else:
+        text = "Sure! What dates would you like instead? Tell me when you'd like to leave and come back (for example, 20 to 27 Dec)."
+    await _send_reply_via_channel(channel, wa_id, kind="text", text=text)
+
+
+def _itinerary_pdf_name(destination: str, ref: str | None) -> str:
+    """"Switzerland_TRP-RCJ7J.pdf": the destination and the trip reference, so the file is recognisable in a chat
+    full of attachments and on the customer's phone."""
+    place = re.sub(r"[^A-Za-z0-9]+", "-", destination or "").strip("-")[:40] or "Trip"
+    return f"{place}_{ref}.pdf" if ref else f"{place}.pdf"
+
+
 def _planner_has_run(history: list[dict]) -> bool:
     """True once the planner has answered in this thread, i.e. it holds saved
     trip state. Recovering "the first message" is only valid before that."""
@@ -177,7 +239,11 @@ _ITINERARY_REVIEW_ROWS = [
     ("confirm", "Confirm this trip", "Lock in this flight, hotel and plan"),
     ("change_flight", "Change flight", "See different flight options"),
     ("change_hotel", "Change hotel", "See different hotel options"),
+    ("change_dates", "Change dates", "Same trip, different dates"),
+    ("change_destination", "Change destination", "Pick a different city or country"),
     ("custom", "Custom proposal", "Have an agent tailor this for you"),
+    ("new_trip", "Plan another trip", "Start a fresh plan"),
+    ("not_interested", "Not interested", "No thanks, maybe another time"),
 ]
 _BOOKING_OFFER_PROMPT = "Ready to lock this in?"
 _BOOKING_OFFER_BUTTONS = [
@@ -424,7 +490,10 @@ async def _record_delivery_status(update: dict, raw_body: bytes, signature: str 
         elif settings.environment == "production":
             return
         await repo.record_whatsapp_message_status(channel["agency_id"], update["wamid"], update["status"], update.get("error"))
-        await repo.update_whatsapp_outbound_status(update["wamid"], update["status"])
+        try:
+            await repo.update_whatsapp_outbound_status(update["wamid"], update["status"])    # a failure here must not hide the update from the dashboard
+        except Exception:  # noqa: BLE001
+            logger.warning("could not update the outbound delivery status", exc_info=True)
         await ws_manager.manager.broadcast(channel["agency_id"], {"type": "whatsapp_message", "wa_id": "", "phase": "status"})
     except Exception:  # noqa: BLE001
         logger.warning("could not record a WhatsApp delivery status", exc_info=True)
@@ -656,16 +725,17 @@ async def _handle_message_for_channel(msg: dict, channel: dict) -> None:
     if msg["kind"] == "button" and msg["button_id"] == "all_set" and not conversation["feedback_requested"]:
         # Tapping "I'm all set" on the post-booking follow-up (see
         # whatsapp_gateway.send_post_booking_menu) is as clear a sign-off
-        # as it gets — ask for feedback right away instead of waiting for
-        # them to also type a closing phrase.
-        await _start_feedback_request(conversation, channel, wa_id)
+        # as it gets — the feedback request goes out a few minutes from now (see _schedule_feedback).
+        await _schedule_feedback(conversation)
+        await _send_reply_via_channel(channel, wa_id, kind="text", text=_SIGN_OFF_TEXT)
         return
 
     if (
         msg["kind"] == "text" and is_closing_message(display_text)
         and not conversation["feedback_requested"] and not conversation["menu_pending"]
     ):
-        await _start_feedback_request(conversation, channel, wa_id)
+        await _schedule_feedback(conversation)
+        await _send_reply_via_channel(channel, wa_id, kind="text", text=_SIGN_OFF_TEXT)
         return
 
     if (
@@ -711,12 +781,38 @@ async def _handle_message_for_channel(msg: dict, channel: dict) -> None:
                 await _start_edit_booking_flow(conversation, channel, wa_id)
                 return
             # They typed something else — treat it as a fresh message.
+        elif style_stage == "confirm_surprise":
+            pending = conversation.get("pending_ai_message")
+            if msg["kind"] == "button" and msg["button_id"] == "surprise_yes" and pending:
+                await _run_ai_and_reply(conversation, channel, agency_id, wa_id, visitor_id, pending)
+                return
+            if msg["kind"] == "button" and msg["button_id"] == "surprise_other":
+                await _send_reply_via_channel(
+                    channel, wa_id, kind="text",
+                    text="No problem! Tell me where you'd like to go, roughly when, and how many of you are travelling.",
+                )
+                return
+            # They typed something else: treat it as their own trip request.
+        elif style_stage in ("change_destination", "change_dates"):
+            carried = conversation.get("pending_ai_message")
+            what = "trip destination" if style_stage == "change_destination" else "travel dates"
+            message_for_ai = (
+                f"Change the {what} to: {display_text}. Keep the rest of the trip as it was ({carried})."
+                if carried else (f"Plan a trip to: {display_text}." if style_stage == "change_destination" else f"Change the travel dates to: {display_text}.")
+            )
         elif style_stage in _STYLES:
             title, _desc, example = _STYLES[style_stage]
-            message_for_ai = (
-                example if _SURPRISE_RE.match(display_text)
-                else f"{display_text}\n\n(This is a {title.lower()} trip — tailor the plan to that style.)"
-            )
+            if _SURPRISE_RE.match(display_text):
+                # Never pick the destination silently: say what is being suggested and let them accept or choose.
+                await repo.set_whatsapp_conversation_email_gate(conversation["id"], awaiting=False, pending_message=example)
+                await repo.set_whatsapp_conversation_style_stage(conversation["id"], "confirm_surprise")
+                await _send_buttons(
+                    channel, wa_id,
+                    f"How about this? ✨\n\n_{example}_\n\nShall I plan it, or would you rather choose your own destination?",
+                    [("surprise_yes", "Yes, plan it"), ("surprise_other", "I'll choose")],
+                )
+                return
+            message_for_ai = f"{display_text}\n\n(This is a {title.lower()} trip — tailor the plan to that style.)"
     elif conversation["menu_pending"]:
         await repo.set_whatsapp_conversation_menu_pending(conversation["id"], False)
         if msg["kind"] == "button":
@@ -1012,6 +1108,12 @@ async def _run_ai_and_reply(
             graph = get_graph()
             snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
             pending_interrupt = snapshot.interrupts[0].value if snapshot.interrupts else None
+            if pending_interrupt is not None and raw_option_id is None and message and _CHANGE_DEST_RE.search(message):
+                # "I want to change city" is not an answer to the flight / hotel question on screen (it used to be
+                # taken as an unknown option and the same hotels were shown again). Drop the paused step, keep the
+                # dates and group size, and ask for the new destination.
+                await _restart_with_change(conversation, channel, wa_id, "destination", (snapshot.values or {}).get("trip_request") or {})
+                return
             if pending_interrupt is not None:
                 if raw_option_id is not None and pending_interrupt.get("type") in ("flight_selection", "hotel_selection"):
                     if raw_option_id == SKIP_ROW_ID:
@@ -1160,16 +1262,24 @@ async def _build_approval_reply(conversation: dict, agency: dict | None, payload
     pdf_bytes = proposal_pdf.build_proposal_pdf(
         agency=agency_row, destination=destination, proposal=proposal, logo_bytes=logo_bytes,
     )
+    trip_search_id = payload.get("trip_search_id")
+    ref = None
+    if trip_search_id is not None:
+        try:
+            found = await repository.get_trip_search(await repository.trip_root_id(trip_search_id))
+            ref = (found or {}).get("public_ref")
+        except Exception:  # noqa: BLE001
+            logger.exception("could not load trip reference for trip_search_id=%s", trip_search_id)
+    pdf_name = _itinerary_pdf_name(destination, ref)
     url = storage.save_bytes(
         pdf_bytes, content_type="application/pdf",
-        category=f"itinerary-wa-{conversation['lead_id'] or conversation['id']}", filename_hint="itinerary.pdf",
+        category=f"itinerary-wa-{conversation['lead_id'] or conversation['id']}", filename_hint=pdf_name,
     )
     # Without this, a WhatsApp-originated plan never gets an "Open PDF" link
     # in the dashboard's Plans section — that button only ever checks
     # trip_searches.pdf_url, which otherwise only gets set by the web
     # widget's own download flow (see routers/public.py). Best-effort: a
     # failure here must never stop the traveler's reply from being sent.
-    trip_search_id = payload.get("trip_search_id")
     if trip_search_id is not None:
         try:
             await repository.update_trip_search(trip_search_id, pdf_url=url)
@@ -1190,24 +1300,18 @@ async def _build_approval_reply(conversation: dict, agency: dict | None, payload
     # Never hand a customer a link that only works on this machine (a
     # 127.0.0.1 URL opens their OWN phone's loopback, not our server).
     url = storage.public_url(url) or url
-    ref = None
-    if trip_search_id is not None:
-        try:
-            found = await repository.get_trip_search(await repository.trip_root_id(trip_search_id))
-            ref = (found or {}).get("public_ref")
-        except Exception:  # noqa: BLE001
-            logger.exception("could not load trip reference for trip_search_id=%s", trip_search_id)
     attached = False
     if channel is not None and wa_id is not None:
         try:
             token = crypto.decrypt_secret(channel["access_token_encrypted"])
             await send_document_bytes(
                 phone_number_id=channel["phone_number_id"], access_token=token, to=wa_id, data=pdf_bytes,
-                filename=f"itinerary-{ref or 'trip'}.pdf", caption=f"Your trip to {destination}" + (f" · {ref}" if ref else ""),
+                filename=pdf_name, caption=f"Your trip to {destination}" + (f" · {ref}" if ref else ""),
             )
             attached = True
         except (WhatsAppSendError, ValueError):
             logger.exception("could not attach itinerary PDF for agency_id=%s", conversation.get("agency_id"))
+    await _schedule_feedback(conversation)      # the planning flow has reached its end: ask how it went in a few minutes
     lines = ["Your trip plan is ready! ✈️"]
     if ref:
         lines.append(f"Trip reference: *{ref}* (keep this to find your trip later)")
@@ -1220,7 +1324,7 @@ async def _build_approval_reply(conversation: dict, agency: dict | None, payload
     return "\n\n".join(lines)
 
 
-_REVIEW_IDS = {"confirm", "change_flight", "change_hotel", "custom"}
+_REVIEW_IDS = {r[0] for r in _ITINERARY_REVIEW_ROWS}
 _MENU_IDS = {r[0] for r in _MENU_ROWS}
 
 
@@ -1383,6 +1487,12 @@ async def _send_version_history(conversation: dict, channel: dict, wa_id: str) -
 
 async def _resend_itinerary(conversation: dict, channel: dict, wa_id: str) -> None:
     root, ref = await _active_trip(conversation)
+    destination = ""
+    if root:
+        try:
+            destination = ((await repository.get_trip_search(root)) or {}).get("trip_request", {}).get("destination") or ""
+        except Exception:  # noqa: BLE001 — the file name just falls back to the reference
+            destination = ""
     url = None
     if root:
         versions = await repository.list_trip_versions(root)
@@ -1399,7 +1509,7 @@ async def _resend_itinerary(conversation: dict, channel: dict, wa_id: str) -> No
         try:
             await send_document_bytes(
                 phone_number_id=channel["phone_number_id"], access_token=crypto.decrypt_secret(channel["access_token_encrypted"]),
-                to=wa_id, data=data, filename=f"itinerary-{ref or 'trip'}.pdf", caption=f"Your itinerary{(' · ' + ref) if ref else ''}",
+                to=wa_id, data=data, filename=_itinerary_pdf_name(destination, ref), caption=f"Your itinerary{(' · ' + ref) if ref else ''}",
             )
             return
         except (WhatsAppSendError, ValueError):
@@ -1450,6 +1560,28 @@ async def _resolve_itinerary_review(conversation: dict, channel: dict, agency_id
         )
         return
 
+    if choice in ("change_dates", "change_destination"):
+        await _restart_with_change(conversation, channel, wa_id, "dates" if choice == "change_dates" else "destination")
+        return
+
+    if choice == "new_trip":
+        # A genuinely fresh plan: drop the old planner state and offer the trip styles again.
+        await reset_thread_state(str(conversation["thread_id"]))
+        await repo.set_whatsapp_conversation_style_stage(conversation["id"], "ask")
+        await _send_reply_via_channel(channel, wa_id, kind="styles")
+        return
+
+    if choice == "not_interested":
+        # Respect it: no pushing, nothing more is sent. The itinerary stays saved and they can come back any time.
+        await reset_thread_state(str(conversation["thread_id"]))     # no half-finished approval left waiting; the trip itself is saved
+        await _schedule_feedback(conversation)
+        await _send_reply_via_channel(
+            channel, wa_id, kind="text",
+            text="No problem at all, thank you for your time! 🙏 Your itinerary stays saved. "
+                 "Message us any time to pick it up, or say *menu* to see what else I can help with.",
+        )
+        return
+
     resume_value = {
         "confirm": {"decision": "approve"},
         "change_flight": {"decision": "revise", "feedback": "I'd like to see a different flight option."},
@@ -1463,9 +1595,65 @@ async def _resolve_itinerary_review(conversation: dict, channel: dict, agency_id
     await _run_ai_and_reply(conversation, channel, agency_id, wa_id, visitor_id, resume_value=resume_value)
 
 
+_SIGN_OFF_TEXT = "You're very welcome! 🙌 If you need anything else, just message me any time."
+
+
+async def _schedule_feedback(conversation: dict) -> None:
+    """The trip flow just ended (itinerary delivered, customer declined, or said goodbye): ask how it went in
+    settings.whatsapp_feedback_delay_minutes, unless they write again first. Never blocks the reply."""
+    try:
+        await repo.schedule_whatsapp_feedback(conversation["id"], settings.whatsapp_feedback_delay_minutes)
+    except Exception:  # noqa: BLE001
+        logger.exception("could not schedule the feedback request for conversation_id=%s", conversation.get("id"))
+
+
 async def _start_feedback_request(conversation: dict, channel: dict, wa_id: str) -> None:
     await repo.set_whatsapp_conversation_awaiting_feedback(conversation["id"], True)
+    await repo.clear_whatsapp_feedback_due(conversation["id"])
     await _send_reply_via_channel(channel, wa_id, kind="text", text=FEEDBACK_PROMPT)
+
+
+async def run_whatsapp_feedback_sweep() -> None:
+    """Sends the feedback request to every conversation whose quiet period after the trip flow has passed (see
+    repo.list_due_whatsapp_feedback_requests). A customer who is still sitting on an unanswered menu has gone quiet,
+    so those menus are closed; a later tap on one gets a fresh menu."""
+    if settings.whatsapp_feedback_delay_minutes <= 0:
+        return
+    for row in await repo.list_due_whatsapp_feedback_requests():
+        try:
+            channel = {"agency_id": row["agency_id"], "phone_number_id": row["phone_number_id"], "access_token_encrypted": row["access_token_encrypted"]}
+            if row.get("itinerary_review_pending"):
+                await repo.set_whatsapp_conversation_itinerary_review(row["id"], False)
+            if row.get("booking_offer_pending"):
+                await repo.set_whatsapp_conversation_booking_offer(row["id"], False)
+            wa_text.set_lang(row.get("language") or "en")
+            await _start_feedback_request(row, channel, row["wa_id"])
+            logger.info("Asked for feedback (sweep) agency_id=%s wa_id=%s", row["agency_id"], row["wa_id"])
+        except Exception:  # noqa: BLE001 — one stuck conversation must never block the rest
+            logger.exception("failed to send the feedback request for conversation_id=%s", row.get("id"))
+            try:
+                await repo.clear_whatsapp_feedback_due(row["id"])    # don't retry a broken send every minute
+            except Exception:  # noqa: BLE001
+                pass
+
+
+async def _notify_agency_of_feedback(conversation: dict, agency_id: int, wa_id: str, rating: int | None, comment: str) -> None:
+    """Tells the agency: a live event for the open dashboard (toast) and an email. The feedback itself is already on
+    the Feedback page. Best-effort: nothing here may ever break the customer's thank-you."""
+    try:
+        agency = await repo.get_agency(agency_id)
+        lead = await repo.get_lead_admin(conversation["lead_id"]) if conversation.get("lead_id") else None
+        _root, ref = await _active_trip(conversation)
+        info = {
+            "name": (lead or {}).get("name") or conversation.get("contact_name"),
+            "phone": (lead or {}).get("phone") or wa_id,
+            "rating": rating, "comment": comment, "trip_ref": ref,
+        }
+        await ws_manager.manager.broadcast(agency_id, {"type": "whatsapp_feedback", "conversation_id": conversation["id"], **info})
+        if agency:
+            await notifications.notify_feedback_received(agency, info)
+    except Exception:  # noqa: BLE001
+        logger.exception("could not notify agency_id=%s of new feedback", agency_id)
 
 
 async def _resolve_feedback(conversation: dict, channel: dict, agency_id: int, wa_id: str, reply_text: str) -> None:
@@ -1480,6 +1668,8 @@ async def _resolve_feedback(conversation: dict, channel: dict, agency_id: int, w
         await repo.add_whatsapp_feedback(agency_id, conversation["lead_id"], str(conversation["thread_id"]), rating, comment)
     except Exception:  # noqa: BLE001 — losing one feedback row must never break the reply
         logger.exception("failed to save WhatsApp feedback for agency_id=%s wa_id=%s", agency_id, wa_id)
+    else:
+        await _notify_agency_of_feedback(conversation, agency_id, wa_id, rating, comment)
     await _send_reply_via_channel(channel, wa_id, kind="text", text=FEEDBACK_THANKS)
 
 
@@ -1571,10 +1761,7 @@ async def _resolve_booking_offer(conversation: dict, channel: dict, agency_id: i
         return
 
     currency = (flight.get("currency") or hotel.get("currency") or "USD").upper()
-    quote = quote_booking(
-        provider_base=float(flight.get("price") or 0) + float(hotel.get("price") or 0), currency=currency,
-        agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")), platform_fee_bps_override=agency.get("plan_platform_fee_bps"),
-    )
+    quote = await quote_for_agency(agency, product="combined", provider_base=float(flight.get("price") or 0) + float(hotel.get("price") or 0), currency=currency)
     try:
         booking_attempts.check(f"wa:{agency_id}:{wa_id}", (lead or {}).get("email"))
         amount_cents, currency = validated_amount_cents(f"{quote.customer_facing:.2f}", currency)
@@ -1596,6 +1783,10 @@ async def _resolve_booking_offer(conversation: dict, channel: dict, agency_id: i
         await _hand_off(conversation, channel, agency_id, wa_id, "booking_request",
                         "I can't send a payment link from here right now, so I've asked a travel agent to take payment and finish your booking.")
         return
+    await booking_records.record_checkout(
+        lead=lead, agency=agency, transaction_id=_ref, product="combined", channel="whatsapp", quote=quote,
+        details={"description": f"Trip to {destination}", "destination": destination}, total_cents=amount_cents, currency=currency,
+    )
 
     parts = [f"Flight {currency} {float(flight.get('price') or 0):,.2f}"] if flight else []
     if hotel:
@@ -1648,10 +1839,6 @@ def _public_web_base() -> str | None:
     return payments.public_web_base()
 
 
-def _payment_link(hosted_url: str | None, transaction_id: str, agency_key: str) -> str | None:
-    return payments.payment_link(hosted_url, transaction_id, agency_key)
-
-
 def _sealed(draft: dict) -> str:
     return wa_booking.seal(draft)
 
@@ -1671,13 +1858,10 @@ async def _start_passenger_details(
     flight: dict, live_offer: dict, hotel: dict, destination: str, hotel_note: str = "",
 ) -> None:
     currency = (live_offer.get("currency") or flight.get("currency") or "USD").upper()
-    quote = quote_booking(
-        provider_base=float(live_offer.get("price") or 0), currency=currency, agency_markup_bps=agency.get("booking_markup_bps"),
-        platform_owned=bool(agency.get("is_platform_owned")), platform_fee_bps_override=agency.get("plan_platform_fee_bps"),
-    )
+    quote = await quote_for_agency(agency, product="flight", provider_base=float(live_offer.get("price") or 0), currency=currency, supplier_tax=live_offer.get("tax_price"))
     draft = wa_booking.new_draft(
         offer_id=live_offer["offer_id"], passenger_ids=list(live_offer.get("passenger_ids") or []),
-        need_passport=bool(live_offer.get("passport_required")), quote=dataclasses.asdict(quote),
+        need_passport=bool(live_offer.get("passport_required")), quote=quote.to_dict(),
         email=(lead or {}).get("email"), phone="+" + "".join(ch for ch in wa_id if ch.isdigit()),
         currency=currency, destination=destination,
     )
@@ -1776,7 +1960,7 @@ async def _finalize_booking(conversation: dict, channel: dict, agency_id: int, w
                                       text="I can't confirm the live fare with the airline right now, so I won't take payment yet. Reply *confirm* in a minute to try again, or *cancel*.")
         return
     if status == "changed":
-        new_quote = dataclasses.asdict(quote_booking(provider_base=live, currency=draft["currency"], agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")), platform_fee_bps_override=agency.get("plan_platform_fee_bps")))
+        new_quote = (await quote_for_agency(agency, product="flight", provider_base=live, currency=draft["currency"])).to_dict()
         old_total = quote["customer_facing"]
         draft["quote"] = new_quote
         await _save_draft(conversation, "confirm", draft)
@@ -1830,16 +2014,17 @@ async def _finalize_booking(conversation: dict, channel: dict, agency_id: int, w
             agency_id, lead["id"], draft["offer_id"], draft["passenger_ids"],
             f"{quote['provider_base']:.2f}", currency, passengers,
             payment_gateway=gateway,
-            stripe_checkout_session_id=None,
-            paddle_transaction_id=session_ref,
+            payment_reference=session_ref,
             revalidated_amount=f"{live:.2f}" if live else None, revalidated_currency=currency,
             customer_facing_amount=f"{quote['customer_facing']:.2f}", agency_markup_amount=f"{quote['agency_markup']:.2f}",
             platform_fee_amount=f"{quote['platform_fee']:.2f}", markup_bps=quote["markup_bps"], platform_fee_bps=quote["platform_fee_bps"],
+            tax_amount=f"{quote['tax']:.2f}", payment_fee_amount=f"{quote['payment_fee']:.2f}",
         )
     except Exception:  # noqa: BLE001 — never send a payment link that can't be matched to a booking
         logger.exception("could not save the booking record for lead_id=%s", lead["id"])
         await _send_reply_via_channel(channel, wa_id, kind="text", text="I couldn't save your booking just now, so I haven't taken any payment. Reply *confirm* to try again.")
         return
+    await booking_records.sync_booking(session_ref, channel="whatsapp", product="flight", details={"description": description, "destination": draft.get("destination")})
 
     await _clear_booking(conversation)  # the identity details now live (encrypted) on the booking record only
     await _send_reply_via_channel(
@@ -2292,4 +2477,8 @@ async def whatsapp_takeover_sweep_loop(interval_seconds: int = 60) -> None:
             await run_whatsapp_abandonment_sweep()
         except Exception:  # noqa: BLE001
             logger.exception("WhatsApp abandonment sweep failed")
+        try:
+            await run_whatsapp_feedback_sweep()
+        except Exception:  # noqa: BLE001
+            logger.exception("WhatsApp feedback sweep failed")
         await asyncio.sleep(interval_seconds)

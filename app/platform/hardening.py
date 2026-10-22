@@ -44,8 +44,11 @@ class SecurityHeadersMiddleware:
             if message["type"] == "http.response.start":
                 headers = message.setdefault("headers", [])
                 present = {k.lower() for k, _ in headers}
+                # A response that sets its own frame-ancestors (the invoice PDF, shown in the dashboard's preview) opts out of the
+                # blanket X-Frame-Options: DENY, which would otherwise block it everywhere; the CSP is the stricter control.
+                own_framing = any(k.lower() == b"content-security-policy" and b"frame-ancestors" in v for k, v in headers)
                 for k, v in _SECURITY_HEADERS:
-                    if k in present:
+                    if k in present or (own_framing and k == b"x-frame-options"):
                         continue
                     if k == b"content-security-policy" and is_docs:
                         continue  # Swagger UI needs inline script and CDN assets
@@ -165,9 +168,9 @@ def production_config_problems() -> list[str]:
         problems.append("FRONTEND_BASE_URL must be your public https:// URL (checkout redirects are built from it).")
     if not settings.whatsapp_token_encryption_key:
         problems.append("WHATSAPP_TOKEN_ENCRYPTION_KEY must be set (it also encrypts stored passenger data).")
-    # Paddle is the only payment gateway: production must have it fully live.
+    # Paddle bills agencies' software (plans, credit packs) and must be fully live in production. It is never used for travel.
     if not settings.paddle_api_key or not settings.paddle_client_side_token:
-        problems.append("PADDLE_API_KEY and PADDLE_CLIENT_SIDE_TOKEN must be set — Paddle is the only payment gateway.")
+        problems.append("PADDLE_API_KEY and PADDLE_CLIENT_SIDE_TOKEN must be set — Paddle bills agency subscriptions.")
     if not settings.paddle_webhook_secret:
         problems.append("PADDLE_WEBHOOK_SECRET must be set so payments can be confirmed.")
     if settings.paddle_environment != "production":

@@ -78,7 +78,7 @@ When an independent agency is **unpublished** (credits ran out and the 30-day gr
 Every traveller payment, whichever surface it came from, takes the same route:
 
 1. The server reprices from the revalidated Duffel offer (`provider_base`) and adds the owning agency's markup (3–10 %, default 5 %): the card is charged `customer_facing`.
-2. The payment is created in **the platform's own Paddle account** (Paddle is merchant of record); the lead/booking is owned by the agency of the request context.
+2. The payment is created with the configured travel payment provider (never Paddle); the lead/booking is owned by the agency of the request context (the main site's is the platform-owned agency, no slug needed).
 3. Paddle's `transaction.completed` webhook marks the lead booked (`payment_collected_by = platform_paddle`), then issues the real Duffel order, paying Duffel `provider_base`, and writes a ledger row (`booking_ledger_entries`: provider base, agency markup, platform fee).
 4. For an independent agency the platform later owes that agency its markup less the platform fee; this is settled **manually** (see Known limitations). The legacy 5 % `commission_cents` is recorded on the lead.
 
@@ -97,7 +97,7 @@ The existing events (`session_started`, `trip_search`, `plan_generated`, `plan_d
 * First start after upgrading creates the agency and assigns legacy rows (check the log line `created the Plan To Travel main agency` / `assigned legacy direct-traffic records`).
 * Set `SUPER_ADMIN_EMAIL` **before the first start** so new-lead and booking notifications reach someone; otherwise edit the main agency's contact email afterwards.
 * Connect the main website's WhatsApp number like any agency's (admin → agency → WhatsApp).
-* Booking on the main site needs Paddle enabled exactly like an agency's; the payment is the platform's own.
+* Booking on the main site needs a travel payment provider enabled exactly like an agency's; the main site is priced by the same commission policy and both halves of the markup are the platform's own revenue.
 
 ## Known limitations
 

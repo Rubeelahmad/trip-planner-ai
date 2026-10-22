@@ -94,7 +94,7 @@ Ledger reasons found in code: `trial_grant`, `manual_adjustment` (admin, referen
   - Stripe: returns a hosted `checkout_url`.
   - Neither configured: the invoice stays `pending` for an admin to `POST /api/admin/invoices/{id}/mark-paid`.
 - Webhooks: [paddle_webhook.py](../app/platform/routers/paddle_webhook.py) (`transaction.completed`, `adjustment.updated`) and [stripe_webhook.py](../app/platform/routers/stripe_webhook.py) (`checkout.session.completed`). Both verify signatures and are 404 when their secret is unset. Invoice payments dedupe by event id (`stripe_events`, `paddle_events`); traveler booking payments are idempotent per gateway reference on the lead. Gateway fallback: the billing page itself reconciles pending Paddle invoices on every load, and `sync-stripe` / `sync-paddle` endpoints exist.
-- The traveler-facing flight payment gateway is a separate setting (`booking_payment_gateway`, default `paddle`), see [FLIGHT_BOOKING.md](FLIGHT_BOOKING.md).
+- The traveller-facing payment is a separate provider adapter (`TRAVEL_PAYMENT_PROVIDER`, default `none`), never Paddle: see [TRAVEL_PAYMENT_ARCHITECTURE.md](TRAVEL_PAYMENT_ARCHITECTURE.md) and [FLIGHT_BOOKING.md](FLIGHT_BOOKING.md).
 - Legacy commission: marking a lead `booked` with a `booking_value_cents` creates a one-off `source='admin'` invoice for `booking_commission_bps` (default 500 = 5%), only the first time (`leads.commission_invoice_id` set), see `repo.update_agency_lead`.
 
 ## 6. Packages, approval and promotion windows

@@ -74,7 +74,7 @@ def classify(method: str, path: str) -> Policy:
         return _AUTH
     if method in _WRITE_METHODS and (
         "/billing/" in path and ("checkout" in path or "sync-paddle" in path)
-        or path.endswith("/bookings/sync-paddle")
+        or path.endswith("/bookings/sync-payment")
     ):
         return _PAYMENT
     if method == "POST" and (path.endswith("/turn") or path.endswith("/turn/stream") or path.endswith("/recommendations")):

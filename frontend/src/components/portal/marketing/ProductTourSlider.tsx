@@ -580,13 +580,13 @@ function ProposalsMock() {
 }
 
 const BOOKINGS: {
-  ref: string; name: string; route: string; date: string; via: "Paddle" | "Stripe" | "Agency";
+  ref: string; name: string; route: string; date: string; via: "Card" | "Agency";
   status: "booked" | "hold"; amount: string; commission: string;
 }[] = [
-  { ref: "PT-4821", name: "Amara K.", route: "DXB → LHR", date: "Oct 29", via: "Paddle", status: "booked", amount: "AED 3,120", commission: "AED 94" },
-  { ref: "PT-4822", name: "Omar T.", route: "DXB → BKK", date: "Nov 03", via: "Stripe", status: "hold", amount: "AED 2,480", commission: "AED 74" },
+  { ref: "PT-4821", name: "Amara K.", route: "DXB → LHR", date: "Oct 29", via: "Card", status: "booked", amount: "AED 3,120", commission: "AED 94" },
+  { ref: "PT-4822", name: "Omar T.", route: "DXB → BKK", date: "Nov 03", via: "Card", status: "hold", amount: "AED 2,480", commission: "AED 74" },
   { ref: "PT-4823", name: "Farah S.", route: "AUH → CAI", date: "Nov 07", via: "Agency", status: "booked", amount: "AED 1,260", commission: "AED 38" },
-  { ref: "PT-4824", name: "Yusuf A.", route: "DXB → MLE", date: "Nov 12", via: "Paddle", status: "booked", amount: "AED 4,090", commission: "AED 123" },
+  { ref: "PT-4824", name: "Yusuf A.", route: "DXB → MLE", date: "Nov 12", via: "Card", status: "booked", amount: "AED 4,090", commission: "AED 123" },
 ];
 
 function BookingsMock() {

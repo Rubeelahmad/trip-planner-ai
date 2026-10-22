@@ -48,7 +48,8 @@ app/
     cache.py             Redis read-through cache helpers
     crypto.py            encryption of per-agency WhatsApp tokens
     schemas.py           request bodies for the platform API
-    stripe_gateway.py, paddle_gateway.py, booking_payments.py, booking_pricing.py, refunds.py
+    stripe_gateway.py, paddle_gateway.py (agency billing only), travel_payments/ (the traveller payment adapter), booking_payments.py, booking_pricing.py, pricing.py,
+    commission_policy.py, earnings.py, booking_records.py, invoices.py, booking_refunds.py, reconciliation.py, arrangement.py, refunds.py (agency billing refunds)
     whatsapp_gateway.py, ws_manager.py, notifications.py, email_gateway.py, email_templates.py
     google_calendar.py, proposals.py, proposal_pdf.py, trip_plans.py, package_copy.py, storage.py
     routers/             admin.py, agency.py, agency_planner.py, auth.py, public.py,
@@ -131,9 +132,10 @@ See [SECURITY.md](SECURITY.md).
 | Graph limits | `max_supervisor_hops` (8), `max_tool_iterations` (3), `max_guardrail_retries` (2) |
 | Auth | `jwt_secret`, `jwt_ttl_hours` (12), `super_admin_email`, `super_admin_password` |
 | Credits | `credit_cost_trip_search` (1), `credit_cost_plan_download` (1), `credit_cost_flight_search` (0), `credit_cost_hotel_search` (0), `trial_credits` (25) |
-| Booking pricing | `booking_commission_bps` (500, legacy), `booking_platform_fee_bps` (100), `booking_markup_default/min/max_bps` (500/300/1000), `booking_payment_gateway` (`paddle` default), `booking_price_tolerance_bps` (100) |
+| Booking pricing | the commission policy table (default agency 1.8 % + platform 1.2 %), `commission_max_bps` (1000), `booking_tax_bps`, `booking_payment_fee_bps` / `_fixed_minor`, `quote_ttl_minutes`, `booking_price_tolerance_bps` (100), `refund_review_hours`, `earnings_hotel_after_checkout`; legacy `booking_commission_bps` and `booking_markup_*` are unused |
+| Travel payments | `travel_payment_provider` (`none`/`sandbox`/`stripe`), `travel_payments_settlement_verified`, `allow_stripe` |
 | Stripe | `stripe_secret_key`, `stripe_publishable_key`, `stripe_webhook_secret`, `frontend_base_url` |
-| Paddle | `paddle_api_key`, `paddle_client_side_token`, `paddle_webhook_secret`, `paddle_environment` (`sandbox`) |
+| Paddle (agency software billing only) | `paddle_api_key`, `paddle_client_side_token`, `paddle_webhook_secret`, `paddle_environment` (`sandbox`) |
 | Storage | `storage_provider` (`local` or `s3`), `storage_local_dir`, `storage_local_base_url`, `s3_*`, `max_upload_mb` (15) |
 | WhatsApp | `whatsapp_webhook_verify_token`, `whatsapp_token_encryption_key`, `whatsapp_api_version` (`v21.0`), `whatsapp_takeover_auto_release_minutes` (5), `whatsapp_abandonment_nudge_minutes` (180), `whatsapp_abandonment_nudge_max_age_days` (14) |
 | Demo notifications | `smtp_*`, `demo_request_notify_email`, `demo_request_notify_whatsapp`, `platform_whatsapp_*` |

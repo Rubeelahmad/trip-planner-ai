@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   BedDouble,
@@ -11,7 +11,7 @@ import {
   Star,
   Users,
 } from "lucide-react";
-import type { HotelOfferOption } from "@/lib/api";
+import { ApiError, type HotelOfferOption } from "@/lib/api";
 import { publicApi } from "@/lib/b2bApi";
 import { Button, Card, EmptyState } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
@@ -23,7 +23,6 @@ import HotelMapLazy, { type MapPin as HotelMapPin } from "@/components/portal/se
 import BookingModal from "@/components/portal/search/BookingModal";
 import { readSelectedHotel } from "@/components/portal/search/detailStorage";
 import { humanize, plural, toAmount, tripDate } from "@/components/portal/search/utils";
-import { initPaddle } from "@/lib/paddle";
 
 function distanceKm(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }): number {
   const R = 6371;
@@ -65,25 +64,10 @@ export default function HotelDetailsView() {
   const fmtPrice = useFormatPrice();
   const [detail] = useState(() => readSelectedHotel(tenant.agencyKey));
   const [booking, setBooking] = useState(false);
-
-  useEffect(() => {
-    // Primes the Paddle.js overlay ahead of time (same gateway "Book now"
-    // uses for flights — settings.booking_payment_gateway) so BookingModal
-    // can open it inline instead of falling back to a hosted redirect link.
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await publicApi.plans();
-        if (cancelled || res.payment_gateway.booking_gateway !== "paddle" || !res.payment_gateway.paddle_client_side_token) return;
-        await initPaddle(res.payment_gateway.paddle_client_side_token, res.payment_gateway.paddle_environment);
-      } catch {
-        // Non-fatal — BookingModal falls back to Paddle's hosted checkout link.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  // Set when the server says the hotel's price moved (409): the new supplier
+  // price is what the next attempt is checked against, and the customer's
+  // total is shown only if the server sent one. Never retried automatically.
+  const [priceChange, setPriceChange] = useState<{ supplier: string; currency: string; customer: string | null; customerCurrency: string | null } | null>(null);
 
   const similar = useMemo(() => {
     if (!detail) return [];
@@ -126,7 +110,16 @@ export default function HotelDetailsView() {
   }
 
   const { hotel, params, nights } = detail;
-  const amount = toAmount(hotel.price);
+  // What the customer is charged = the booking modal's price (customer_price:
+  // supplier + commissions, tax and fee). The supplier price is only the
+  // fallback and what the server re-checks (total_amount).
+  const supplierPrice = priceChange?.supplier ?? hotel.price;
+  const supplierCurrency = priceChange?.currency ?? (hotel.currency || "USD");
+  const customerPrice = priceChange ? priceChange.customer : hotel.customer_price ?? null;
+  const customerCurrency = (priceChange ? priceChange.customerCurrency : hotel.customer_currency) || supplierCurrency;
+  const awaitingCustomerPrice = priceChange !== null && priceChange.customer === null;
+  const amount = toAmount(customerPrice) ?? toAmount(supplierPrice);
+  const amountCurrency = toAmount(customerPrice) !== null ? customerCurrency : supplierCurrency;
   const perNight = amount !== null && nights > 0 ? amount / nights : null;
   const mapPins: HotelMapPin[] = [hotel, ...similar]
     .filter((h): h is HotelOfferOption & { latitude: number; longitude: number } => Number.isFinite(h.latitude) && Number.isFinite(h.longitude))
@@ -190,12 +183,15 @@ export default function HotelDetailsView() {
           <Card className="space-y-4">
             <div>
               <p className="text-3xl font-bold tracking-tight tabular-nums">
-                {amount === null ? "Price on request" : fmtPrice(amount, hotel.currency || "USD")}
+                {amount === null ? "Price on request" : fmtPrice(amount, amountCurrency)}
               </p>
               <p className="text-xs text-muted">
                 total for {plural(nights, "night")}
-                {perNight !== null && nights > 1 && <> · ≈ {fmtPrice(Math.round(perNight), hotel.currency || "USD")}/night</>}
+                {perNight !== null && nights > 1 && <> · ≈ {fmtPrice(Math.round(perNight), amountCurrency)}/night</>}
               </p>
+              {awaitingCustomerPrice && (
+                <p className="mt-1 text-xs font-medium text-warning">Price updated. The final total is confirmed at checkout.</p>
+              )}
             </div>
             <div className="space-y-1.5 border-t border-border pt-3 text-sm">
               <p className="flex items-center justify-between">
@@ -251,14 +247,13 @@ export default function HotelDetailsView() {
           // Deliberately the raw formatPrice, not the converted fmtPrice —
           // this is the actual Stripe checkout amount, which must always
           // show the real currency being charged.
-          priceLabel={formatPrice(amount, hotel.currency || "USD")}
+          priceLabel={awaitingCustomerPrice ? "the updated price" : formatPrice(amount, amountCurrency)}
           testModeNote={
             hotel.hotel_id?.startsWith("MOCK")
               ? "This is sample/demo hotel data — no real room will be reserved."
               : undefined
           }
           onClose={() => setBooking(false)}
-          paddleConfirmationPath="/hotels/booking-confirmation"
           onSubmit={(contact) =>
             publicApi.bookHotel({
               ...contact,
@@ -267,10 +262,35 @@ export default function HotelDetailsView() {
               check_in: params.check_in,
               check_out: params.check_out,
               adults: params.adults,
-              total_amount: hotel.price || "0",
-              currency: hotel.currency || "USD",
+              hotel_id: hotel.hotel_id,
+              // The supplier price, which the server re-checks against the
+              // provider; the customer-facing total is built server-side.
+              total_amount: supplierPrice || "0",
+              currency: supplierCurrency,
             }).catch((err) => {
-              toast.error("Could not start checkout — please try again.");
+              if (err instanceof ApiError && err.status === 409 && err.data) {
+                const newAmount = err.data.new_total_amount;
+                const newCurrency = err.data.new_currency;
+                if (typeof newAmount === "string" && typeof newCurrency === "string") {
+                  const newCustomer = err.data.new_customer_amount;
+                  const newCustomerCurrency = err.data.new_customer_currency;
+                  const hasCustomer = typeof newCustomer === "string";
+                  const customerCur = typeof newCustomerCurrency === "string" ? newCustomerCurrency : newCurrency;
+                  setPriceChange({
+                    supplier: newAmount,
+                    currency: newCurrency,
+                    customer: hasCustomer ? newCustomer : null,
+                    customerCurrency: hasCustomer ? customerCur : null,
+                  });
+                  toast.error(
+                    hasCustomer
+                      ? `The hotel's price changed to ${formatPrice(newCustomer, customerCur)}. Please review it, then confirm to continue.`
+                      : "The hotel's price changed. Please review the updated price, then confirm to continue."
+                  );
+                  throw err;
+                }
+              }
+              toast.error(err instanceof ApiError && (err.status === 410 || err.status === 503) ? err.message : "Could not start checkout — please try again.");
               throw err;
             })
           }

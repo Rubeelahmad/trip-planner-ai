@@ -19,10 +19,14 @@ Every document cites the source files it was written from. Where the code does n
 ### Setup and operations
 - [QUICKSTART.md](QUICKSTART.md) — fastest path to a running backend and frontend.
 - [SETUP.md](SETUP.md) — detailed setup and configuration.
+- [PAYMENTS_AND_REFUNDS.md](PAYMENTS_AND_REFUNDS.md): booking payments end to end: separate payment / booking / refund states, secure payment links, reconciliation, Super Admin-approved customer refunds, WhatsApp dashboard sync, and the runbooks for agency staff and Super Admin.
+- [TRAVEL_PAYMENT_ARCHITECTURE.md](TRAVEL_PAYMENT_ARCHITECTURE.md): how a traveller's money is collected and refunded through a provider adapter, why Paddle is not used for travel, what Duffel's payment options actually support (prefunded balance, markup, availability), the blockers and next steps.
+- [COMMISSIONS_AND_EARNINGS.md](COMMISSIONS_AND_EARNINGS.md): the centralised commission policy (agency 1.8 % + platform 1.2 %, Super Admin only), the pricing formula and snapshots, the earnings ledger, eligibility, settlements, reconciliation and the refund reversal policy.
+- [BOOKING_PAYMENTS_AND_INVOICES.md](BOOKING_PAYMENTS_AND_INVOICES.md): the unified booking record, invoices and credit notes with signed PDF links, the bookings tables, Super Admin refund approval with the airline's cancellation quote, the refund policy and edge cases.
 - [BRAND_STUDIO.md](BRAND_STUDIO.md) — the agency Website & Brand Studio: owner guide, what is and is not built, legal control, security, caching, custom-domain readiness.
 - [CREDITS_AND_PRICING.md](CREDITS_AND_PRICING.md) — credit costs, the zero-credit service gate, and the recommended pricing model.
 - [MAIN_AGENCY.md](MAIN_AGENCY.md) — the main website as a first-class (platform-owned) agency: context resolution, ownership, acting session, reporting.
-- [PADDLE_GO_LIVE.md](PADDLE_GO_LIVE.md) — Paddle sandbox → production checklist; Paddle is the only payment gateway.
+- [PADDLE_GO_LIVE.md](PADDLE_GO_LIVE.md) — Paddle sandbox → production checklist for agency software billing (Paddle is not used for travel).
 - [DEPLOYMENT.md](DEPLOYMENT.md) — environments, full environment-variable table, first-start behaviour, scaling limits, go-live checklist.
 - [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — symptom → cause → fix, drawn from real incidents.
 - [DEVELOPMENT_WORKFLOW.md](DEVELOPMENT_WORKFLOW.md) — repo layout, commands, conventions, PR checklist.

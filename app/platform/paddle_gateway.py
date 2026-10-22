@@ -1,31 +1,8 @@
-"""Paddle Billing for agency plan/credit-pack purchases AND (see
-create_lead_booking_transaction below) the traveler trip-booking payment
-— the merchant-of-record alternative to stripe_gateway.py, for running
-real checkouts before the platform has a registered business entity
-Stripe would require. See config.py's paddle_* settings for setup.
+"""Paddle Billing for agency SOFTWARE billing only: plan subscriptions and credit packs.
 
-Paddle is the PRIMARY gateway for both agency billing and traveler
-bookings today (settings.booking_payment_gateway governs the latter) —
-Stripe stays fully implemented in parallel as the documented future
-switch-over once the platform's own Stripe business entity is in place;
-flipping that one setting is the whole migration, no code change needed.
-
-Integration shape is fundamentally different from Stripe's, which the
-callers (routers/agency.py, the frontend billing page) have to branch on:
-- Stripe Checkout is a hosted, redirect-to-a-different-domain page — the
-  browser navigates away and Stripe redirects back to success_url/cancel_url.
-- Paddle Checkout (Paddle.js) is an inline overlay the buyer never leaves
-  the page for — this module only ever creates a `transaction` (the thing
-  Paddle Checkout opens for); there is no "checkout URL" to redirect to in
-  the normal flow (Paddle does return one, exposed here for the rare case
-  the frontend wants a plain link instead of the JS overlay, but the
-  primary path is passing the transaction id to Paddle.Checkout.open()).
-
-Idempotency: a transaction's own id is stored on the invoice
-(paddle_transaction_id) and reused if still open — same shape as Stripe's
-checkout-session reuse. `mark_invoice_paid_via_paddle` (repo.py) is
-transactionally idempotent per Paddle event id, mirroring
-mark_invoice_paid_via_stripe exactly."""
+Paddle is never used for travel: its acceptable-use policy prohibits travel reservation services, so a traveller's payment,
+refund and the supplier settlement go through the travel payment provider adapter (platform/travel_payments). Nothing in this
+module may create, apply or refund a traveller's booking payment. See docs/TRAVEL_PAYMENT_ARCHITECTURE.md."""
 import hashlib
 import hmac
 import logging
@@ -36,7 +13,6 @@ from app.tools.http import new_client
 
 from app.config import settings
 from app.platform import notifications, repo
-from app.platform.booking_payments import apply_lead_booking_payment
 
 logger = logging.getLogger("trip_planner.platform.paddle_gateway")
 
@@ -207,77 +183,7 @@ async def create_transaction(invoice: dict) -> dict:
     return data
 
 
-async def create_lead_booking_transaction(
-    lead: dict, agency: dict, *, amount_cents: int, currency: str, description: str,
-) -> tuple[str, str | None]:
-    """Returns (transaction_id, checkout_url-or-None) for a traveler to pay
-    for their trip directly via Paddle — the public flights/hotels "Book
-    now" flow (routers/public.py). Mirrors
-    stripe_gateway.create_lead_booking_checkout_session's role exactly,
-    but as a one-off Paddle transaction (no invoice row involved, unlike
-    create_transaction above): the money lands in the platform's own
-    Paddle account, and `custom_data.booking_lead_id` (not `invoice_id`)
-    is what the webhook branches on (see routers/paddle_webhook.py).
-    `transaction_id` is what the frontend passes to
-    Paddle.Checkout.open({transactionId}) — the inline overlay is the
-    primary path; `checkout_url` is Paddle's own hosted fallback link for
-    the rare case the frontend can't run the JS overlay (e.g. a reopened
-    tab), None if Paddle didn't return one."""
-    description = description[:150]
-    body = {
-        "items": [
-            {
-                "quantity": 1,
-                "price": {
-                    "description": description,
-                    "name": description,
-                    "unit_price": {"amount": str(amount_cents), "currency_code": currency.upper()},
-                    "product": {"name": description, "tax_category": "saas"},
-                    "tax_mode": "internal",
-                },
-            }
-        ],
-        "currency_code": currency.upper(),
-        "custom_data": {"booking_lead_id": str(lead["id"]), "agency_id": str(agency["id"])},
-    }
-    try:
-        async with new_client(timeout=15) as client:
-            resp = await client.post(f"{settings.paddle_api_base}/transactions", headers=_headers(), json=body)
-        resp.raise_for_status()
-    except httpx.HTTPStatusError as e:
-        raise PaddleGatewayError(f"Could not start checkout with Paddle: {e.response.text[:300]}") from e
-    except httpx.HTTPError as e:
-        raise PaddleGatewayError(f"Could not start checkout with Paddle: {e}") from e
-
-    data = resp.json()["data"]
-    await repo.set_lead_paddle_transaction(lead["id"], data["id"])
-    checkout_url = (data.get("checkout") or {}).get("url")
-    return data["id"], checkout_url
-
-
-async def sync_lead_booking_transaction(transaction_id: str) -> None:
-    """Called right after Paddle's checkout overlay reports completion for
-    a traveler "Book Now" transaction (the frontend's checkout.completed
-    event handler, via custom_data.booking_lead_id) — proactively checks
-    the transaction's actual status and applies it immediately, rather
-    than depending entirely on the webhook (routers/paddle_webhook.py),
-    which needs PADDLE_WEBHOOK_SECRET configured AND a publicly reachable
-    endpoint for Paddle to call — neither of which is guaranteed in local/
-    sandbox development. Safe to call any number of times: funnels through
-    the same idempotent apply_lead_booking_payment the webhook uses (keyed
-    on transaction id), so a retry or a race with a slightly-later webhook
-    delivery is a safe no-op. Does nothing (not an error) if the
-    transaction isn't actually completed yet — the confirmation page's own
-    poll just keeps showing "pending" until it is."""
-    transaction = await _get_transaction(transaction_id)
-    if transaction is None or transaction.get("status") != "completed":
-        return
-    amount_total = ((transaction.get("details") or {}).get("totals") or {}).get("total")
-    currency = transaction.get("currency_code") or "USD"
-    if amount_total is None:
-        logger.error("Paddle transaction %s completed but has no totals.total to sync", transaction_id)
-        return
-    await apply_lead_booking_payment(gateway="paddle", reference=transaction_id, amount_cents=int(amount_total), currency=currency)
+_PAID_STATUSES = frozenset({"paid", "completed"})
 
 
 async def sync_invoice_status(invoice: dict) -> dict | None:
@@ -291,7 +197,7 @@ async def sync_invoice_status(invoice: dict) -> dict | None:
     if not transaction_id:
         return None
     transaction = await _get_transaction(transaction_id)
-    if transaction is None or transaction.get("status") != "completed":
+    if transaction is None or transaction.get("status") not in _PAID_STATUSES:
         return None
     paid_invoice = await repo.mark_invoice_paid_via_paddle(
         invoice["id"], event_id=f"sync:{transaction_id}", transaction_id=transaction_id,
@@ -307,7 +213,7 @@ async def sync_invoice_status(invoice: dict) -> dict | None:
     return paid_invoice
 
 
-async def refund_transaction(transaction_id: str, refund_amount_cents: int, original_amount_cents: int) -> str:
+async def refund_transaction(transaction_id: str, refund_amount_cents: int, original_amount_cents: int, reason: str = "Refund approved per Plan To Travel's refund policy") -> str:
     """Creates a refund adjustment on the transaction — a `full` adjustment
     (Paddle refunds the whole thing, no item breakdown needed) when the
     refund covers the entire original charge, a `partial` one (naming the
@@ -319,7 +225,7 @@ async def refund_transaction(transaction_id: str, refund_amount_cents: int, orig
             "action": "refund",
             "type": "full",
             "transaction_id": transaction_id,
-            "reason": "Refund approved per Plan To Travel's refund policy",
+            "reason": reason[:250],
         }
     else:
         transaction = await _get_transaction(transaction_id)
@@ -330,7 +236,7 @@ async def refund_transaction(transaction_id: str, refund_amount_cents: int, orig
             "action": "refund",
             "type": "partial",
             "transaction_id": transaction_id,
-            "reason": "Refund approved per Plan To Travel's refund policy",
+            "reason": reason[:250],
             "items": [{"item_id": line_items[0]["id"], "type": "partial", "amount": str(refund_amount_cents)}],
         }
     try:
@@ -338,10 +244,36 @@ async def refund_transaction(transaction_id: str, refund_amount_cents: int, orig
             resp = await client.post(f"{settings.paddle_api_base}/adjustments", headers=_headers(), json=body)
         resp.raise_for_status()
     except httpx.HTTPStatusError as e:
-        raise PaddleGatewayError(f"Could not refund via Paddle: {e.response.text[:300]}") from e
+        err = PaddleGatewayError(f"Could not refund via Paddle: {e.response.text[:300]}")
+        err.status_code = e.response.status_code      # 4xx = Paddle refused (definitive); 5xx / none = outcome unknown
+        raise err from e
     except httpx.HTTPError as e:
         raise PaddleGatewayError(f"Could not refund via Paddle: {e}") from e
     return resp.json()["data"]["id"]
+
+
+async def cancel_transaction(transaction_id: str) -> bool:
+    """Best-effort: asks Paddle to cancel a transaction that was never paid, so its checkout can no longer be completed.
+    Paddle only allows this for some statuses; a refusal is not an error (the server-side link gate is what actually
+    stops a new payment). Returns True only if Paddle accepted the cancellation."""
+    try:
+        async with new_client(timeout=15) as client:
+            resp = await client.patch(f"{settings.paddle_api_base}/transactions/{transaction_id}", headers=_headers(), json={"status": "canceled"})
+        return resp.status_code < 300
+    except httpx.HTTPError:
+        return False
+
+
+async def list_adjustments(transaction_id: str) -> list[dict]:
+    """Every adjustment (refund) Paddle holds for a transaction: used to find a refund that was created but whose
+    response we never saw (a timeout), so a retry adopts it instead of creating a second one."""
+    try:
+        async with new_client(timeout=15) as client:
+            resp = await client.get(f"{settings.paddle_api_base}/adjustments", params={"transaction_id": transaction_id, "per_page": 50}, headers=_headers())
+        resp.raise_for_status()
+    except httpx.HTTPError as e:
+        raise PaddleGatewayError(f"Could not list refunds: {e}") from e
+    return resp.json().get("data") or []
 
 
 async def get_adjustment_details(adjustment_id: str) -> dict:

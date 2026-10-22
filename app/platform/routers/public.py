@@ -21,8 +21,8 @@ from app.agents.selection import (
 )
 from app.config import settings
 from app.db import repository
-from app.platform import cache, notifications, paddle_gateway, proposal_pdf, repo, storage
-from app.platform.booking_pricing import quote_booking
+from app.platform import booking_records, cache, payment_links, travel_payments, notifications, proposal_pdf, repo, storage
+from app.platform.booking_pricing import quote_for_agency
 from app.platform.payment_guards import booking_attempts, validated_amount_cents
 from app.platform.deps import (
     SlidingWindowLimiter,
@@ -35,12 +35,12 @@ from app.platform.deps import (
     require_feature,
     resolve_agency_key,
 )
-from app.platform import stripe_gateway
+from app.platform.travel_payments import TravelPaymentsUnavailable, service as tp_service
 from app.platform.schemas import DemoRequestCreate, EnquiryRequest, FlightBookingRequest, HotelBookingRequest, PriceAlertCreate
 from app.tools import currency
 from app.tools.duffel_client import DuffelNotConfigured, resolve_place, suggest_places
 from app.tools.flights import create_order, get_fare_options, get_offer, search_flights
-from app.tools.hotels import search_hotels
+from app.tools.hotels import revalidate_hotel, search_hotels
 from app.tools.ip_geolocation import display_label as geo_display_label
 from app.tools.ip_geolocation import locate_ip
 from app.tools.search_cache import cached_search
@@ -194,8 +194,8 @@ async def public_plans():
             # now" payment actually uses (settings.booking_payment_gateway)
             # — the frontend must read THIS, not `primary` above, to know
             # whether to open the Paddle.js overlay or redirect to Stripe.
-            "booking_gateway": settings.booking_payment_gateway,
-            # Safe to expose to the browser — Paddle.js needs this to open
+            "booking_gateway": travel_payments.provider_name(),
+            # Paddle.js needs this for the agency SaaS billing overlay only (never for travel): safe to expose
             # the checkout overlay, analogous to Stripe's publishable key.
             "paddle_client_side_token": settings.paddle_client_side_token or None,
             "paddle_environment": settings.paddle_environment,
@@ -531,6 +531,8 @@ async def hotel_search(
         raise HTTPException(status_code=502, detail="Hotel search is temporarily unavailable. Please try again.")
 
     options = sorted(label_all_hotel_options(hotel_offers_from_result(result)), key=_price_key)
+    if ctx.agency_id is not None:
+        await _attach_customer_prices(options, ctx)
     sample = "mock" in result
     response = {
         "options": options,
@@ -556,6 +558,13 @@ def _amount_cents(total_amount: str) -> int:
         return round(float(total_amount) * 100)
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="Invalid price.")
+
+
+def _opt_float(value) -> float | None:
+    try:
+        return float(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _amount_float(total_amount: str) -> float:
@@ -610,12 +619,7 @@ async def _revalidate_flight_offer(req: FlightBookingRequest, ctx: WidgetContext
     price_moved = quoted > 0 and abs(actual - quoted) / quoted * 10_000 > settings.booking_price_tolerance_bps
     if offer["currency"] != req.currency.upper() or price_moved:
         agency = await repo.get_agency(ctx.agency_id) if ctx.agency_id is not None else None
-        new_quote = quote_booking(
-            provider_base=actual, currency=offer["currency"],
-            agency_markup_bps=agency.get("booking_markup_bps") if agency else None,
-            platform_owned=bool(agency and agency.get("is_platform_owned")),
-            platform_fee_bps_override=agency.get("plan_platform_fee_bps") if agency else None,
-        )
+        new_quote = await quote_for_agency(agency, product="flight", provider_base=actual, currency=offer["currency"], supplier_tax=_opt_float(offer.get("tax_price")))
         raise HTTPException(status_code=409, detail={
             "message": "This flight's price has changed — please confirm the new price to continue.",
             "new_total_amount": offer["price"], "new_currency": offer["currency"],
@@ -682,9 +686,8 @@ async def _hold_flight_offer(req: FlightBookingRequest, offer: dict, ctx: Widget
     # (see book_flight). The Duffel hold order itself and its eventual
     # payment still only ever reference offer["price"] + extras_total
     # (the provider's own price), never this marked-up figure.
-    quote = quote_booking(
-        provider_base=float(offer["price"]) + extras_total, currency=offer["currency"],
-        agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")), platform_fee_bps_override=agency.get("plan_platform_fee_bps"),
+    quote = await quote_for_agency(
+        agency, product="flight", provider_base=float(offer["price"]) + extras_total, currency=offer["currency"], supplier_tax=_opt_float(offer.get("tax_price")),
     )
 
     trip = f"{req.origin.strip().upper()} → {req.destination.strip().upper()}"
@@ -720,6 +723,7 @@ async def _hold_flight_offer(req: FlightBookingRequest, offer: dict, ctx: Widget
         revalidated_amount=offer["price"], revalidated_currency=offer["currency"],
         customer_facing_amount=f"{quote.customer_facing:.2f}", agency_markup_amount=f"{quote.agency_markup:.2f}",
         platform_fee_amount=f"{quote.platform_fee:.2f}", markup_bps=quote.markup_bps, platform_fee_bps=quote.platform_fee_bps,
+        tax_amount=f"{quote.tax:.2f}", payment_fee_amount=f"{quote.payment_fee:.2f}",
         selected_services=services or None,
     )
     await repo.mark_flight_order_on_hold(
@@ -738,13 +742,12 @@ async def _hold_flight_offer(req: FlightBookingRequest, offer: dict, ctx: Widget
 async def _start_offer_checkout(
     *, request: Request, ctx: WidgetContext, name: str, email: str, phone: str, source: str, note: str,
     description: str, total_amount: str, currency: str, success_path: str, cancel_path: str,
-    on_session_created=None,
+    on_session_created=None, booking_meta: dict | None = None,
 ) -> dict:
     """Shared by flight/hotel booking below: upsert the lead, start a
-    checkout with whichever gateway is primary for traveler bookings
-    today (settings.booking_payment_gateway — Paddle for now, Stripe
-    fully implemented in parallel as the documented future switch-over),
-    return what the frontend needs to complete it. Requires an agency
+    checkout with the configured travel payment provider (see
+    platform/travel_payments; never Paddle), return what the frontend
+    needs to complete it: `redirect_url` is where the browser goes next. Requires an agency
     context — direct platform/marketplace traffic (no X-Agency-Key) has
     no agency to collect payment on behalf of, so can't book directly
     here.
@@ -757,9 +760,7 @@ async def _start_offer_checkout(
     if ctx.agency_id is None:
         raise HTTPException(status_code=400, detail="Booking isn't available outside an agency's planner.")
     booking_attempts.check(client_ip(request), email)
-    gateway = settings.booking_payment_gateway
-    gateway_enabled = settings.paddle_enabled if gateway == "paddle" else settings.stripe_enabled
-    if not gateway_enabled:
+    if travel_payments.provider_name() is None:
         raise HTTPException(status_code=409, detail="Online booking isn't set up for this agency yet.")
 
     agency = await repo.get_agency(ctx.agency_id)
@@ -781,38 +782,42 @@ async def _start_offer_checkout(
     success_url = f"{base}{success_path}&session_id={{CHECKOUT_SESSION_ID}}" + (f"&{carry}" if carry else "")
     cancel_url = f"{base}{cancel_path}" + (f"?{carry}" if carry else "")
 
-    checkout_url: str | None
-    if gateway == "paddle":
-        try:
-            gateway_reference, checkout_url = await paddle_gateway.create_lead_booking_transaction(
-                lead, agency, amount_cents=amount_cents, currency=currency, description=description,
-            )
-        except paddle_gateway.PaddleGatewayError as e:
-            raise HTTPException(status_code=502, detail=str(e))
-    else:
-        try:
-            gateway_reference, checkout_url = await stripe_gateway.create_lead_booking_checkout_session(
-                lead, agency, amount_cents=amount_cents, currency=currency, description=description,
-                success_url=success_url, cancel_url=cancel_url,
-            )
-        except stripe_gateway.StripeGatewayError as e:
-            raise HTTPException(status_code=502, detail=str(e))
+    try:
+        gateway, session = await tp_service.start_checkout(
+            lead, agency, amount_minor=amount_cents, currency=currency, description=description, success_url=success_url, cancel_url=cancel_url,
+        )
+    except TravelPaymentsUnavailable as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    gateway_reference = session.reference
 
     if on_session_created is not None:
         await on_session_created(lead, gateway, gateway_reference)
+    # The unified booking record, with the exact price breakdown the customer was just quoted (see booking_records).
+    meta = booking_meta or {}
+    await booking_records.record_checkout(
+        lead=lead, agency=agency, transaction_id=gateway_reference, product=meta.get("product"), quote=meta.get("quote"),
+        details=meta.get("details"), total_cents=amount_cents, currency=currency, provider=gateway, snapshot_extra=meta.get("snapshot"),
+    )
+    # One secure, expiring link per payment: the browser always lands on /pay, which asks the server whether the payment can
+    # be made and then goes to the provider's hosted page (or, in the sandbox, shows the test payment).
+    token = await payment_links.create_link(
+        agency=agency, lead=lead, transaction_id=gateway_reference, amount_cents=amount_cents, currency=currency, provider=gateway,
+        checkout_url=session.checkout_url, success_url=success_url, cancel_url=cancel_url,
+    )
+    pay_url = f"{base}/pay?t={token}" + (f"&agy={agency['slug']}" if agency.get("slug") else "")
 
     await repo.record_event(
         source, agency_id=ctx.agency_id, visitor_id=ctx.visitor_id,
         metadata={"lead_id": lead["id"], "amount_cents": amount_cents, "currency": currency},
     )
     return {
+        "provider": gateway,
         "gateway": gateway,
-        "checkout_url": checkout_url,
-        # Only meaningful for gateway="paddle" — the frontend passes this
-        # to Paddle.Checkout.open({transactionId}) for the inline overlay,
-        # which is the primary path (checkout_url is Paddle's own hosted
-        # fallback link, not guaranteed present).
-        "transaction_id": gateway_reference if gateway == "paddle" else None,
+        "reference": gateway_reference,
+        "transaction_id": gateway_reference,
+        "checkout_url": session.checkout_url,
+        "pay_url": pay_url,
+        "redirect_url": session.checkout_url or pay_url,
     }
 
 
@@ -853,11 +858,9 @@ async def flight_fare_options(
     # charges a different one at checkout.
     if ctx.agency_id is not None:
         agency = await repo.get_agency(ctx.agency_id)
-        markup_bps = agency.get("booking_markup_bps") if agency else None
-        owned = bool(agency and agency.get("is_platform_owned"))
         for fare in fares:
             try:
-                quote = quote_booking(provider_base=float(fare["price"]), currency=fare["currency"], agency_markup_bps=markup_bps, platform_owned=owned, platform_fee_bps_override=agency.get("plan_platform_fee_bps") if agency else None)
+                quote = await quote_for_agency(agency, product="flight", provider_base=float(fare["price"]), currency=fare["currency"], supplier_tax=_opt_float(fare.get("tax_price")))
             except (TypeError, ValueError):
                 continue
             fare["customer_price"] = f"{quote.customer_facing:.2f}"
@@ -906,9 +909,8 @@ async def book_flight(req: FlightBookingRequest, request: Request, ctx: WidgetCo
     # quote.customer_facing; Duffel is only ever paid quote.provider_base
     # (create_order's own `payments`/pay_for_held_order reference the
     # provider price exactly, never the marked-up figure).
-    quote = quote_booking(
-        provider_base=float(offer["price"]) + extras_total, currency=offer["currency"],
-        agency_markup_bps=agency.get("booking_markup_bps"), platform_owned=bool(agency.get("is_platform_owned")), platform_fee_bps_override=agency.get("plan_platform_fee_bps"),
+    quote = await quote_for_agency(
+        agency, product="flight", provider_base=float(offer["price"]) + extras_total, currency=offer["currency"], supplier_tax=_opt_float(offer.get("tax_price")),
     )
 
     trip = f"{req.origin.strip().upper()} → {req.destination.strip().upper()}"
@@ -924,11 +926,11 @@ async def book_flight(req: FlightBookingRequest, request: Request, ctx: WidgetCo
             f"{quote.provider_base:.2f}", quote.currency,
             [p.model_dump() for p in req.passengers],
             payment_gateway=gateway,
-            stripe_checkout_session_id=gateway_reference if gateway == "stripe" else None,
-            paddle_transaction_id=gateway_reference if gateway == "paddle" else None,
+            payment_reference=gateway_reference,
             revalidated_amount=offer["price"], revalidated_currency=offer["currency"],
             customer_facing_amount=f"{quote.customer_facing:.2f}", agency_markup_amount=f"{quote.agency_markup:.2f}",
             platform_fee_amount=f"{quote.platform_fee:.2f}", markup_bps=quote.markup_bps, platform_fee_bps=quote.platform_fee_bps,
+            tax_amount=f"{quote.tax:.2f}", payment_fee_amount=f"{quote.payment_fee:.2f}",
             selected_services=services or None,
         )
 
@@ -941,6 +943,9 @@ async def book_flight(req: FlightBookingRequest, request: Request, ctx: WidgetCo
         total_amount=f"{quote.customer_facing:.2f}", currency=quote.currency,
         success_path="/flights/booking-confirmation?", cancel_path="/flights",
         on_session_created=_store_order_request,
+        booking_meta={"product": "flight", "quote": quote, "snapshot": {"offer_reference": req.offer_id, "validation": "revalidated"}, "details": {
+            "description": f"Flight {trip}", "origin": req.origin.strip().upper(), "destination": req.destination.strip().upper(),
+            "departure_date": req.departure_date, "return_date": req.return_date, "passengers": len(req.passengers)}},
     )
 
 
@@ -977,8 +982,7 @@ async def pay_flight_hold(order_request_id: int, request: Request, ctx: WidgetCo
     async def _attach_payment_reference(_lead: dict, gateway: str, gateway_reference: str) -> None:
         await repo.set_flight_order_request_payment_reference(
             order_request_id, payment_gateway=gateway,
-            stripe_checkout_session_id=gateway_reference if gateway == "stripe" else None,
-            paddle_transaction_id=gateway_reference if gateway == "paddle" else None,
+            payment_reference=gateway_reference,
         )
 
     return await _start_offer_checkout(
@@ -992,48 +996,119 @@ async def pay_flight_hold(order_request_id: int, request: Request, ctx: WidgetCo
     )
 
 
+async def _attach_customer_prices(options: list[dict], ctx: WidgetContext) -> None:
+    """Adds `customer_price`/`customer_currency` (supplier price + this agency's commissions, tax and fee) to each option; the
+    raw `price` stays the supplier figure the booking endpoint re-checks. Mirrors the flight fare options."""
+    agency = await repo.get_agency(ctx.agency_id)
+    if agency is None:
+        return
+    for option in options:
+        try:
+            q = await quote_for_agency(agency, product="hotel", provider_base=float(option["price"]), currency=option["currency"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        option["customer_price"], option["customer_currency"] = f"{q.customer_facing:.2f}", q.currency
+
+
+async def _revalidate_hotel_offer(req: HotelBookingRequest, agency: dict) -> tuple[float, str]:
+    """The supplier price the server will charge for, taken from the provider, never from the request. The offer is looked up
+    in the (cached) search for the same stay; a live Duffel result is re-priced through `revalidate_hotel`. Raises 410 if the
+    offer is gone, 503 if it cannot be confirmed, and 409 with the current price if it moved beyond the tolerance."""
+    try:
+        result = await search_hotels(req.city.strip(), req.check_in, req.check_out, req.adults, max_results=10)
+    except Exception:  # noqa: BLE001
+        logger.exception("hotel revalidation search failed")
+        raise HTTPException(status_code=503, detail="Could not confirm this hotel's current price — please try again.")
+    wanted = (req.hotel_id or "").upper()
+    offer = next((h for h in hotel_offers_from_result(result)
+                  if (wanted and str(h.get("hotel_id") or "").upper() == wanted) or (not wanted and h.get("name") == req.hotel_name)), None)
+    if offer is None:
+        raise HTTPException(status_code=410, detail="This hotel is no longer available for those dates — please search again.")
+    currency = str(offer.get("currency") or "").upper()
+    live = _amount_float(offer.get("price"))
+    if str(offer.get("hotel_id") or "").upper().startswith("MOCK") or "mock" in result:
+        status = "unverified"
+    else:
+        status, live_price = await revalidate_hotel(offer)
+        if live_price is not None:
+            live = live_price
+    if status == "expired":
+        raise HTTPException(status_code=410, detail="This hotel rate has expired — please search again.")
+    if status == "unavailable":
+        raise HTTPException(status_code=503, detail="Could not confirm this hotel's current price — please try again.")
+    if live <= 0 or not currency:
+        raise HTTPException(status_code=410, detail="This hotel is no longer available for those dates — please search again.")
+    quoted = _amount_float(req.total_amount)
+    if currency != req.currency.upper() or (quoted > 0 and abs(live - quoted) / quoted * 10_000 > settings.booking_price_tolerance_bps):
+        new_quote = await quote_for_agency(agency, product="hotel", provider_base=live, currency=currency)
+        raise HTTPException(status_code=409, detail={
+            "message": "This hotel's price has changed — please review the new price to continue.", "new_total_amount": f"{live:.2f}", "new_currency": currency,
+            "new_customer_amount": f"{new_quote.customer_facing:.2f}", "new_customer_currency": new_quote.currency,
+        })
+    return live, currency
+
+
 @router.post("/hotels/book", status_code=201, dependencies=[Depends(require_service("booking"))])
 async def book_hotel(req: HotelBookingRequest, request: Request, ctx: WidgetContext = Depends(get_widget_context)):
+    if ctx.agency_id is None:
+        raise HTTPException(status_code=400, detail="Booking isn't available outside an agency's planner.")
+    agency = await repo.get_agency(ctx.agency_id)
+    if agency is None:
+        raise HTTPException(status_code=404, detail="Agency not found.")
+    supplier_price, currency = await _revalidate_hotel_offer(req, agency)
+    quote = await quote_for_agency(agency, product="hotel", provider_base=supplier_price, currency=currency)
     note = (
         f"Direct hotel booking: {req.hotel_name}, {req.city}, {req.check_in} → {req.check_out}, "
-        f"{req.adults} adult(s) — {req.currency} {req.total_amount}"
+        f"{req.adults} adult(s) — {quote.currency} {quote.customer_facing:.2f}"
     )
     return await _start_offer_checkout(
         request=request, ctx=ctx, name=req.name, email=req.email, phone=req.phone,
         source="hotel_booking", note=note,
         description=f"{req.hotel_name} — {req.check_in} to {req.check_out}",
-        total_amount=req.total_amount, currency=req.currency,
+        total_amount=f"{quote.customer_facing:.2f}", currency=quote.currency,
         success_path="/hotels/booking-confirmation?", cancel_path="/hotels",
+        booking_meta={"product": "hotel", "quote": quote, "snapshot": {"offer_reference": req.hotel_id or req.hotel_name, "validation": "revalidated"}, "details": {
+            "description": req.hotel_name, "hotel_name": req.hotel_name, "city": req.city, "check_in": req.check_in, "check_out": req.check_out, "adults": req.adults}},
     )
 
 
-@router.post("/bookings/sync-paddle")
-async def sync_paddle_booking(transaction_id: str = Query(min_length=1, max_length=200)):
-    """Called right after Paddle's inline checkout overlay reports
-    checkout.completed (the frontend never navigates away for Paddle, so
-    there's no redirect-driven equivalent of Stripe's success_url) — a
-    best-effort proactive check that doesn't depend on
-    PADDLE_WEBHOOK_SECRET being configured or this server being publicly
-    reachable, neither of which is guaranteed in local/sandbox
-    development (see paddle_gateway.sync_lead_booking_transaction). Always
-    returns 200 regardless of outcome; the confirmation page's own
-    /bookings/status poll is the real source of truth."""
+@router.post("/bookings/sync-payment")
+async def sync_payment_booking(reference: str = Query(min_length=1, max_length=200)):
+    """A best-effort proactive check that the provider has collected this payment, applied through the same idempotent path the
+    provider's webhook uses (see travel_payments.service.sync_payment). It never depends on a webhook being configured or the
+    server being publicly reachable. Always returns 200 regardless of outcome; the confirmation page's own /bookings/status
+    poll is the real source of truth."""
     try:
-        await paddle_gateway.sync_lead_booking_transaction(transaction_id)
+        await tp_service.sync_payment(reference)
     except Exception:  # noqa: BLE001 — best-effort; the webhook (if configured) or the status poll remain authoritative
-        logger.exception("Paddle booking sync failed for transaction %s", transaction_id)
+        logger.exception("payment sync failed for reference %s", reference)
     return {"ok": True}
+
+
+_payment_status_checked: dict[str, float] = {}
 
 
 @router.get("/bookings/status")
 async def booking_status(session_id: str = Query(min_length=8, max_length=200)):
-    """Polled by the booking confirmation page right after the Stripe
-    redirect — the webhook (routers/stripe_webhook.py) usually beats the
-    traveler back to this page, but this also covers it arriving a few
-    seconds late by just reporting "pending" until it does."""
+    """Polled by the booking confirmation page after the payment: the provider's webhook usually beats the traveler back to
+    this page, but this also covers it arriving late by reporting "pending" until it does. `session_id` is the payment
+    provider's reference for the payment."""
     booking = await repo.get_public_booking_status(session_id)
     if booking is None:
         raise HTTPException(status_code=404, detail="Booking not found.")
+    if booking["status"] != "booked":
+        # Self-healing: a payment that cleared but whose webhook / first check has not landed yet is applied by asking the
+        # provider directly, at most every few seconds per reference, so the page never waits on a webhook.
+        now = time.monotonic()
+        if now - _payment_status_checked.get(session_id, -1e9) > 6:
+            _payment_status_checked[session_id] = now
+            if len(_payment_status_checked) > 2000:
+                _payment_status_checked.clear()
+            try:
+                await tp_service.sync_payment(session_id)
+                booking = await repo.get_public_booking_status(session_id) or booking
+            except Exception:  # noqa: BLE001 — the poll must never fail because the sync did
+                logger.exception("payment status self-heal failed for %s", session_id)
     # A flight whose Duffel order creation failed after payment cleared is
     # reported distinctly ("failed", with a reason) — not lumped in with
     # "pending", which would have the confirmation page poll forever for a
@@ -1049,6 +1124,8 @@ async def booking_status(session_id: str = Query(min_length=8, max_length=200)):
         status = "pending"
     return {
         "status": status,
+        # What was bought: a flight is ticketed automatically; a hotel is confirmed by an agent after payment.
+        "kind": "hotel" if booking.get("source") == "hotel_booking" else "flight",
         "name": booking["name"],
         "amount_cents": booking["booking_value_cents"],
         "currency": booking["booking_currency"],

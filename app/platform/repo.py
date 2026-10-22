@@ -271,9 +271,8 @@ async def release_notice(agency_id: int, kind: str, ref: str) -> None:
 
 
 async def lead_agency_id_for_reference(gateway: str, reference: str) -> int | None:
-    """Which agency a booking payment (by its gateway reference) belongs to."""
-    column = "stripe_checkout_session_id" if gateway == "stripe" else "paddle_transaction_id"
-    return await get_pool().fetchval(f"SELECT agency_id FROM leads WHERE {column} = $1", reference)
+    """Which agency a booking payment (by its provider reference) belongs to. `gateway` is kept for callers; references are unique."""
+    return await get_pool().fetchval("SELECT agency_id FROM leads WHERE payment_reference = $1", reference)
 
 
 async def create_platform_agency(*, name: str, slug: str, contact_email: str) -> dict:
@@ -366,7 +365,7 @@ _AGENCY_UPDATABLE = {
     "name", "contact_email", "contact_phone", "website", "status",
     "brand_color", "logo_url", "default_language", "enabled_features",
     "plan_id", "current_period_end", "notify_new_leads", "lead_notification_email",
-    "display_currency", "refund_eligible", "booking_markup_bps",
+    "display_currency", "refund_eligible",
 }
 
 
@@ -1784,7 +1783,7 @@ _BOOKING_STATUS_EXPR = """
 _BOOKING_SELECT = f"""
     SELECT l.id, l.name, l.email, l.phone, l.source, l.agency_id, l.created_at, l.updated_at,
            l.booking_value_cents, l.booking_currency, l.commission_cents, l.payment_collected_by,
-           l.stripe_checkout_session_id, l.paddle_transaction_id,
+           l.stripe_checkout_session_id, l.payment_reference,
            f.id AS flight_order_id, f.offer_id, f.order_type, f.status AS flight_order_status,
            f.booking_reference, f.duffel_order_id, f.hold_expires_at, f.error_message,
            f.payment_gateway AS flight_payment_gateway,
@@ -1868,7 +1867,7 @@ async def list_all_bookings(
         f"""
         SELECT l.id, l.name, l.email, l.phone, l.source, l.agency_id, a.name AS agency_name, l.created_at, l.updated_at,
                l.booking_value_cents, l.booking_currency, l.commission_cents, l.payment_collected_by,
-               l.stripe_checkout_session_id, l.paddle_transaction_id,
+               l.stripe_checkout_session_id, l.payment_reference,
                f.id AS flight_order_id, f.offer_id, f.order_type, f.status AS flight_order_status,
                f.booking_reference, f.duffel_order_id, f.hold_expires_at, f.error_message,
                f.payment_gateway AS flight_payment_gateway,
@@ -2519,7 +2518,7 @@ async def create_whatsapp_conversation(
         f"""
         INSERT INTO whatsapp_conversations (agency_id, wa_id, thread_id, lead_id, contact_name, menu_pending)
         VALUES ($1, $2, $3, $4, $5, $6)
-        ON CONFLICT (agency_id, wa_id) DO UPDATE SET last_inbound_at = now()
+        ON CONFLICT (agency_id, wa_id) DO UPDATE SET last_inbound_at = now(), feedback_due_at = NULL
         RETURNING {_WA_CONV_COLUMNS}
         """,
         agency_id, wa_id, thread_id, lead_id, contact_name, menu_pending,
@@ -2551,7 +2550,7 @@ async def mark_whatsapp_conversation_never_wrote(conversation_id: int) -> None:
 
 async def touch_whatsapp_conversation(conversation_id: int) -> None:
     await get_pool().execute(
-        "UPDATE whatsapp_conversations SET last_inbound_at = now() WHERE id = $1", conversation_id
+        "UPDATE whatsapp_conversations SET last_inbound_at = now(), feedback_due_at = NULL WHERE id = $1", conversation_id
     )
 
 
@@ -2744,8 +2743,30 @@ async def record_whatsapp_outbound(wamid: str, phone_number_id: str, wa_id: str)
     )
 
 
+async def record_whatsapp_outbound_message(
+    wamid: str, phone_number_id: str, wa_id: str, *, agency_id: int | None, thread_id, kind: str, body: str,
+) -> None:
+    """What the platform actually sent (see wa_outbox). Idempotent on the wamid; fills in the content of a row an
+    older code path logged without it."""
+    await get_pool().execute(
+        """
+        INSERT INTO whatsapp_outbound (wamid, phone_number_id, wa_id, agency_id, thread_id, kind, body)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (wamid) DO UPDATE SET
+            agency_id = COALESCE(whatsapp_outbound.agency_id, EXCLUDED.agency_id),
+            thread_id = COALESCE(whatsapp_outbound.thread_id, EXCLUDED.thread_id),
+            kind = COALESCE(whatsapp_outbound.kind, EXCLUDED.kind),
+            body = COALESCE(whatsapp_outbound.body, EXCLUDED.body)
+        """,
+        wamid, phone_number_id, wa_id, agency_id, thread_id, kind, body,
+    )
+
+
 async def update_whatsapp_outbound_status(wamid: str, status: str) -> None:
     """Furthest receipt wins (sent < delivered < read); a failure is not a receipt for the watermark."""
+    if status == "failed":
+        await get_pool().execute("UPDATE whatsapp_outbound SET status = 'failed' WHERE wamid = $1 AND status <> 'read'", wamid)
+        return
     if status not in ("sent", "delivered", "read"):
         return
     await get_pool().execute(
@@ -2842,21 +2863,74 @@ async def get_whatsapp_inbox_conversation(agency_id: int, conversation_id: int) 
     return dict(row) if row else None
 
 
+# One timeline for a WhatsApp conversation, as the customer experienced it: what they wrote, what an agent typed, and
+# every message the platform actually sent (menus, PDFs, payment notices, feedback requests…), from whatsapp_outbound.
+# The AI transcript rows that the platform's own sends replace are left out from the first recorded send onwards (the
+# transcript holds text such as a full itinerary that was never sent as such). Older history, before sends were
+# recorded, still comes from the transcript. Outbound rows get negative ids so the two id spaces never collide.
+_TIMELINE_SQL = """
+    WITH first_out AS (
+        SELECT min(sent_at) AS t FROM whatsapp_outbound WHERE thread_id = $1 AND body IS NOT NULL
+    ),
+    unified AS (
+        SELECT m.id AS id, m.role AS role, m.content AS content, m.metadata AS metadata, m.created_at AS created_at,
+               m.metadata->>'wamid' AS wamid
+        FROM messages m CROSS JOIN first_out f
+        WHERE m.thread_id = $1 AND m.role IN ('user', 'assistant')
+          AND NOT (m.role = 'assistant' AND m.metadata->>'wamid' IS NULL AND m.metadata->>'sent_by' IS NULL
+                   AND f.t IS NOT NULL AND m.created_at >= f.t - interval '60 seconds')
+        UNION ALL
+        SELECT -o.id AS id, 'assistant' AS role, o.body AS content,
+               jsonb_build_object('sent_by', 'bot', 'kind', o.kind, 'wamid', o.wamid) AS metadata,
+               o.sent_at AS created_at, o.wamid AS wamid
+        FROM whatsapp_outbound o
+        WHERE o.thread_id = $1 AND o.body IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM messages m2 WHERE m2.thread_id = $1 AND m2.metadata->>'wamid' = o.wamid)
+    )
+"""
+
+
 async def list_whatsapp_inbox_messages(thread_id, *, before_id: int | None = None, limit: int = 40) -> tuple[list[dict], bool]:
-    """The newest `limit` messages (older ones via before_id), oldest first,
-    plus whether more exist — a long history is never downloaded in one go."""
+    """The newest `limit` messages (older ones via before_id), oldest first, plus whether more exist: a long history is
+    never downloaded in one go. `before_id` is the id of the oldest message the client already has (a transcript
+    row, or a negative id for a recorded send); paging is by time."""
     limit = max(1, min(limit, 100))
+    cursor = None
+    if before_id is not None:
+        cursor = await get_pool().fetchval(
+            "SELECT created_at FROM messages WHERE id = $1" if before_id > 0 else "SELECT sent_at FROM whatsapp_outbound WHERE id = $1",
+            abs(before_id),
+        )
     rows = await get_pool().fetch(
-        """
-        SELECT m.id, m.role, m.content, m.metadata, m.created_at, st.status AS delivery_status, st.error AS delivery_error
-        FROM messages m LEFT JOIN whatsapp_message_status st ON st.wamid = m.metadata->>'wamid'
-        WHERE m.thread_id = $1 AND m.role IN ('user', 'assistant') AND ($2::bigint IS NULL OR m.id < $2)
-        ORDER BY m.id DESC LIMIT $3
+        _TIMELINE_SQL + """
+        SELECT u.id, u.role, u.content, u.metadata, u.created_at,
+               COALESCE(st.status, o.status) AS delivery_status, st.error AS delivery_error
+        FROM unified u
+        LEFT JOIN whatsapp_message_status st ON st.wamid = u.wamid
+        LEFT JOIN whatsapp_outbound o ON o.wamid = u.wamid
+        WHERE ($2::timestamptz IS NULL OR u.created_at < $2)
+        ORDER BY u.created_at DESC, u.id DESC LIMIT $3
         """,
-        thread_id, before_id, limit + 1,
+        thread_id, cursor, limit + 1,
     )
     has_more = len(rows) > limit
     return [dict(r) for r in reversed(rows[:limit])], has_more
+
+
+async def list_whatsapp_timeline(thread_id) -> list[dict]:
+    """The whole conversation (the per-lead window), same merge as the inbox."""
+    rows = await get_pool().fetch(
+        _TIMELINE_SQL + """
+        SELECT u.id, $1::uuid AS thread_id, u.role, u.content, u.metadata, u.created_at,
+               COALESCE(st.status, o.status) AS delivery_status
+        FROM unified u
+        LEFT JOIN whatsapp_message_status st ON st.wamid = u.wamid
+        LEFT JOIN whatsapp_outbound o ON o.wamid = u.wamid
+        ORDER BY u.created_at, u.id
+        """,
+        thread_id,
+    )
+    return [dict(r) for r in rows]
 
 
 async def list_whatsapp_inbox_link_messages(thread_id, limit: int = 300) -> list[dict]:
@@ -3081,6 +3155,41 @@ async def set_whatsapp_conversation_awaiting_feedback(conversation_id: int, awai
         "UPDATE whatsapp_conversations SET awaiting_feedback = $1, feedback_requested = TRUE WHERE id = $2",
         awaiting, conversation_id,
     )
+
+
+async def schedule_whatsapp_feedback(conversation_id: int, minutes: int) -> None:
+    """The trip flow just ended: ask for feedback in `minutes` unless the customer writes again first (which clears
+    this) or was already asked."""
+    if minutes <= 0:
+        return
+    await get_pool().execute(
+        "UPDATE whatsapp_conversations SET feedback_due_at = now() + make_interval(mins => $2) "
+        "WHERE id = $1 AND NOT feedback_requested AND NOT awaiting_feedback",
+        conversation_id, minutes,
+    )
+
+
+async def list_due_whatsapp_feedback_requests() -> list[dict]:
+    """Conversations whose quiet period after the trip flow is over: due, not yet asked, still inside WhatsApp's
+    24-hour window, nobody has taken over, and the customer hasn't opted out or paused."""
+    wa_conv_cols = ", ".join(f"wc.{c}" for c in _WA_CONV_COLUMNS.split(", "))
+    rows = await get_pool().fetch(
+        f"""
+        SELECT {wa_conv_cols}, ch.phone_number_id, ch.access_token_encrypted
+        FROM whatsapp_conversations wc
+        JOIN agency_whatsapp_channels ch ON ch.agency_id = wc.agency_id AND ch.is_active
+        WHERE wc.feedback_due_at IS NOT NULL AND wc.feedback_due_at <= now()
+          AND NOT wc.feedback_requested AND NOT wc.awaiting_feedback
+          AND NOT wc.human_takeover AND NOT wc.marketing_opt_out AND wc.lifecycle = 'active'
+          AND NOT wc.awaiting_email AND NOT wc.awaiting_custom_proposal AND NOT wc.awaiting_proposal_selection
+          AND wc.last_inbound_at > now() - interval '23 hours'
+        """
+    )
+    return [dict(r) for r in rows]
+
+
+async def clear_whatsapp_feedback_due(conversation_id: int) -> None:
+    await get_pool().execute("UPDATE whatsapp_conversations SET feedback_due_at = NULL WHERE id = $1", conversation_id)
 
 
 async def add_whatsapp_feedback(
@@ -3555,18 +3664,9 @@ async def create_trip_search_followup(
     return _row(row)
 
 
-async def set_lead_stripe_checkout_session(lead_id: int, session_id: str) -> None:
-    await get_pool().execute(
-        "UPDATE leads SET stripe_checkout_session_id = $1, updated_at = now() WHERE id = $2",
-        session_id, lead_id,
-    )
-
-
-async def set_lead_paddle_transaction(lead_id: int, transaction_id: str) -> None:
-    await get_pool().execute(
-        "UPDATE leads SET paddle_transaction_id = $1, updated_at = now() WHERE id = $2",
-        transaction_id, lead_id,
-    )
+async def set_lead_payment_reference(lead_id: int, reference: str) -> None:
+    """Links a lead to the travel payment provider's reference (checkout session / payment id) for its current payment."""
+    await get_pool().execute("UPDATE leads SET payment_reference = $1, updated_at = now() WHERE id = $2", reference, lead_id)
 
 
 async def _mark_lead_booked(
@@ -3574,8 +3674,7 @@ async def _mark_lead_booked(
     booking_value_cents: int, booking_currency: str, commission_cents: int,
     stripe_payment_intent_id: str | None,
 ) -> dict | None:
-    """Shared by mark_lead_booked_via_stripe/mark_lead_booked_via_paddle —
-    idempotent per gateway reference (a retried webhook delivery for the
+    """Applies a cleared travel payment to its lead — idempotent per provider reference (a retried webhook delivery for the
     same session/transaction is a no-op the second time), matching
     mark_invoice_paid_via_stripe's convention. Never creates an invoice:
     the platform already holds the full payment here, so it owes the
@@ -3604,28 +3703,15 @@ async def _mark_lead_booked(
     return await get_lead_admin(row["id"])
 
 
-async def mark_lead_booked_via_stripe(
-    *, session_id: str, booking_value_cents: int, booking_currency: str, commission_cents: int, payment_intent_id: str | None,
+async def mark_lead_booked_via_provider(
+    *, provider: str, reference: str, booking_value_cents: int, booking_currency: str, commission_cents: int,
+    payment_intent_id: str | None = None,
 ) -> dict | None:
-    """Applies a completed "Book Now" Stripe payment to the lead it was
-    created for — see _mark_lead_booked."""
+    """Applies a completed travel payment (any provider adapter) to the lead it was created for — see _mark_lead_booked."""
     return await _mark_lead_booked(
-        lookup_column="stripe_checkout_session_id", lookup_value=session_id, payment_collected_by="platform_stripe",
+        lookup_column="payment_reference", lookup_value=reference, payment_collected_by=f"platform_{provider}",
         booking_value_cents=booking_value_cents, booking_currency=booking_currency, commission_cents=commission_cents,
-        stripe_payment_intent_id=payment_intent_id,
-    )
-
-
-async def mark_lead_booked_via_paddle(
-    *, transaction_id: str, booking_value_cents: int, booking_currency: str, commission_cents: int,
-) -> dict | None:
-    """Applies a completed "Book Now" Paddle payment to the lead it was
-    created for — see _mark_lead_booked. Paddle is the primary gateway
-    for this traveler-booking charge today (settings.booking_payment_gateway)."""
-    return await _mark_lead_booked(
-        lookup_column="paddle_transaction_id", lookup_value=transaction_id, payment_collected_by="platform_paddle",
-        booking_value_cents=booking_value_cents, booking_currency=booking_currency, commission_cents=commission_cents,
-        stripe_payment_intent_id=None,
+        stripe_payment_intent_id=payment_intent_id if provider == "stripe" else None,
     )
 
 
@@ -3646,12 +3732,12 @@ async def get_public_booking_status(reference: str) -> dict | None:
     this table existed."""
     return _row(await get_pool().fetchrow(
         """
-        SELECT l.status, l.booking_value_cents, l.booking_currency, l.name,
+        SELECT l.status, l.source, l.booking_value_cents, l.booking_currency, l.name,
                f.status AS flight_order_status, f.booking_reference, f.error_message,
                f.order_type AS flight_order_type, f.hold_expires_at
         FROM leads l
         LEFT JOIN flight_order_requests f ON f.lead_id = l.id
-        WHERE l.stripe_checkout_session_id = $1 OR l.paddle_transaction_id = $1
+        WHERE l.payment_reference = $1
         ORDER BY f.created_at DESC
         LIMIT 1
         """,
@@ -3665,9 +3751,8 @@ async def create_flight_order_request(
     agency_id: int, lead_id: int, offer_id: str, passenger_ids: list[str],
     total_amount: str, currency: str, passengers: list[dict],
     *,
-    payment_gateway: str = "stripe",
-    stripe_checkout_session_id: str | None = None,
-    paddle_transaction_id: str | None = None,
+    payment_gateway: str = "sandbox",
+    payment_reference: str | None = None,
     order_type: str = "instant",
     revalidated_amount: str | None = None,
     revalidated_currency: str | None = None,
@@ -3677,6 +3762,8 @@ async def create_flight_order_request(
     markup_bps: int | None = None,
     platform_fee_bps: int | None = None,
     selected_services: list[dict] | None = None,
+    tax_amount: str | None = None,
+    payment_fee_amount: str | None = None,
 ) -> dict:
     """`total_amount`/`currency` are always the PROVIDER's own price —
     what create_order/pay_for_held_order actually pay Duffel — never the
@@ -3693,34 +3780,26 @@ async def create_flight_order_request(
     row = await get_pool().fetchrow(
         """
         INSERT INTO flight_order_requests
-            (agency_id, lead_id, payment_gateway, stripe_checkout_session_id, paddle_transaction_id,
+            (agency_id, lead_id, payment_gateway, stripe_checkout_session_id, payment_reference,
              offer_id, passenger_ids, total_amount, currency, passengers, order_type,
              revalidated_amount, revalidated_currency, revalidated_at,
              customer_facing_amount, agency_markup_amount, platform_fee_amount, markup_bps, platform_fee_bps,
-             selected_services)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), $14, $15, $16, $17, $18, $19)
+             selected_services, tax_amount, payment_fee_amount)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), $14, $15, $16, $17, $18, $19, $20, $21)
         RETURNING *
         """,
-        agency_id, lead_id, payment_gateway, stripe_checkout_session_id, paddle_transaction_id,
+        agency_id, lead_id, payment_gateway, None, payment_reference,
         offer_id, passenger_ids, total_amount, currency, crypto.protect_passengers(passengers), order_type,
         revalidated_amount, revalidated_currency,
         customer_facing_amount, agency_markup_amount, platform_fee_amount, markup_bps, platform_fee_bps,
-        selected_services,
+        selected_services, tax_amount, payment_fee_amount,
     )
     return _order_row(row)
 
 
-async def get_pending_flight_order_request_by_stripe_session(session_id: str) -> dict | None:
+async def get_pending_flight_order_request_by_payment_reference(reference: str) -> dict | None:
     return _order_row(await get_pool().fetchrow(
-        "SELECT * FROM flight_order_requests WHERE stripe_checkout_session_id = $1 AND status = 'pending'",
-        session_id,
-    ))
-
-
-async def get_pending_flight_order_request_by_paddle_transaction(transaction_id: str) -> dict | None:
-    return _order_row(await get_pool().fetchrow(
-        "SELECT * FROM flight_order_requests WHERE paddle_transaction_id = $1 AND status = 'pending'",
-        transaction_id,
+        "SELECT * FROM flight_order_requests WHERE payment_reference = $1 AND status = 'pending'", reference,
     ))
 
 
@@ -3751,33 +3830,28 @@ async def get_flight_order_request_for_agency(agency_id: int, order_request_id: 
     ))
 
 
-async def set_flight_order_request_payment_reference(
-    request_id: int, *, payment_gateway: str, stripe_checkout_session_id: str | None, paddle_transaction_id: str | None,
-) -> None:
-    """Attaches a gateway reference to an EXISTING on-hold row, for paying
+async def set_flight_order_request_payment_reference(request_id: int, *, payment_gateway: str, payment_reference: str | None) -> None:
+    """Attaches a provider reference to an EXISTING on-hold row, for paying
     it off (see routers/public.py's pay_flight_hold) — the row's own
     status stays 'on_hold' throughout (never flips to 'pending'), so a
     lookup here is always distinguishable from a brand-new instant
-    booking's pending row (see get_awaiting_hold_payment_by_*)."""
+    booking's pending row (see get_awaiting_hold_payment_by_payment_reference)."""
     await get_pool().execute(
-        """
-        UPDATE flight_order_requests
-        SET payment_gateway = $2, stripe_checkout_session_id = $3, paddle_transaction_id = $4, updated_at = now()
-        WHERE id = $1
-        """,
-        request_id, payment_gateway, stripe_checkout_session_id, paddle_transaction_id,
+        "UPDATE flight_order_requests SET payment_gateway = $2, payment_reference = $3, updated_at = now() WHERE id = $1",
+        request_id, payment_gateway, payment_reference,
     )
 
 
-async def get_awaiting_hold_payment_by_stripe_session(session_id: str) -> dict | None:
-    return _order_row(await get_pool().fetchrow(
-        "SELECT * FROM flight_order_requests WHERE stripe_checkout_session_id = $1 AND status = 'on_hold'", session_id,
-    ))
+async def claim_flight_order_for_ticketing(request_id: int) -> bool:
+    """True for exactly one caller per order: the one allowed to spend money with the airline for it. Everyone else (a duplicate or
+    concurrent payment event) gets False and must not call the airline."""
+    return bool(await get_pool().fetchval(
+        "UPDATE flight_order_requests SET ticketing_claimed_at = now() WHERE id = $1 AND ticketing_claimed_at IS NULL RETURNING 1", request_id))
 
 
-async def get_awaiting_hold_payment_by_paddle_transaction(transaction_id: str) -> dict | None:
+async def get_awaiting_hold_payment_by_payment_reference(reference: str) -> dict | None:
     return _order_row(await get_pool().fetchrow(
-        "SELECT * FROM flight_order_requests WHERE paddle_transaction_id = $1 AND status = 'on_hold'", transaction_id,
+        "SELECT * FROM flight_order_requests WHERE payment_reference = $1 AND status = 'on_hold'", reference,
     ))
 
 

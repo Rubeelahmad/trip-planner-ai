@@ -229,7 +229,7 @@ async def notify_enquiry_confirmation(lead: dict, agency: dict, *, package_title
         logger.warning("enquiry confirmation email failed for lead_id=%s", lead.get("id"), exc_info=True)
 
 
-async def notify_booking_payment_confirmation(lead: dict, agency: dict, *, booking_reference: str | None) -> None:
+async def notify_booking_payment_confirmation(lead: dict, agency: dict, *, booking_reference: str | None, outcome: str = "booked") -> None:
     """To the TRAVELER — a receipt confirming their flight/hotel booking
     payment went through. Previously the ONLY confirmation of any kind was
     a WhatsApp message, and only if they already had an active WhatsApp
@@ -238,13 +238,32 @@ async def notify_booking_payment_confirmation(lead: dict, agency: dict, *, booki
     if not settings.smtp_enabled or not lead.get("email"):
         return
     amount = f"{lead['booking_currency']} {lead['booking_value_cents'] / 100:.2f}" if lead.get("booking_value_cents") else None
-    lines = [f"Payment received — your booking with {agency['name']} is confirmed."]
+    lines = {
+        "booked": [f"Payment received — your booking with {agency['name']} is confirmed."],
+        "failed": [f"Payment received, but we could not issue your flight ticket automatically (the fare changed). This is not a confirmed booking: an agent will rebook at the current fare or refund you in full. You do not need to pay again."],
+        "awaiting_agent": [f"Payment received. Your booking with {agency['name']} is not confirmed yet: an agent will contact you shortly to confirm it."],
+    }[outcome]
     if amount:
         lines.append(f"Amount: {amount}")
     if booking_reference:
         lines.append(f"Booking reference: {booking_reference}")
+    platform_ref = invoice_number = manage_url = None
     try:
-        html = email_templates.booking_payment_confirmation_html(lead, agency, booking_reference=booking_reference, amount=amount)
+        # Our own order number and invoice number, and a link to the page where the customer (with their email) opens the
+        # invoice PDF or asks for a refund. The PDF itself is only ever opened through a short-lived signed link from there.
+        from app.db.pool import get_pool
+
+        row = await get_pool().fetchrow(
+            "SELECT b.public_ref, i.invoice_number FROM bookings b LEFT JOIN booking_invoices i ON i.booking_id = b.id AND i.kind = 'invoice' "
+            "WHERE b.payment_reference = $1", lead.get("payment_reference"))
+        if row:
+            platform_ref, invoice_number = row["public_ref"], row["invoice_number"]
+            manage_url = f"{settings.frontend_base_url.rstrip('/')}/refund?txn={lead['payment_reference']}"
+    except Exception:  # noqa: BLE001 — the receipt must still go out without these extras
+        logger.exception("could not look up the order and invoice numbers for lead_id=%s", lead.get("id"))
+    try:
+        html = email_templates.booking_payment_confirmation_html(lead, agency, booking_reference=booking_reference, amount=amount, outcome=outcome,
+                                                                 platform_ref=platform_ref, invoice_number=invoice_number, manage_url=manage_url)
         await email_gateway.send_email(
             lead["email"], f"Payment received — {agency['name']}", "\n".join(lines), html=html,
             from_name=agency["name"], reply_to=agency.get("contact_email"),
@@ -625,6 +644,145 @@ async def notify_password_changed(email: str, name: str) -> None:
         await email_gateway.send_email(email, "Your Plan To Travel password was changed", text, html=html)
     except email_gateway.EmailSendError:
         logger.warning("password change notice failed", exc_info=True)
+
+
+async def notify_feedback_received(agency: dict, feedback: dict) -> None:
+    """To the agency: a customer left end-of-chat feedback on WhatsApp. Sent whenever email is configured and the agency
+    has a notification address; the dashboard shows it live and on the Feedback page regardless."""
+    to_email = agency.get("lead_notification_email") or agency.get("contact_email")
+    if not settings.smtp_enabled or not to_email:
+        return
+    rating = feedback.get("rating")
+    name = feedback.get("name") or "A customer"
+    lines = [f"New feedback for {agency['name']}:", "", f"Customer: {name}"]
+    if rating:
+        lines.append(f"Rating: {rating}/5")
+    if feedback.get("comment"):
+        lines.append(f"Comment: {feedback['comment']}")
+    url = f"{settings.frontend_base_url.rstrip('/')}/agency/feedback"
+    lines += ["", f"See all feedback: {url}"]
+    subject = f"{name} left feedback" + (f" ({rating}/5)" if rating else "")
+    try:
+        html = email_templates.feedback_received_html(agency, feedback, dashboard_url=url)
+        await email_gateway.send_email(to_email, subject, "\n".join(lines), html=html)
+    except email_gateway.EmailSendError:
+        logger.warning("feedback email failed for agency_id=%s", agency.get("id"), exc_info=True)
+
+
+async def notify_agency_booking_needs_action(agency: dict, info: dict) -> None:
+    """To the agency: a customer has PAID but a person has to act: the flight could not be ticketed (the fare moved) or
+    the hotel needs confirming. Always sent when email is configured: it is money already collected."""
+    to_email = agency.get("lead_notification_email") or agency.get("contact_email")
+    if not settings.smtp_enabled or not to_email:
+        return
+    failed = info.get("outcome") == "failed"
+    name = info.get("name") or "A customer"
+    amount = f"{info.get('currency', '')} {(info.get('amount_cents') or 0) / 100:,.2f}".strip()
+    subject = f"Action needed: {name} paid {amount}" + (" but the flight could not be ticketed" if failed else ", confirm their hotel")
+    url = f"{settings.frontend_base_url.rstrip('/')}/agency/bookings"
+    lines = [
+        f"{name} has paid {amount}.",
+        "The flight could not be ticketed automatically (the fare changed). Contact them to rebook at the current fare or refund them in full."
+        if failed else "Their hotel booking needs an agent to confirm it. Contact them, or send a separate payment link on WhatsApp if one is needed.",
+        "", f"See it in your dashboard: {url}",
+    ]
+    try:
+        html = email_templates.booking_needs_action_html(agency, info, dashboard_url=url)
+        await email_gateway.send_email(to_email, subject, "\n".join(lines), html=html)
+    except email_gateway.EmailSendError:
+        logger.warning("booking action email failed for agency_id=%s", agency.get("id"), exc_info=True)
+
+
+async def notify_customer_refund(refund: dict, event: str, agency: dict) -> bool:
+    """To the customer: the state of their refund request. Returns True if an email went out (False when there is no address
+    or email is not configured). Deduplication is the caller's job (one claim per request and event)."""
+    to_email = refund.get("customer_email") or refund.get("requester_email")
+    if not settings.smtp_enabled or not to_email:
+        return False
+    amount = f"{refund['currency']} {int(refund.get('approved_cents') or refund['requested_cents']) / 100:,.2f}"
+    subjects = {
+        "requested": "We received your refund request", "under_review": "Your refund request is under review", "needs_info": "More information needed for your refund",
+        "rejected": "Your refund request", "processing": "Your refund was approved",
+        "succeeded": "Your refund has been issued", "failed": "A problem with your refund",
+    }
+    text = f"Refund request {refund['public_ref']} ({amount}): {subjects[event]}."
+    try:
+        html = email_templates.customer_refund_html(refund, event, agency)
+        await email_gateway.send_email(to_email, f"{subjects[event]} - {agency['name']}", text, html=html, from_name=agency["name"], reply_to=agency.get("contact_email"))
+        return True
+    except email_gateway.EmailSendError:
+        logger.warning("customer refund email failed for request %s", refund.get("public_ref"), exc_info=True)
+        return False
+
+
+async def notify_agency_refund_update(refund: dict, event: str, agency: dict) -> None:
+    """To the agency: a step in its customer's refund request (it follows along; Super Admin decides)."""
+    to_email = agency.get("lead_notification_email") or agency.get("contact_email")
+    if not settings.smtp_enabled or not to_email:
+        return
+    url = f"{settings.frontend_base_url.rstrip('/')}/agency/refunds"
+    subjects = {
+        "requested": "Refund request received by Plan To Travel", "under_review": "Refund request under review", "needs_info": "More information needed on a refund request",
+        "rejected": "Refund request declined", "processing": "Refund approved", "succeeded": "Refund completed", "failed": "A refund could not be completed",
+    }
+    try:
+        html = email_templates.refund_update_agency_html(refund, event, agency, dashboard_url=url)
+        await email_gateway.send_email(to_email, f"{subjects[event]} ({refund['public_ref']})", f"{subjects[event]}: request {refund['public_ref']}. {url}", html=html)
+    except email_gateway.EmailSendError:
+        logger.warning("agency refund update email failed for agency_id=%s", agency.get("id"), exc_info=True)
+
+
+async def notify_admin_refund(refund: dict, event: str, *, note: str | None = None) -> None:
+    """To the Super Admin team (SUPER_ADMIN_EMAIL): a new refund to review, an agency reply, or a failed refund."""
+    to_email = settings.super_admin_email
+    if not settings.smtp_enabled or not to_email:
+        return
+    from app.platform import repo
+
+    agency = await repo.get_agency(refund["agency_id"])
+    url = f"{settings.frontend_base_url.rstrip('/')}/admin/operations"
+    subjects = {"requested": "New refund request to review", "agency_responded": "The agency replied on a refund request", "failed": "A refund failed"}
+    try:
+        html = email_templates.refund_admin_html(refund, event, agency, dashboard_url=url, note=note)
+        await email_gateway.send_email(to_email, f"{subjects[event]} ({refund['public_ref']})", f"{subjects[event]}: {refund['public_ref']}. {url}", html=html)
+    except email_gateway.EmailSendError:
+        logger.warning("admin refund email failed for request %s", refund.get("public_ref"), exc_info=True)
+
+
+async def notify_admin_booking(booking: dict, event: str) -> None:
+    """To the Super Admin team: a booking reached a step worth knowing about (paid, airline/hotel confirmed, failed, needs a person)."""
+    to_email = settings.super_admin_email
+    if not settings.smtp_enabled or not to_email:
+        return
+    subjects = {
+        "paid": "Booking paid", "supplier_confirmed": "Booking confirmed with the supplier",
+        "supplier_failed": "Booking paid but the supplier step failed", "supplier_manual_review": "Paid booking needs confirmation by a person",
+    }
+    customer = booking.get("customer") or {}
+    amount = f"{booking['currency']} {booking['paid_minor'] / 100:,.2f}" if booking.get("paid_minor") else f"{booking['currency']} {booking['total_minor'] / 100:,.2f}"
+    text = "\n".join([
+        f"{subjects[event]}: {booking['public_ref']}", f"Customer: {customer.get('name') or '-'} ({customer.get('email') or '-'})", f"Product: {booking['product']}",
+        f"Amount: {amount}", f"Payment: {booking['payment_status']}, supplier: {booking['supplier_status']}, refund: {booking['refund_status']}",
+        f"Payment reference: {booking.get('payment_reference') or '-'}", f"{settings.frontend_base_url.rstrip('/')}/admin/bookings",
+    ])
+    try:
+        await email_gateway.send_email(to_email, f"{subjects[event]} ({booking['public_ref']})", text)
+    except email_gateway.EmailSendError:
+        logger.warning("admin booking email failed for %s", booking.get("public_ref"), exc_info=True)
+
+
+async def notify_admin_dispute(context: dict, adjustment: dict) -> None:
+    """To the Super Admin team: a cardholder opened a dispute (chargeback) on a booking payment. Needs a person, with the payment provider."""
+    to_email = settings.super_admin_email
+    if not settings.smtp_enabled or not to_email:
+        return
+    url = f"{settings.frontend_base_url.rstrip('/')}/admin/operations"
+    text = (f"A payment dispute ({adjustment.get('action')}) was opened on transaction {context.get('payment_reference')} for "
+            f"{context.get('agency_name')} ({context.get('name')}). Respond to it in the payment provider's dashboard and review the booking: {url}")
+    try:
+        await email_gateway.send_email(to_email, "Payment dispute needs a response", text)
+    except email_gateway.EmailSendError:
+        logger.warning("dispute email failed for transaction %s", context.get("payment_reference"), exc_info=True)
 
 
 async def notify_handoff(agency: dict, summary: dict) -> None:

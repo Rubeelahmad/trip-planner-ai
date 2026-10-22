@@ -139,7 +139,7 @@ Components:
 ## Key flows
 
 - **Chat planner** (`/`): `ChatWindow` creates or resumes a thread, calls `streamTurn`, shows `AgentTraceStrip` progress, and renders interrupt payloads with `ClarifyPrompt`, `FlightSelectionCard`, `HotelSelectionCard` and `ApprovalCard`. `LeadCaptureModal` (opened from `ApprovalCard` and `MessageBubble`, also used by `RequireLeadInfo`) collects contact details before a PDF download.
-- **Flights**: `FlightsView` (search) to `FareOptionsView` to `FlightCheckoutView` (passenger form, optional extras, optional hold) to `BookingConfirmationView`. Pages exchange data through `detailStorage.ts`. `lib/paddle.ts` loads Paddle for checkout.
+- **Flights**: `FlightsView` (search) to `FareOptionsView` to `FlightCheckoutView` (passenger form, optional extras, optional hold) to `BookingConfirmationView`. Pages exchange data through `detailStorage.ts`. The checkout redirects to the payment provider's page or our `/pay` page; `lib/paddle.ts` is for the agency Billing page only.
 - **Hotels**: `HotelsView` to `HotelDetailsView` to booking confirmation, with `HotelMap` loaded lazily.
 - **Popular Searches** (`/popular-searches`): consumes the bundle from `/api/public/popular-searches`. When the response is flagged `pending`, it re-checks every 3 seconds up to 8 times; a `stale` flag means the last good bundle is being refreshed. See [POPULAR_SEARCHES.md](POPULAR_SEARCHES.md).
 - **Dashboards**: `DashboardShell` loads the session (`getMe`), redirects by role (`homeForRole`), holds sidebar navigation, and opens the WhatsApp realtime socket for live lead updates.

@@ -2,10 +2,12 @@
 signed-in user's agency_id (taken from their DB row via the auth
 dependency — never from the request), so one agency can never read or
 change another's data."""
+import asyncio
 import csv
 import io
 import logging
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -20,7 +22,7 @@ from app.config import settings
 from app.db import repository
 from app.llm import LLMNotConfigured
 from app.platform import (
-    analytics, crypto, email_gateway, email_templates, notifications, package_copy, paddle_gateway,
+    analytics, booking_refunds, crypto, email_gateway, email_templates, notifications, package_copy, paddle_gateway,
     proposal_pdf, proposals, refunds, repo, storage, stripe_gateway, trip_plans, ws_manager,
 )
 from app.tools import flights as flights_tool
@@ -211,93 +213,23 @@ async def quote_booking_cancellation(lead_id: int, user: CurrentUser = Depends(r
 
 @router.post("/bookings/{lead_id}/cancel/confirm", status_code=201)
 async def confirm_booking_cancellation(lead_id: int, user: CurrentUser = Depends(require_agency_admin)):
-    """Step 2 — actually cancels the Duffel order, refunds the traveler's
-    original payment proportionally to what Duffel refunded of the
-    provider price (an explicit, documented policy, not a universal rule
-    — see the module-level note below), and writes a 'reversed' ledger
-    entry so reporting reflects the cancellation rather than silently
-    keeping the original 'earned' margin. Re-quotes immediately before
-    confirming (rather than accepting a client-supplied quote id) so this
-    never hits Duffel's own "stale quote" error from time passing between
-    a separate quote call and this one.
-
-    Refund policy: refund_ratio = Duffel's refund_amount / the original
-    provider price; the traveler's actual payment (which included this
-    agency's markup) is refunded at that SAME ratio. This is a documented
-    default, not an assumed universal accounting rule — confirm it
-    matches the business's actual refund policy before relying on it for
-    real money. Requires an agency admin (not just any agency user),
-    consistent with this app's existing convention for irreversible
-    financial actions."""
+    """Asks for this booking to be cancelled and refunded. It does NOT cancel the airline order or move money: only a Super
+    Admin approves a refund, and the supplier cancellation and the refund to the customer's original payment method are carried
+    out at that approval (see booking_refunds.decide). This opens a refund request on the customer's behalf, with the
+    supplier's current cancellation quote attached so the reviewer sees what the airline would refund."""
     order_request = await repo.get_booked_flight_order_for_agency(user.agency_id, lead_id)
     if order_request is None:
         raise HTTPException(status_code=404, detail="No cancellable booking found for this lead.")
-
+    reference = order_request.get("payment_reference")
+    if not reference:
+        raise HTTPException(status_code=409, detail="This booking has no payment on file to refund.")
     try:
-        quote = await flights_tool.quote_order_cancellation(order_request["duffel_order_id"])
-        await flights_tool.confirm_order_cancellation(quote["id"])
-    except (httpx.HTTPStatusError, httpx.RequestError) as e:
-        logger.exception("cancellation confirm failed for lead_id=%s", lead_id)
-        raise HTTPException(status_code=502, detail="Could not cancel this booking right now — please try again.") from e
-
-    await repo.mark_flight_order_cancelled(
-        order_request["id"], duffel_cancellation_id=quote["id"],
-        refund_amount=quote.get("refund_amount"), refund_currency=quote.get("refund_currency"),
-    )
-
-    customer_refund_cents: int | None = None
-    refund_error: str | None = None
-    if order_request.get("customer_facing_amount") and quote.get("refund_amount"):
-        try:
-            provider_base = float(order_request["total_amount"])
-            duffel_refund = float(quote["refund_amount"])
-            refund_ratio = min(1.0, duffel_refund / provider_base) if provider_base else 0.0
-            customer_refund_cents = round(float(order_request["customer_facing_amount"]) * refund_ratio * 100)
-            if customer_refund_cents > 0:
-                lead = await repo.get_agency_lead(user.agency_id, lead_id)
-                if order_request["payment_gateway"] == "paddle" and order_request.get("paddle_transaction_id"):
-                    original_cents = round(float(order_request["customer_facing_amount"]) * 100)
-                    await paddle_gateway.refund_transaction(
-                        order_request["paddle_transaction_id"], customer_refund_cents, original_cents,
-                    )
-                elif lead and lead.get("stripe_payment_intent_id"):
-                    await stripe_gateway.refund_payment(lead["stripe_payment_intent_id"], customer_refund_cents)
-                else:
-                    refund_error = "No payment reference on file to refund automatically — refund the traveler manually."
-        except (stripe_gateway.StripeGatewayError, paddle_gateway.PaddleGatewayError) as e:
-            logger.exception("customer refund failed after cancelling lead_id=%s", lead_id)
-            refund_error = str(e)
-        except Exception:  # noqa: BLE001 — the Duffel cancellation already succeeded; a refund-calc bug must not look like the cancellation failed
-            logger.exception("unexpected error computing customer refund for lead_id=%s", lead_id)
-            refund_error = "Could not automatically refund the traveler — please refund manually."
-
-    if order_request.get("markup_bps") is not None:
-        earned_entry = await repo.get_earned_ledger_entry_for_order(order_request["id"])
-        try:
-            await repo.create_booking_ledger_entry(
-                lead_id=lead_id, agency_id=user.agency_id, flight_order_request_id=order_request["id"],
-                channel="flight_booking", event_type="reversed",
-                reversed_entry_id=earned_entry["id"] if earned_entry else None,
-                provider_base_amount=float(order_request["total_amount"]),
-                agency_markup_amount=float(order_request["agency_markup_amount"]),
-                platform_fee_amount=float(order_request["platform_fee_amount"]),
-                customer_facing_amount=float(order_request["customer_facing_amount"]),
-                currency=order_request["currency"], markup_bps=order_request["markup_bps"],
-                platform_fee_bps=order_request["platform_fee_bps"],
-                payment_gateway=order_request.get("payment_gateway"),
-                gateway_reference=order_request.get("paddle_transaction_id") or order_request.get("stripe_checkout_session_id"),
-            )
-        except Exception:  # noqa: BLE001 — the cancellation itself already succeeded
-            logger.exception("ledger reversal failed for lead_id=%s", lead_id)
-
-    return {
-        "cancelled": True,
-        "duffel_cancellation_id": quote["id"],
-        "refund_amount": quote.get("refund_amount"),
-        "refund_currency": quote.get("refund_currency"),
-        "customer_refund_cents": customer_refund_cents,
-        "refund_error": refund_error,
-    }
+        refund = await booking_refunds.agency_start_refund(
+            agency_id=user.agency_id, user_id=user.id, transaction_id=reference, reason="The agency asked to cancel this booking.")
+    except booking_refunds.RefundError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+    return {"requested": True, "refund_request": refund["public_ref"], "status": refund["status"],
+            "message": "Your cancellation request was sent to the Plan To Travel team, who decide the refund."}
 
 
 def _csv_safe(value) -> str:
@@ -471,7 +403,7 @@ async def lead_whatsapp_conversation(lead_id: int, user: CurrentUser = Depends(r
     if conversation is None:
         raise HTTPException(status_code=404, detail="This lead has no WhatsApp conversation.")
     await repo.mark_whatsapp_conversation_read(user.agency_id, lead_id)
-    messages = await repository.list_messages(conversation["thread_id"])
+    messages = await repo.list_whatsapp_timeline(conversation["thread_id"])
     return {
         "wa_id": conversation["wa_id"],
         "contact_name": conversation["contact_name"],
@@ -1537,9 +1469,19 @@ async def upload_file(
 
 # --- billing & credits -------------------------------------------------------------
 
+_PADDLE_RECHECK_SECONDS = 60.0
+_paddle_checked_at: dict[int, float] = {}
+
+
 @router.get("/billing")
 async def billing(user: CurrentUser = Depends(require_agency_user)):
-    invoices = await repo.list_invoices(agency_id=user.agency_id, limit=50)
+    # Independent reads, so run them together instead of one after another.
+    invoices, agency_row, plans, transactions = await asyncio.gather(
+        repo.list_invoices(agency_id=user.agency_id, limit=50),
+        repo.get_agency(user.agency_id),
+        repo.list_plans(),
+        repo.list_credit_transactions(user.agency_id, limit=50),
+    )
     # Paddle's checkout overlay reports completion via an in-page browser
     # event, not a page redirect/reload like Stripe — there's no URL to
     # return to and re-sync from, so if that event is ever missed (closed
@@ -1548,21 +1490,31 @@ async def billing(user: CurrentUser = Depends(require_agency_user)):
     # Reconciling here, every time the billing page loads, is the backstop:
     # normally a no-op (one extra read per pending invoice), but catches
     # exactly that gap without the agency needing to do anything.
-    reconciled = False
-    for inv in invoices:
-        if inv["status"] == "pending" and inv.get("paddle_transaction_id") and settings.paddle_enabled:
-            updated = await paddle_gateway.sync_invoice_status(inv)
-            if updated:
+    now = time.monotonic()
+    to_check = [
+        inv for inv in invoices
+        if inv["status"] == "pending" and inv.get("paddle_transaction_id") and settings.paddle_enabled
+        and now - _paddle_checked_at.get(inv["id"], -1e9) > _PADDLE_RECHECK_SECONDS
+    ]
+    for inv in to_check:
+        _paddle_checked_at[inv["id"]] = now      # at most one live Paddle call per invoice per minute, not one per page load
+    if len(_paddle_checked_at) > 2000:
+        _paddle_checked_at.clear()
+    if to_check:
+        # One external call per pending invoice, made concurrently rather than one after another.
+        results = await asyncio.gather(*(paddle_gateway.sync_invoice_status(inv) for inv in to_check), return_exceptions=True)
+        reconciled = False
+        for inv, updated in zip(to_check, results):
+            if updated and not isinstance(updated, BaseException):
                 inv.update(updated)
                 reconciled = True
-    if reconciled:
-        invoices = await repo.list_invoices(agency_id=user.agency_id, limit=50)
-    return {
-        "agency": await repo.get_agency(user.agency_id),
-        "plans": await repo.list_plans(),
-        "invoices": invoices,
-        "transactions": await repo.list_credit_transactions(user.agency_id, limit=50),
-    }
+        if reconciled:
+            invoices, agency_row, transactions = await asyncio.gather(
+                repo.list_invoices(agency_id=user.agency_id, limit=50),
+                repo.get_agency(user.agency_id),
+                repo.list_credit_transactions(user.agency_id, limit=50),
+            )
+    return {"agency": agency_row, "plans": plans, "invoices": invoices, "transactions": transactions}
 
 
 async def _with_checkout_url(invoice: dict, user: CurrentUser) -> dict:
@@ -1838,7 +1790,7 @@ async def whatsapp_inbox(
 
 @router.get("/whatsapp/inbox/{conversation_id}/messages")
 async def whatsapp_inbox_messages(
-    conversation_id: int, before_id: int | None = Query(None, ge=1), limit: int = Query(40, ge=1, le=100),
+    conversation_id: int, before_id: int | None = Query(None), limit: int = Query(40, ge=1, le=100),
     user: CurrentUser = Depends(require_agency_user),
 ):
     """One customer's conversation, newest page first-loaded (oldest-first order

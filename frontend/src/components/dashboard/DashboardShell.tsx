@@ -20,9 +20,11 @@ import {
   Menu,
   MessageCircle,
   Package,
+  LifeBuoy,
   Palette,
   Plug,
   Receipt,
+  Percent,
   RotateCcw,
   Scale,
   ShieldCheck,
@@ -32,6 +34,7 @@ import {
   UserRoundCheck,
   Users,
   UsersRound,
+  Wallet,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -51,7 +54,7 @@ import {
   type Agency,
   type SessionUser,
 } from "@/lib/b2bApi";
-import { formatNumber } from "@/lib/format";
+import { formatMoney, formatNumber } from "@/lib/format";
 import { useWhatsAppRealtime, type WhatsAppRealtimeEvent } from "@/lib/whatsappRealtime";
 import { useOpenMainAgencyDashboard } from "@/components/admin/core/MainAgencyCard";
 
@@ -87,6 +90,8 @@ interface NavItem {
    * them under a small heading once there's more than a handful. Agency's
    * 7 stays flat; it doesn't need it yet. */
   section?: string;
+  /** Translation key for the section heading (agency area). */
+  sectionKey?: string;
   /** Not shown for Plan To Travel's own agency (it has no plan or credits). */
   hideForPlatformAgency?: boolean;
 }
@@ -94,18 +99,20 @@ interface NavItem {
 const NAV: Record<Area, NavItem[]> = {
   agency: [
     { href: "/agency", label: "Overview", labelKey: "dashboard.nav.overview", icon: LayoutDashboard },
-    { href: "/agency/visitors", label: "Visitors", labelKey: "dashboard.nav.visitors", icon: Users },
-    { href: "/agency/leads", label: "Leads", labelKey: "dashboard.nav.leads", icon: UserRoundCheck },
-    { href: "/agency/whatsapp", label: "WhatsApp leads", labelKey: "dashboard.nav.whatsapp", icon: MessageCircle },
-    { href: "/agency/bookings", label: "Bookings", labelKey: "dashboard.nav.bookings", icon: Ticket },
-    { href: "/agency/proposals", label: "Proposals", labelKey: "dashboard.nav.proposals", icon: FileText },
-    { href: "/agency/trip-plans", label: "Trip plans", labelKey: "dashboard.nav.tripPlans", icon: Map },
-    { href: "/agency/feedback", label: "Feedback", labelKey: "dashboard.nav.feedback", icon: Star },
-    { href: "/agency/packages", label: "Packages", labelKey: "dashboard.nav.packages", icon: Package },
-    { href: "/agency/billing", label: "Billing & credits", labelKey: "dashboard.nav.billing", icon: CreditCard, hideForPlatformAgency: true },
-    { href: "/agency/settings", label: "Embed & branding", labelKey: "dashboard.nav.settings", icon: Code2 },
-    { href: "/agency/website", label: "Website & brand", labelKey: "dashboard.nav.website", icon: Palette, hideForPlatformAgency: true },
-    { href: "/agency/team", label: "Team", labelKey: "dashboard.nav.team", icon: UsersRound },
+    { href: "/agency/visitors", label: "Visitors", labelKey: "dashboard.nav.visitors", icon: Users, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
+    { href: "/agency/leads", label: "Leads", labelKey: "dashboard.nav.leads", icon: UserRoundCheck, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
+    { href: "/agency/whatsapp", label: "WhatsApp leads", labelKey: "dashboard.nav.whatsapp", icon: MessageCircle, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
+    { href: "/agency/bookings", label: "Bookings", labelKey: "dashboard.nav.bookings", icon: Ticket, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
+    { href: "/agency/refunds", label: "Refunds & payments", labelKey: "dashboard.nav.refunds", icon: RotateCcw, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
+    { href: "/agency/earnings", label: "Earnings", labelKey: "dashboard.nav.earnings", icon: Wallet, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
+    { href: "/agency/feedback", label: "Feedback", labelKey: "dashboard.nav.feedback", icon: Star, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
+    { href: "/agency/proposals", label: "Proposals", labelKey: "dashboard.nav.proposals", icon: FileText, section: "Sell", sectionKey: "dashboard.nav.sectionSell" },
+    { href: "/agency/trip-plans", label: "Trip plans", labelKey: "dashboard.nav.tripPlans", icon: Map, section: "Sell", sectionKey: "dashboard.nav.sectionSell" },
+    { href: "/agency/packages", label: "Packages", labelKey: "dashboard.nav.packages", icon: Package, section: "Sell", sectionKey: "dashboard.nav.sectionSell" },
+    { href: "/agency/website", label: "Website & brand", labelKey: "dashboard.nav.website", icon: Palette, hideForPlatformAgency: true, section: "Website", sectionKey: "dashboard.nav.sectionWebsite" },
+    { href: "/agency/settings", label: "Embed & branding", labelKey: "dashboard.nav.settings", icon: Code2, section: "Website", sectionKey: "dashboard.nav.sectionWebsite" },
+    { href: "/agency/billing", label: "Billing & credits", labelKey: "dashboard.nav.billing", icon: CreditCard, hideForPlatformAgency: true, section: "Account", sectionKey: "dashboard.nav.sectionAccount" },
+    { href: "/agency/team", label: "Team", labelKey: "dashboard.nav.team", icon: UsersRound, section: "Account", sectionKey: "dashboard.nav.sectionAccount" },
   ],
   admin: [
     { href: "/admin", label: "Overview", icon: LayoutDashboard },
@@ -115,13 +122,19 @@ const NAV: Record<Area, NavItem[]> = {
     { href: "/admin/packages", label: "Package requests", icon: Megaphone, section: "Growth" },
     { href: "/admin/bookings", label: "Bookings", icon: Ticket, section: "Billing" },
     { href: "/admin/invoices", label: "Sales & invoices", icon: Receipt, section: "Billing" },
-    { href: "/admin/refunds", label: "Refunds", icon: RotateCcw, section: "Billing" },
+    { href: "/admin/operations", label: "Operations queue", icon: ShieldCheck, section: "Billing" },
+    { href: "/admin/booking-refunds", label: "Customer refunds", icon: RotateCcw, section: "Billing" },
+    { href: "/admin/refunds", label: "Plan refunds", icon: RotateCcw, section: "Billing" },
+    { href: "/admin/finance", label: "Finance", icon: Wallet, section: "Billing" },
+    { href: "/admin/commissions", label: "Commission policy", icon: Percent, section: "Billing" },
     { href: "/admin/plans", label: "Plans & pricing", icon: Tags, section: "Billing" },
     { href: "/admin/legal", label: "Legal documents", icon: Scale, section: "Platform" },
     { href: "/admin/providers", label: "Provider status", icon: Plug, section: "Platform" },
     { href: "/admin/audit-log", label: "Audit log", icon: History, section: "Platform" },
   ],
 };
+
+const SUPPORT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? "dev.rubeel@gmail.com";
 
 const ROLE_LABELS: Record<SessionUser["role"], string> = {
   super_admin: "Super admin",
@@ -170,21 +183,21 @@ function Sidebar({
          * competing with the nav for sidebar space. */}
       </div>
 
-      <nav className="scrollbar-brand flex-1 space-y-0.5 overflow-y-auto px-3" aria-label="Dashboard">
-        {NAV[area].filter((item) => !(item.hideForPlatformAgency && agency?.is_platform_owned)).map((item, i) => {
+      <nav className="scrollbar-brand min-h-0 flex-1 space-y-px overflow-y-auto px-3 pb-2" aria-label="Dashboard">
+        {NAV[area].filter((item) => !(item.hideForPlatformAgency && agency?.is_platform_owned)).map((item, i, visible) => {
           const active = isActive(pathname, item.href, area);
           const label = item.labelKey ? t(item.labelKey) : item.label;
-          const newSection = item.section && item.section !== NAV[area][i - 1]?.section;
+          const newSection = item.section && item.section !== visible[i - 1]?.section;
           return (
             <div key={item.href}>
               {newSection && (
-                <p className="px-3 pb-1 pt-3 text-[10px] font-bold uppercase tracking-wider text-white/50">{item.section}</p>
+                <p className="px-3 pb-0.5 pt-2.5 text-[10px] font-bold uppercase tracking-wider text-white/45">{item.sectionKey ? t(item.sectionKey) : item.section}</p>
               )}
               <Link
                 href={item.href}
                 onClick={onNavigate}
                 className={clsx(
-                  "flex items-center gap-3 rounded-xl px-3 py-1.5 text-sm font-medium transition",
+                  "flex items-center gap-3 rounded-xl px-3 py-1 text-[13px] font-medium transition",
                   active
                     ? "bg-brand text-brand-foreground shadow-sm"
                     : "text-white/75 hover:bg-white/10 hover:text-white"
@@ -198,34 +211,43 @@ function Sidebar({
         })}
       </nav>
 
-      {area === "agency" && agency && user && !agency.is_platform_owned && (
-        <div className="px-3 pb-3">
+      {area === "agency" && agency && !agency.is_platform_owned && (
+        <div className="shrink-0 space-y-1.5 border-t border-white/10 px-3 pb-3 pt-3">
           <Link
             href="/agency/billing"
             onClick={onNavigate}
             className={clsx(
-              "block rounded-2xl border p-3.5 transition hover:border-brand/40",
+              "flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition hover:border-brand/50",
               lowCredits ? "border-warning/50 bg-warning/15" : "border-white/15 bg-white/8"
             )}
           >
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-white/70">Credits balance</span>
-              <Coins className={clsx("h-4 w-4", lowCredits ? "text-warning" : "text-brand")} />
-            </div>
-            <p className="font-display mt-1 text-2xl tabular-nums">{formatNumber(agency.credits_balance)}</p>
-            <p className={clsx("mt-0.5 text-[11px] font-medium", lowCredits ? "text-[#fbbf24]" : "text-[#ff9cc8]")}>
-              {lowCredits ? "Running low — top up →" : "Buy more credits →"}
-            </p>
+            <span className="flex items-center gap-2">
+              <Coins className={clsx("h-4 w-4 shrink-0", lowCredits ? "text-warning" : "text-brand")} />
+              <span className="font-display text-lg leading-none tabular-nums">{formatNumber(agency.credits_balance)}</span>
+              <span className="text-[11px] text-white/60">{t("dashboard.nav.credits")}</span>
+            </span>
+            <span className={clsx("text-[11px] font-semibold", lowCredits ? "text-[#fbbf24]" : "text-[#ff9cc8]")}>
+              {lowCredits ? t("dashboard.nav.topUp") : t("dashboard.nav.addCredits")} →
+            </span>
           </Link>
-          <a
-            href={`/?agy=${encodeURIComponent(agency.slug)}`}
-            target="_blank"
-            rel="noreferrer"
-            className="mt-2 flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white/70 transition hover:text-white"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            Open my AI planner
-          </a>
+          <div className="grid grid-cols-2 gap-1.5">
+            <a
+              href={`/?agy=${encodeURIComponent(agency.slug)}`}
+              target="_blank"
+              rel="noreferrer"
+              className="flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-semibold text-white/70 transition hover:bg-white/10 hover:text-white"
+            >
+              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+              {t("dashboard.nav.myWebsite")}
+            </a>
+            <a
+              href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Help: ${agency.name}`)}`}
+              className="flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-semibold text-white/70 transition hover:bg-white/10 hover:text-white"
+            >
+              <LifeBuoy className="h-3.5 w-3.5 shrink-0" />
+              {t("dashboard.nav.help")}
+            </a>
+          </div>
         </div>
       )}
 
@@ -421,6 +443,33 @@ export default function DashboardShell({ area, children }: { area: Area; childre
   const { t } = useLanguage();
   const seenMessages = useRef<Set<string>>(new Set());
   const onWhatsAppActivity = useCallback((event: WhatsAppRealtimeEvent) => {
+    if (event.type === "refund_update") {
+      if (window.location.pathname.startsWith("/agency/refunds")) return;
+      const amount = formatMoney(event.amount_cents ?? 0, event.currency || "USD");
+      toast.info(`${event.name || t("waInbox.customer")} · ${amount} · ${event.public_ref ?? ""}`, {
+        title: event.status === "requested" ? t("dashboard.nav.refundRequested") : event.status === "succeeded" ? t("dashboard.nav.refundDone") : t("dashboard.nav.refundUpdate"),
+        href: "/agency/refunds",
+      });
+      return;
+    }
+    if (event.type === "booking_update") {
+      const amount = formatMoney(event.amount_cents ?? 0, event.currency || "USD");
+      const who = event.name || t("waInbox.customer");
+      const title =
+        event.outcome === "failed" ? t("dashboard.nav.bookingFailed") : event.outcome === "awaiting_agent" ? t("dashboard.nav.bookingConfirmHotel") : t("dashboard.nav.bookingPaid");
+      toast.info(`${who} · ${amount}`, { title, href: "/agency/bookings" });
+      return;
+    }
+    if (event.type === "whatsapp_feedback") {
+      // A customer just rated their chat: tell the agency wherever they are (the Feedback page refreshes itself).
+      if (window.location.pathname.startsWith("/agency/feedback")) return;
+      const stars = typeof event.rating === "number" ? "★".repeat(event.rating) + "☆".repeat(5 - event.rating) : "";
+      toast.info(event.comment || stars, {
+        title: `${t("dashboard.nav.feedbackNew")}${stars ? ` ${stars}` : ""} — ${event.name || t("waInbox.customer")}`,
+        href: "/agency/feedback",
+      });
+      return;
+    }
     // Only the "customer's message just arrived" event is worth a toast: the
     // follow-up event (after the AI replied) would just repeat it.
     if (event.phase !== "received") return;
@@ -466,7 +515,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
          * rendering artifact in the browser's own scrollbar gutter during
          * the width transition. A fixed-width sidebar has none of these
          * failure modes, since nothing about it ever animates/transitions. */}
-        <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r border-white/10 bg-[#140a28] text-white lg:block">
+        <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 self-start border-r border-white/10 bg-[#140a28] text-white lg:block">
           <Sidebar area={area} agency={agency} />
         </aside>
 

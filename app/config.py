@@ -108,7 +108,7 @@ class Settings(BaseSettings):
 
     # --- PostgreSQL (chat/session persistence + LangGraph checkpointer) ---
     database_url: str = ""
-    postgres_host: str = "localhost"
+    postgres_host: str = "127.0.0.1"
     postgres_port: int = 5432
     postgres_db: str = "trip_planner"
     postgres_user: str = "postgres"
@@ -192,22 +192,41 @@ class Settings(BaseSettings):
     booking_markup_min_bps: int = 300  # 3%
     booking_markup_max_bps: int = 1000  # 10%
 
-    # Which gateway collects a TRAVELER's real-money flight payment
-    # (app/platform/routers/public.py's book_flight) — a separate concern
-    # from agency SaaS billing's own primary-gateway toggle
-    # (repo.get_primary_payment_gateway), which only governs plan/credit-
-    # pack invoices. Paddle is primary for now (no registered business
-    # entity Stripe would require yet); flipping this one setting to
-    # "stripe" is the whole migration once that's in place — no code
-    # change needed either way, both gateways' booking-payment paths stay
-    # implemented and tested.
-    booking_payment_gateway: Literal["paddle", "stripe"] = "paddle"
-    # Paddle is the platform's ONLY payment gateway for now. Stripe code stays
-    # in the project but is dormant: with this off, stripe_enabled is False
-    # everywhere, booking_payment_gateway is forced to "paddle", and the admin
-    # "primary gateway" toggle cannot select Stripe. Turn it on (and set
-    # BOOKING_PAYMENT_GATEWAY=stripe) only if Paddle declines the business
-    # model, or temporarily to refund/settle older Stripe payments.
+    # --- Booking price components (see platform/pricing.py) ---
+    # Tax added to the booking subtotal (basis points), "taxes if any": default 0. Paddle, as merchant of record, may also
+    # collect tax on its own side; this is only for tax the seller itself must add. Confirm the rule for your jurisdiction.
+    booking_tax_bps: int = 0
+    # A disclosed payment-processing fee passed to the customer (default off). Whether this is allowed depends on the
+    # payment provider's terms and local law; the fee is grossed up so it covers itself. Paddle's own fee is a share
+    # of the total plus a fixed amount.
+    booking_payment_fee_bps: int = 0
+    booking_payment_fee_fixed_minor: int = 0
+    # Hours a Super Admin has to review a customer's refund request before it is flagged overdue (shown to customers).
+    refund_review_hours: int = 24
+    # --- Travel payments (flights, hotels): NEVER Paddle. See docs/TRAVEL_PAYMENT_ARCHITECTURE.md ---
+    # Paddle's acceptable-use policy prohibits travel reservation services, so Paddle is used for the platform's own software
+    # subscriptions and credit packs only. Traveller payments go through a provider adapter (platform/travel_payments):
+    #   none     no online travel checkout (the default: the live arrangement is not decided, see the document above)
+    #   sandbox  an in-database test provider for development and automated tests; refused when ENVIRONMENT=production
+    #   stripe   a candidate real provider (implemented against Stripe's documented API, not verified with live keys)
+    travel_payment_provider: Literal["none", "sandbox", "stripe"] = "none"
+    # A real provider is refused in production until someone confirms the complete money flow works for the chosen Duffel
+    # arrangement: the customer pays, the supplier is paid without a prefunded balance, and the agency and platform
+    # commissions are attributable and settleable. Set only after that has been verified with the providers.
+    travel_payments_settlement_verified: bool = False
+    # Policy defaults for the Super Admin's commission policy (basis points): agency 1.8 %, platform 1.2 %, combined 3 %.
+    # Used only to seed the first policy row; after that the policy table is the single source of truth.
+    commission_default_agency_bps: int = 180
+    commission_default_platform_bps: int = 120
+    # The highest single rate (agency or platform, basis points) the pricing engine accepts: a guard against a mistyped policy.
+    commission_max_bps: int = 1000
+    # How long a quote stays valid before the supplier price must be re-checked (minutes); a Duffel offer lasts about 30.
+    quote_ttl_minutes: int = 30
+    # When an agency's commission becomes payable. Flights: once the ticket is issued. Hotels: once the stay is over.
+    earnings_hotel_after_checkout: bool = True
+
+    # Stripe code stays in the project but is dormant unless this is on: it is a candidate travel payment provider
+    # (TRAVEL_PAYMENT_PROVIDER=stripe) and the alternative for agency SaaS billing.
     allow_stripe: bool = False
 
     # Preferred slug for Plan To Travel's own (platform-owned) agency. Only a starting value: the agency is
@@ -342,6 +361,13 @@ class Settings(BaseSettings):
     # (so turning this on doesn't suddenly message months-old abandoned
     # threads in one go) — see repo.list_abandoned_whatsapp_conversations.
     whatsapp_abandonment_nudge_minutes: int = 180
+    # Customer payment links (/pay?t=...) stop working after this long, and sooner once paid or replaced.
+    payment_link_ttl_minutes: int = 1440
+    # How often the reconciler asks Paddle about payments it has not seen settle, and re-checks refunds in progress.
+    payment_reconcile_interval_seconds: int = 120
+    # How long after the trip-planning flow ends (itinerary delivered, customer declined or said goodbye) the
+    # customer is asked for feedback, if they haven't written again in the meantime. 0 turns the request off.
+    whatsapp_feedback_delay_minutes: int = 5
     whatsapp_abandonment_nudge_max_age_days: int = 14
 
     # --- B2B platform: demo-request notifications ---
@@ -479,9 +505,13 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.cors_allow_origins.split(",") if o.strip()]
 
     @model_validator(mode="after")
-    def _paddle_only_unless_stripe_allowed(self):
-        if not self.allow_stripe and self.booking_payment_gateway != "paddle":
-            self.booking_payment_gateway = "paddle"
+    def _travel_provider_is_safe(self):
+        if self.environment == "production":
+            if self.travel_payment_provider == "sandbox":
+                raise ValueError("TRAVEL_PAYMENT_PROVIDER=sandbox is a test provider and cannot be used in production.")
+            if self.travel_payment_provider != "none" and not self.travel_payments_settlement_verified:
+                raise ValueError("A real travel payment provider needs TRAVEL_PAYMENTS_SETTLEMENT_VERIFIED=true in production "
+                                 "(see docs/TRAVEL_PAYMENT_ARCHITECTURE.md).")
         return self
 
     @property

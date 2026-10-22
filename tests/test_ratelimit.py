@@ -54,7 +54,7 @@ def test_classify_routes():
     assert c("POST", "/api/auth/forgot-password").name == "password"
     assert c("POST", "/api/auth/me/password").name == "password"
     assert c("POST", "/api/agency/billing/invoices/3/checkout").name == "payment"
-    assert c("POST", "/api/public/bookings/sync-paddle").name == "payment"
+    assert c("POST", "/api/public/bookings/sync-payment").name == "payment"
     assert c("GET", "/api/agency/leads").name == "dashboard"
 
 

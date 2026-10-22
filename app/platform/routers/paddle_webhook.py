@@ -1,21 +1,27 @@
-"""Paddle webhook endpoint — the Paddle equivalent of stripe_webhook.py.
+"""Paddle webhook endpoint for agency SaaS billing (plans and credit packs) only; never travel payments.
 Unauthenticated by design (Paddle calls it directly); trust comes entirely
 from verifying the Paddle-Signature header against PADDLE_WEBHOOK_SECRET.
 Same retry contract as Stripe's: 200 for anything not acted on (unknown
 event type, an invoice id it can't find) so Paddle doesn't keep retrying
 something that will never succeed differently; non-2xx only for "please
-resend this" (bad signature, missing payload, a DB error)."""
+resend this" (bad signature, missing payload, a DB error).
+
+Every delivery is recorded by event id (provider_events) so a retry or a duplicate is applied once, a delivery that failed
+is retried, and operators can see deliveries that keep failing. A payment failure never overwrites a payment that already
+cleared: state only moves forward through the guarded transitions in the repos."""
 import logging
 
 from fastapi import APIRouter, Header, HTTPException, Request
 
 from app.config import settings
-from app.platform import notifications, paddle_gateway, refunds, repo
-from app.platform.booking_payments import apply_lead_booking_payment
+from app.platform import finance_repo, notifications, paddle_gateway, refunds, repo
 
 logger = logging.getLogger("trip_planner.platform.paddle_webhook")
 
 router = APIRouter(prefix="/api/paddle", tags=["paddle"])
+
+# "paid" (money collected) is as good as "completed" (fulfilled) for applying a payment; both are handled, idempotently.
+_PAYMENT_EVENTS = ("transaction.completed", "transaction.paid")
 
 
 @router.post("/webhook")
@@ -34,43 +40,50 @@ async def webhook(request: Request, paddle_signature: str | None = Header(defaul
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid payload.")
 
-    if event.get("event_type") == "transaction.completed":
-        data = event.get("data") or {}
+    event_id = event.get("event_id")
+    data = event.get("data") or {}
+    if event_id:
+        reference = data.get("transaction_id") or data.get("id")
+        if not await finance_repo.begin_provider_event(event_id, str(event.get("event_type") or "?"), reference):
+            return {"received": True}               # already processed: a redelivery or a duplicate
+    try:
+        await _handle(event)
+    except HTTPException as e:
+        if event_id:
+            await finance_repo.finish_provider_event(event_id, error=f"HTTP {e.status_code}: {e.detail}")
+        raise
+    except Exception as e:  # noqa: BLE001 — recorded for operators, and Paddle is asked to retry
+        logger.exception("Paddle webhook %s failed", event_id)
+        if event_id:
+            await finance_repo.finish_provider_event(event_id, error=f"{type(e).__name__}: {e}")
+        raise HTTPException(status_code=500, detail="Temporary error — please retry.")
+    if event_id:
+        await finance_repo.finish_provider_event(event_id)
+    return {"received": True}
+
+
+async def _handle(event: dict) -> None:
+    event_type = event.get("event_type")
+    data = event.get("data") or {}
+
+    if event_type in _PAYMENT_EVENTS:
         custom = data.get("custom_data") or {}
         transaction_id = data.get("id")
         event_id = event.get("event_id")
 
-        booking_lead_id_raw = custom.get("booking_lead_id")
-        if booking_lead_id_raw and transaction_id:
-            # custom_data round-trips exactly as sent, so this is the
-            # one-off traveler "Book Now" transaction
-            # (paddle_gateway.create_lead_booking_transaction), not an
-            # agency billing invoice — mark_lead_booked_via_paddle is
-            # idempotent per transaction id, so a retried delivery is a
-            # safe no-op, same contract as the Stripe equivalent.
-            amount_total = ((data.get("details") or {}).get("totals") or {}).get("total")
-            currency = data.get("currency_code") or "USD"
-            if amount_total is None:
-                logger.error("Paddle transaction.completed booking payment missing totals.total (transaction %s)", transaction_id)
-                return {"received": True}
-            try:
-                await apply_lead_booking_payment(
-                    gateway="paddle", reference=transaction_id, amount_cents=int(amount_total), currency=currency,
-                )
-            except Exception:  # noqa: BLE001 — a DB hiccup should make Paddle retry
-                logger.exception("failed to apply booking payment for Paddle transaction %s", transaction_id)
-                raise HTTPException(status_code=500, detail="Temporary error — please retry.")
-            return {"received": True}
+        if custom.get("booking_lead_id"):
+            # Travel payments never go through Paddle (see docs/TRAVEL_PAYMENT_ARCHITECTURE.md). A transaction like this can only be
+            # a leftover from before that rule: it is recorded for an operator and deliberately NOT applied to a booking.
+            logger.error("Paddle %s for a travel booking (transaction %s) ignored: travel payments must not use Paddle", event_type, transaction_id)
+            await finance_repo.audit("payment", transaction_id or "?", "ignored_legacy_paddle_travel_event", actor_type="provider")
+            return
 
         invoice_id_raw = custom.get("invoice_id")
         if invoice_id_raw and transaction_id and event_id:
-            try:
-                paid_invoice = await repo.mark_invoice_paid_via_paddle(
-                    int(invoice_id_raw), event_id=event_id, transaction_id=transaction_id,
-                    earnings_cents=paddle_gateway.extract_transaction_earnings_cents(data),
-                )
-            except Exception:
-                raise HTTPException(status_code=500, detail="Temporary error — please retry.")
+            paid_invoice = await repo.mark_invoice_paid_via_paddle(
+                int(invoice_id_raw), event_id=event_id, transaction_id=transaction_id,
+                earnings_cents=paddle_gateway.extract_transaction_earnings_cents(data),
+            )
             if paid_invoice:
                 try:
                     agency = await repo.get_agency(paid_invoice["agency_id"])
@@ -79,29 +92,26 @@ async def webhook(request: Request, paddle_signature: str | None = Header(defaul
                 except Exception:  # noqa: BLE001 — the payment already committed; a notification failure must not retry the webhook
                     logger.exception("invoice-paid email failed for invoice_id=%s", invoice_id_raw)
 
-    elif event.get("event_type") == "adjustment.updated":
-        # Opportunistic — this only fires at all once a notification
-        # destination is actually subscribed to it (not required: the
-        # admin "Check status" action and the agency billing page's own
-        # on-load reconciliation both already call sync_refund_request
-        # directly, which does the same lookup on demand). When it does
-        # fire, this confirms a refund faster than waiting on the next
-        # manual check or page load.
-        data = event.get("data") or {}
-        adjustment_id = data.get("id")
-        if adjustment_id:
-            request_row = await repo.get_refund_request_by_gateway_id(adjustment_id)
-            if request_row:
-                try:
-                    updated = await refunds.sync_refund_request(request_row["id"])
-                except Exception:
-                    raise HTTPException(status_code=500, detail="Temporary error — please retry.")
-                if updated["status"] in ("refunded", "failed"):
-                    try:
-                        agency = await repo.get_agency(updated["agency_id"])
-                        if agency:
-                            await notifications.notify_refund_status(updated, agency, status=updated["status"])
-                    except Exception:  # noqa: BLE001 — the status transition already committed
-                        logger.exception("refund status notification failed for request_id=%s", updated["id"])
+    elif event_type == "transaction.payment_failed":
+        # An attempt failed. Recorded for diagnosis only: it never changes a payment that already cleared, and the customer
+        # may simply try again (the link stays valid until Paddle says the transaction itself is dead).
+        await finance_repo.audit("payment", data.get("id") or "?", "attempt_failed", actor_type="provider",
+                                 detail={"code": ((data.get("payments") or [{}])[-1].get("error_code"))})
 
-    return {"received": True}
+    elif event_type == "adjustment.updated":
+        # Opportunistic — this only fires at all once a notification destination is actually subscribed to it (not
+        # required: the reconciler and the admin "Check status" action both read the adjustment directly). When it does
+        # fire, this confirms a refund faster.
+        adjustment_id = data.get("id")
+        if not adjustment_id:
+            return
+        request_row = await repo.get_refund_request_by_gateway_id(adjustment_id)
+        if request_row:
+            updated = await refunds.sync_refund_request(request_row["id"])
+            if updated["status"] in ("refunded", "failed"):
+                try:
+                    agency = await repo.get_agency(updated["agency_id"])
+                    if agency:
+                        await notifications.notify_refund_status(updated, agency, status=updated["status"])
+                except Exception:  # noqa: BLE001 — the status transition already committed
+                    logger.exception("refund status notification failed for request_id=%s", updated["id"])

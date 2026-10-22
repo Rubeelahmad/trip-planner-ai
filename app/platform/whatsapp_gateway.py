@@ -6,6 +6,7 @@ between the HTTP layer and app/agents/runner.py.
 """
 import hashlib
 import hmac
+import functools
 import logging
 import re
 from typing import Any
@@ -25,6 +26,25 @@ class WhatsAppSendError(Exception):
     response — so callers don't need to know httpx's exception types."""
 
 
+def _recorded(kind: str):
+    """After Meta accepts a send, record what was sent (see wa_outbox) so the agency dashboard shows exactly what the
+    customer received. Every send function takes keyword arguments only, so the arguments are the record."""
+    def decorate(fn):
+        @functools.wraps(fn)
+        async def wrapper(*args, **kw):
+            wamid = await fn(*args, **kw)
+            try:
+                from app.platform import wa_outbox
+
+                await wa_outbox.record_sent(kind, wamid, kw)
+            except Exception:  # noqa: BLE001 — bookkeeping must never affect the send
+                logger.debug("outbound record failed", exc_info=True)
+            return wamid
+        return wrapper
+    return decorate
+
+
+@_recorded("text")
 async def send_text_message(*, phone_number_id: str, access_token: str, to: str, text: str) -> str | None:
     """`to` is the recipient's `wa_id` (digits only, no leading +) exactly
     as Meta sends it in the inbound webhook. Only plain text is sent —
@@ -59,6 +79,7 @@ async def send_text_message(*, phone_number_id: str, access_token: str, to: str,
         return None
 
 
+@_recorded("template")
 async def send_template_message(
     *, phone_number_id: str, access_token: str, to: str, template_name: str, language_code: str = "en",
     body_params: list[str] | None = None,
@@ -125,6 +146,7 @@ def _meta_error_message(resp: httpx.Response) -> str:
         return resp.text[:200]
 
 
+@_recorded("buttons")
 async def send_button_menu(
     *, phone_number_id: str, access_token: str, to: str, body_text: str, buttons: list[tuple[str, str]],
 ) -> str | None:
@@ -161,6 +183,7 @@ async def send_button_menu(
     return _wamid(resp)
 
 
+@_recorded("list")
 async def send_list_menu(
     *, phone_number_id: str, access_token: str, to: str, body_text: str,
     button_label: str, rows: list[tuple[str, str, str]],
@@ -227,6 +250,7 @@ async def send_read_receipt(*, phone_number_id: str, access_token: str, message_
         logger.debug("WhatsApp read receipt request failed", exc_info=True)
 
 
+@_recorded("document")
 async def send_document_bytes(
     *, phone_number_id: str, access_token: str, to: str, data: bytes, filename: str,
     caption: str | None = None, mime_type: str = "application/pdf",
@@ -592,6 +616,10 @@ BOOKING_OFFER_TEXT = (
 
 _CHANGE_FLIGHT_RE = re.compile(r"\b(flight|flights|fly|airfare|airline)\b.*\b(change|different|another|swap|other)\b|\b(change|different|another|swap|other)\b.*\b(flight|flights|fly|airfare|airline)\b", re.IGNORECASE)
 _CHANGE_HOTEL_RE = re.compile(r"\b(hotel|hotels|stay|room|resort)\b.*\b(change|different|another|swap|other)\b|\b(change|different|another|swap|other)\b.*\b(hotel|hotels|stay|room|resort)\b", re.IGNORECASE)
+_NOT_INTERESTED_RE = re.compile(r"\b(not interested|no thanks|no thank you|not now|maybe later|another time|never ?mind)\b", re.IGNORECASE)
+_NEW_TRIP_RE = re.compile(r"\b(plan|start|book)\b.{0,15}\b(another|a new|new|different|fresh)\b.{0,10}\btrip\b|\banother trip\b|\bnew trip\b", re.IGNORECASE)
+_CHANGE_DATES_RE = re.compile(r"\b(change|different|another|new|switch|move|shift)\b.{0,20}\bdates?\b|\bdates?\b.{0,15}\b(change|different)\b", re.IGNORECASE)
+_CHANGE_DESTINATION_RE = re.compile(r"\b(change|different|another|new|switch)\b.{0,20}\b(destination|city|cities|place|country|location)\b|\bsomewhere else\b", re.IGNORECASE)
 _CUSTOM_PROPOSAL_RE = re.compile(r"\b(custom|agent|human|person|bespoke|tailor)\b", re.IGNORECASE)
 _CONFIRM_RE = re.compile(r"\b(confirm|yes|approve|approved|good|great|perfect|looks good|sounds good|proceed|ok(?:ay)?)\b", re.IGNORECASE)
 
@@ -603,6 +631,15 @@ def parse_itinerary_review_choice(text: str) -> str | None:
     None when nothing matches — the caller then treats the raw text as
     free-form revise feedback instead of forcing a choice that wasn't made."""
     lower = text.strip().lower()
+    # The newer menu rows first: their titles must not be caught by the broader patterns below.
+    if _NOT_INTERESTED_RE.search(lower):
+        return "not_interested"
+    if _NEW_TRIP_RE.search(lower):
+        return "new_trip"
+    if _CHANGE_DATES_RE.search(lower):
+        return "change_dates"
+    if _CHANGE_DESTINATION_RE.search(lower):
+        return "change_destination"
     if lower == "1" or _CONFIRM_RE.search(lower):
         return "confirm"
     if lower == "2" or _CHANGE_FLIGHT_RE.search(lower):

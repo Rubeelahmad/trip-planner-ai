@@ -73,7 +73,11 @@ Loaded by `pydantic-settings` from `.env` (`extra="ignore"`, so unknown keys do 
 | `BOOKING_PLATFORM_FEE_BPS` | `100` | No | Platform cut of real flight bookings, on the provider price. |
 | `BOOKING_MARKUP_DEFAULT_BPS` | `500` | No | Agency markup when unset. |
 | `BOOKING_MARKUP_MIN_BPS` / `BOOKING_MARKUP_MAX_BPS` | `300` / `1000` | No | Permitted markup range. |
-| `BOOKING_PAYMENT_GATEWAY` | `paddle` | No | `paddle` or `stripe` for traveler flight payments. |
+| `TRAVEL_PAYMENT_PROVIDER` | `none` | No | `none`, `sandbox` (never in production) or `stripe` for traveller flight and hotel payments. **Never Paddle.** |
+| `TRAVEL_PAYMENTS_SETTLEMENT_VERIFIED` | `false` | **Prod** | A real travel provider is refused in production until this is `true`; set it only after the customer payment, supplier funding and commission settlement have been verified (see [TRAVEL_PAYMENT_ARCHITECTURE.md](TRAVEL_PAYMENT_ARCHITECTURE.md)). |
+| `COMMISSION_MAX_BPS` | `1000` | No | The highest single commission rate the pricing engine accepts. |
+| `QUOTE_TTL_MINUTES` | `30` | No | How long a quote stays valid. |
+| `EARNINGS_HOTEL_AFTER_CHECKOUT` | `true` | No | Hotel earnings become payable only after the stay. |
 | `BOOKING_PRICE_TOLERANCE_BPS` | `100` | No | Allowed drift before checkout returns 409 "price changed". |
 
 ### Billing: Stripe and Paddle
@@ -84,7 +88,7 @@ Loaded by `pydantic-settings` from `.env` (`extra="ignore"`, so unknown keys do 
 | `STRIPE_PUBLISHABLE_KEY` | empty | No | Defined in `config.py`, not in `.env.example`. |
 | `STRIPE_WEBHOOK_SECRET` | empty | No | Enables `/api/stripe/webhook` (needs the secret key too). |
 | `FRONTEND_BASE_URL` | `http://localhost:3000` | **Prod** | Stripe success/cancel redirect base; no trailing slash. |
-| `PADDLE_API_KEY` | empty | No | Server-side Paddle. |
+| `PADDLE_API_KEY` | empty | No | Server-side Paddle, for agency software billing (plans and credit packs) only. |
 | `PADDLE_CLIENT_SIDE_TOKEN` | empty | No | Paddle.js overlay; both this and the API key are needed (`paddle_enabled`). |
 | `PADDLE_WEBHOOK_SECRET` | empty | No | Enables `/api/paddle/webhook`. |
 | `PADDLE_ENVIRONMENT` | `sandbox` | **Prod** | `production` switches to `https://api.paddle.com`. |
@@ -209,7 +213,7 @@ Not found in code: no proxy config is shipped. Guidance derived from the code:
 
 - Terminate TLS at the proxy (Caddy, nginx or similar) and route the public API domain to `:8000` and the site domain to `:3000`.
 - Forward WebSocket upgrades on `/api/agency/ws`; the frontend opens `wss://` automatically when `NEXT_PUBLIC_API_URL` is `https`.
-- Webhooks need a public HTTPS URL: `/api/stripe/webhook`, `/api/paddle/webhook`, `/api/whatsapp/webhook`.
+- Webhooks need a public HTTPS URL: `/api/stripe/webhook` (travel payments, if the Stripe provider is used, and agency billing), `/api/paddle/webhook` (agency software billing only), `/api/whatsapp/webhook`.
 - `GET /api/public/popular-searches` sends `Cache-Control: public` and a `Vary` header, so it is safe to cache at the edge.
 - `CORS_ALLOW_ORIGINS`, `FRONTEND_BASE_URL`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SITE_URL` and `STORAGE_LOCAL_BASE_URL` (if local storage) must all use the final https domains.
 - Allow uploads up to `MAX_UPLOAD_MB` (15) through the proxy body limit.
@@ -248,7 +252,7 @@ Redis itself is optional but strongly advised: without it every Popular Searches
 
 - [ ] **WhatsApp outreach template** (per agency that wants to message customers first): create and get a message template approved in the agency's Meta WhatsApp Manager, then enter its name in *Embed & branding, WhatsApp*. Without it an agency can only reply to customers who wrote in the last 24 hours.
 - [ ] **LLM: set `LLM_MODEL=openai/gpt-oss-120b` (paid Groq Developer plan, OpenAI key as overflow) and ship the cost-cutting work before launch:** small model (`gpt-oss-20b`) for routing/extraction/confirmations, Redis cache for repeat trip requests, shorter `LLM_HISTORY_MESSAGES` (14 → ~8), template replies for fixed answers, per-user daily token cap and max output length. Not built yet.
-- [ ] **Paddle is the only payment gateway — complete [PADDLE_GO_LIVE.md](PADDLE_GO_LIVE.md)** (Paddle's approval for travel sales comes first).
+- [ ] **Agency software billing uses Paddle — complete [PADDLE_GO_LIVE.md](PADDLE_GO_LIVE.md).** **Travel payments do not use Paddle** (its policy prohibits travel reservation services): decide the travel payment arrangement first ([TRAVEL_PAYMENT_ARCHITECTURE.md](TRAVEL_PAYMENT_ARCHITECTURE.md)); until then `TRAVEL_PAYMENT_PROVIDER=none` and online travel checkout stays off.
 - [ ] Domain and VPS ready; TLS in place; no Cloudflare quick-tunnel or ngrok in the path.
 - [ ] `ENVIRONMENT=production`; `JWT_SECRET` is 32+ random bytes.
 - [ ] `SUPER_ADMIN_EMAIL`/`PASSWORD` (10+ characters) set, first login tested, then password rotated.
@@ -259,7 +263,7 @@ Redis itself is optional but strongly advised: without it every Popular Searches
 - [ ] `REDIS_URL` set and "Redis cache connected" seen in the startup log.
 - [ ] LLM key set (`GROQ_API_KEY` and/or `OPENAI_API_KEY`).
 - [ ] `DUFFEL_API_KEY` is a live key, or mock data is accepted. Duffel Stays returns 403 until access is approved, so hotels use the mock fallback with no code change needed once granted.
-- [ ] Paddle: `PADDLE_ENVIRONMENT=production`, API key, client token, webhook secret, and webhook pointed at `/api/paddle/webhook` (subscribe to `transaction.completed`). Stripe likewise if used.
+- [ ] Paddle (agency software billing): `PADDLE_ENVIRONMENT=production`, API key, client token, webhook secret, and webhook pointed at `/api/paddle/webhook` (subscribe to `transaction.completed`). Stripe likewise if used for billing or as the travel provider (`checkout.session.completed`, `charge.dispute.created`).
 - [ ] WhatsApp: verify token and Fernet key set; each agency's Meta App points at `https://<api-domain>/api/whatsapp/webhook`.
 - [ ] **Scale the chat:** run several uvicorn workers (or instances) behind the proxy with `REDIS_URL` set (shared conversation locks and counters), size `MAX_CONCURRENT_AI_TURNS` to your model provider's tokens-per-minute limit, and move off the free model tier — the free tier allows about 8,000 tokens a minute per model, which a handful of simultaneous customers will exhaust. Run `python scripts/load_test_whatsapp.py` against a development database to measure overhead on your hardware.
 - [ ] **Set `PUBLIC_API_BASE_URL`** to the API's https domain so itinerary links work on a customer's phone (a `127.0.0.1` link opens their own device).

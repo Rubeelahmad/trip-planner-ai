@@ -1,8 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { BadgeCheck, ChevronLeft, Clock, Lock, MessageSquareWarning, ShieldCheck } from "lucide-react";
 import { ApiError, type BaggageService } from "@/lib/api";
 import { publicApi, type FlightPassengerInfo } from "@/lib/b2bApi";
@@ -13,15 +12,12 @@ import { useFormatPrice } from "@/lib/useFormatPrice";
 import { readSelectedFare, readTravelerDraft, stashTravelerDraft } from "@/components/portal/search/detailStorage";
 import { emptyPassenger, type PassengerForm } from "@/components/portal/search/passengerForm";
 import { travelersPhrase, toAmount } from "@/components/portal/search/utils";
-import { initPaddle, onPaddleBookingCompleted, openPaddleCheckout } from "@/lib/paddle";
-import { showBookingConfirming } from "@/lib/paymentResult";
 import { CheckoutSteps, ExtrasSection, ItineraryDetail, PolicyCard, TravelerDetailsForm, TripBanner } from "@/components/portal/search/bookingFlowShared";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 export default function FlightCheckoutView() {
   const tenant = useTenant();
-  const router = useRouter();
   const fmtPrice = useFormatPrice();
   const [detail] = useState(() => readSelectedFare(tenant.agencyKey));
   // Picks up whatever was already entered — on this same page on a
@@ -44,10 +40,11 @@ export default function FlightCheckoutView() {
   const [priceChange, setPriceChange] = useState<{ amount: string; currency: string; displayAmount: string; displayCurrency: string } | null>(null);
   // Submitted as total_amount/currency — always the raw PROVIDER price
   // (what book_flight's revalidation checks against Duffel), never the
-  // marked-up figure.
+  // customer-facing figure.
   const [effectivePrice, setEffectivePrice] = useState(() => detail?.fare.price ?? "0");
   const [effectiveCurrency, setEffectiveCurrency] = useState(() => detail?.fare.currency ?? "USD");
-  // Shown to the traveler — this agency's markup included, so it always
+  // Shown to the traveler — supplier price plus the agency commission,
+  // platform commission, tax and payment fee, so it always
   // matches what checkout will actually charge (see /flights/fare-options'
   // customer_price). Falls back to the provider price only if that's
   // somehow absent (no agency context, or legacy cached data).
@@ -55,12 +52,12 @@ export default function FlightCheckoutView() {
   const [displayCurrency, setDisplayCurrency] = useState(() => detail?.fare.customer_currency ?? detail?.fare.currency ?? "USD");
   const [payWhen, setPayWhen] = useState<"now" | "hold">("now");
   const [holdResult, setHoldResult] = useState<{ booking_reference: string | null; hold_expires_at: string | null; order_request_id: number | null } | null>(null);
-  const [gateway, setGateway] = useState<"paddle" | "stripe" | null>(null);
+  // Whether online payment is enabled at all (the provider itself is the server's business). `loaded` avoids flashing "unavailable".
+  const [online, setOnline] = useState<{ loaded: boolean; enabled: boolean; sandbox: boolean }>({ loaded: false, enabled: true, sandbox: false });
   const [selectedBaggage, setSelectedBaggage] = useState<Record<string, number>>({});
   const [extraServices, setExtraServices] = useState<BaggageService[]>([]);
   const [holdPayBusy, setHoldPayBusy] = useState(false);
   const [holdPayError, setHoldPayError] = useState<string | null>(null);
-  const pendingPaddleReference = useRef<string | null>(null);
 
   // Every keystroke here is also the single source of truth the
   // fare-options sidebar reads from if the traveler goes back — not a
@@ -81,41 +78,16 @@ export default function FlightCheckoutView() {
       try {
         const res = await publicApi.plans();
         if (cancelled) return;
-        setGateway(res.payment_gateway.booking_gateway);
-        if (res.payment_gateway.booking_gateway === "paddle" && res.payment_gateway.paddle_client_side_token) {
-          await initPaddle(res.payment_gateway.paddle_client_side_token, res.payment_gateway.paddle_environment);
-        }
+        const provider = res.payment_gateway.booking_gateway;
+        setOnline({ loaded: true, enabled: provider !== null, sandbox: provider === "sandbox" });
       } catch {
-        // Non-fatal — the gateway choice just won't be known ahead of
+        // Non-fatal — whether online payment is enabled just won't be known ahead of
         // submit; the backend still enforces it either way.
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
-
-  useEffect(() => {
-    return onPaddleBookingCompleted((leadId) => {
-      // Paddle's inline overlay never leaves this page — once it reports
-      // completion, carry on to the same confirmation screen a Stripe
-      // redirect would have landed on. The confirmation page polls by
-      // whichever gateway reference it's given (see
-      // repo.get_public_booking_status), so a Paddle transaction id works
-      // exactly like a Stripe session id here.
-      const reference = pendingPaddleReference.current;
-      if (!reference) return;
-      void leadId; // the lead id isn't what the confirmation page keys on — the transaction id is
-      showBookingConfirming(reference);
-      void (async () => {
-        // Awaited before navigating so the confirmation page's very
-        // first status poll already has a good chance of seeing
-        // "booked", rather than racing it.
-        await publicApi.syncPaddleBooking(reference);
-        router.push(tenant.href(`/flights/booking-confirmation?session_id=${encodeURIComponent(reference)}`));
-      })();
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (!detail) {
@@ -141,9 +113,10 @@ export default function FlightCheckoutView() {
   const fareDisplayAmount = toAmount(displayPrice);
 
   // Bags are priced server-side by Duffel (per passenger, per segment) and
-  // folded into the provider base BEFORE the agency markup is applied (see
-  // routers/public.py book_flight), so the displayed extras use the same
-  // customer/provider ratio this fare already carries. The gateway amount is
+  // folded into the provider base BEFORE the commissions, tax and fee are
+  // applied (see routers/public.py book_flight), so the displayed extras use
+  // the same customer/provider ratio this fare already carries (an estimate
+  // if a fixed payment fee is configured; the charged amount is server-side). The gateway amount is
   // always recomputed server-side; this is only the on-screen total.
   const providerFare = toAmount(effectivePrice);
   const markupRatio = providerFare && fareDisplayAmount !== null ? fareDisplayAmount / providerFare : 1;
@@ -221,13 +194,8 @@ export default function FlightCheckoutView() {
       setHoldResult({ booking_reference: res.booking_reference, hold_expires_at: res.hold_expires_at, order_request_id: res.order_request_id ?? null });
       return;
     }
-    if (res.gateway === "paddle" && res.transaction_id) {
-      pendingPaddleReference.current = res.transaction_id;
-      openPaddleCheckout(res.transaction_id);
-      return;
-    }
-    if (res.checkout_url) {
-      window.location.href = res.checkout_url;
+    if (res.redirect_url) {
+      window.location.assign(res.redirect_url);       // the provider's hosted page, or our own secure payment page
       return;
     }
     throw new Error("Could not start checkout — no payment link was returned.");
@@ -275,13 +243,8 @@ export default function FlightCheckoutView() {
     setHoldPayError(null);
     try {
       const res = await publicApi.payFlightHold(holdResult.order_request_id);
-      if (res.gateway === "paddle" && res.transaction_id) {
-        pendingPaddleReference.current = res.transaction_id;
-        openPaddleCheckout(res.transaction_id);
-        return;
-      }
-      if (res.checkout_url) {
-        window.location.href = res.checkout_url;
+      if (res.redirect_url) {
+        window.location.assign(res.redirect_url);
         return;
       }
       throw new Error("Could not start checkout — no payment link was returned.");
@@ -501,7 +464,12 @@ export default function FlightCheckoutView() {
               </div>
             </div>
 
-            <Button type="submit" className="w-full" loading={busy} icon={payWhen === "hold" ? Clock : Lock} disabled={!!priceChange}>
+            {online.loaded && !online.enabled && payWhen !== "hold" && (
+              <p className="rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs font-medium text-warning">
+                Online payment isn&apos;t available yet. Please contact the agency to complete this booking.
+              </p>
+            )}
+            <Button type="submit" className="w-full" loading={busy} icon={payWhen === "hold" ? Clock : Lock} disabled={!!priceChange || (online.loaded && !online.enabled && payWhen !== "hold")}>
               {busy ? "Starting checkout…" : payWhen === "hold" ? "Hold this flight" : "Pay securely"}
             </Button>
             <p className="flex items-start gap-2 rounded-xl bg-foreground/4 p-3 text-[11px] leading-relaxed text-muted">
@@ -509,7 +477,9 @@ export default function FlightCheckoutView() {
               <span>
                 {payWhen === "hold"
                   ? "Nothing is charged until you pay off this hold."
-                  : `You'll be redirected to ${gateway === "paddle" ? "Paddle's" : "Stripe's"} secure checkout to pay.`}
+                  : online.sandbox
+                    ? "Test mode: you'll be taken to a sandbox payment page. No real money moves."
+                    : "You'll be taken to our secure payment page to pay."}
                 {fare.offer_id.startsWith("mock-") ? (
                   <span className="mt-1 block font-semibold text-warning">This is sample flight data — no real ticket will be issued.</span>
                 ) : (

@@ -131,22 +131,13 @@ def test_unseal_handles_missing_and_corrupt_values(monkeypatch):
     assert wb.unseal(wb.seal({"a": 1})) == {"a": 1}
 
 
-# --- payment link choice ---------------------------------------------------------------------
+# --- payment link base ---------------------------------------------------------------------
 
-def test_payment_link_prefers_a_reachable_hosted_link_then_our_pay_page(monkeypatch):
-    from app.platform.routers import whatsapp as wa
+def test_the_public_web_base_is_none_when_it_is_only_reachable_locally(monkeypatch):
+    from app.platform import payments
 
     monkeypatch.setattr(settings, "public_web_base_url", "https://app.example.com")
-    assert wa._payment_link("https://checkout.paddle.com/x?_ptxn=t1", "t1", "pk_abc") == "https://checkout.paddle.com/x?_ptxn=t1"
-    # Paddle's default link can point at localhost in development: never send that
-    assert wa._payment_link("https://localhost:3000?_ptxn=t1", "t1", "pk_abc") == "https://app.example.com/pay?txn=t1&agency=pk_abc"
-    assert wa._payment_link(None, "t1", "pk_abc") == "https://app.example.com/pay?txn=t1&agency=pk_abc"
-
-
-def test_payment_link_is_none_when_nothing_is_reachable(monkeypatch):
-    from app.platform.routers import whatsapp as wa
-
+    assert payments.public_web_base() == "https://app.example.com"
     monkeypatch.setattr(settings, "public_web_base_url", "")
     monkeypatch.setattr(settings, "frontend_base_url", "http://localhost:3000")
-    assert wa._payment_link("https://localhost:3000?_ptxn=t1", "t1", "pk_abc") is None
-    assert wa._payment_link(None, "t1", "pk_abc") is None
+    assert payments.public_web_base() is None

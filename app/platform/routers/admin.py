@@ -401,7 +401,7 @@ async def lead_whatsapp_conversation(lead_id: int):
     conversation = await repo.get_whatsapp_conversation_by_lead_admin(lead_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail="This lead has no WhatsApp conversation.")
-    messages = await repository.list_messages(conversation["thread_id"])
+    messages = await repo.list_whatsapp_timeline(conversation["thread_id"])
     return {
         "wa_id": conversation["wa_id"],
         "contact_name": conversation["contact_name"],

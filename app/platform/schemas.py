@@ -718,13 +718,7 @@ class AdminAgencyUpdate(BaseModel):
     # admin controls (see app/platform/routers/agency.py's refund
     # endpoints, which check this before even quoting a refund).
     refund_eligible: bool | None = None
-    # Deliberately absent from AgencySettingsUpdate too, same reasoning —
-    # a real flight booking's customer-facing markup is a fee-bearing
-    # setting, kept super-admin-only like refund_eligible/enabled_features
-    # above rather than agency-self-service, even though it's always
-    # clamped server-side to [booking_markup_min_bps, booking_markup_max_bps]
-    # regardless of what's submitted here (see booking_pricing.quote_booking).
-    booking_markup_bps: int | None = None
+    # Commissions are deliberately not editable here: they have their own validated, audited endpoints (platform/commission_policy.py: Super Admin only).
 
     @field_validator("contact_email")
     @classmethod
@@ -1006,6 +1000,8 @@ class HotelBookingRequest(BaseModel):
     adults: int = Field(default=1, ge=1, le=9)
     total_amount: str = Field(max_length=20)
     currency: str = Field(min_length=3, max_length=3)
+    # Identify the offer so the server can re-check its price with the provider; total_amount is only what the page showed.
+    hotel_id: str | None = Field(default=None, max_length=120)
 
     _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
     _v_phone = field_validator("phone")(classmethod(lambda cls, v: _phone(v)))

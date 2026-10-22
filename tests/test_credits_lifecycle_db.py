@@ -104,12 +104,10 @@ async def test_charge_up_to_follows_the_grace_rules(tenants):
     assert await repo.charge_up_to(main["id"], 1, "trip_search") == 0                         # the main site is always allowed, free
 
 
-async def test_the_plan_sets_the_platform_fee_and_the_main_site_pays_none():
-    base = dict(provider_base=1000.0, currency="USD", agency_markup_bps=500)
-    assert quote_booking(**base).platform_fee == round(1000 * settings.booking_platform_fee_bps / 10_000, 2)
-    assert quote_booking(**base, platform_fee_bps_override=150).platform_fee == 15.0
-    assert quote_booking(**base, platform_fee_bps_override=0).platform_fee == 0
-    assert quote_booking(**base, platform_owned=True, platform_fee_bps_override=150).platform_fee == 0
+async def test_the_markup_comes_from_the_policy_for_every_agency_including_the_main_site():
+    base = dict(provider_base=1000.0, currency="USD", agency_markup_bps=180)
+    assert quote_booking(**base).platform_fee == 0                                           # no platform rate given: none added
+    assert quote_booking(**base, platform_fee_bps_override=120).customer_facing == 1030.0
 
 
 # --- the emails -------------------------------------------------------------------------------

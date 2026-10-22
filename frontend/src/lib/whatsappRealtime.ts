@@ -9,7 +9,20 @@ import { useEffect } from "react";
 import { agencyWebSocketUrl } from "@/lib/b2bApi";
 
 export interface WhatsAppRealtimeEvent {
-  type: "whatsapp_message";
+  type: "whatsapp_message" | "whatsapp_feedback" | "booking_update" | "refund_update";
+  /** On "booking_update": a customer paid. outcome says what a person has to do about it. */
+  outcome?: "booked" | "failed" | "awaiting_agent";
+  amount_cents?: number;
+  currency?: string;
+  lead_id?: number;
+  /** On "refund_update": a customer refund request changed. */
+  refund_id?: number;
+  public_ref?: string;
+  status?: string;
+  booking_reference?: string | null;
+  /** On "whatsapp_feedback": what the customer said at the end of the chat. */
+  rating?: number | null;
+  comment?: string | null;
   wa_id: string;
   /** "received" = fired the moment a customer's message arrives (before the AI replies). */
   phase?: "received" | "status";
@@ -59,7 +72,7 @@ function connect() {
   socket.onmessage = (ev) => {
     try {
       const data = JSON.parse(ev.data) as WhatsAppRealtimeEvent;
-      if (data?.type === "whatsapp_message") {
+      if (data?.type === "whatsapp_message" || data?.type === "whatsapp_feedback" || data?.type === "booking_update" || data?.type === "refund_update") {
         listeners.forEach((fn) => fn(data));
       }
     } catch {

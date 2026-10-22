@@ -7,6 +7,7 @@ import { Card, EmptyState, ErrorNotice, PageHeader, Skeleton } from "@/component
 import { Pagination, RelativeTime } from "@/components/agency/insights/shared";
 import { agencyApi, type FeedbackEntry } from "@/lib/b2bApi";
 import { useApi } from "@/lib/useApi";
+import { useWhatsAppRealtime } from "@/lib/whatsappRealtime";
 
 const PAGE_SIZE = 20;
 
@@ -75,6 +76,10 @@ function FeedbackRow({ entry }: { entry: FeedbackEntry }) {
 export default function AgencyFeedbackPage() {
   const [offset, setOffset] = useState(0);
   const { data, error, loading, reload } = useApi(() => agencyApi.feedback({ limit: PAGE_SIZE, offset }), [offset]);
+  // A new response arrives live: show it without a manual refresh.
+  useWhatsAppRealtime((event) => {
+    if (event.type === "whatsapp_feedback") reload();
+  });
 
   return (
     <div>

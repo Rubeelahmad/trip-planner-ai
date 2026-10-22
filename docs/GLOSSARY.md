@@ -130,7 +130,7 @@ See also: [ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md), [DATABASE_SCHEMA
 : For a real flight booking, `booking_pricing.py` computes the customer price as Duffel's provider price plus the agency markup (default 5%, clamped to 3 to 10%). The platform fee (default 1%) is the platform's share of that markup, not an extra charge on the customer.
 
 **Paddle**
-: A merchant-of-record payment provider, the default gateway for traveler flight bookings (`BOOKING_PAYMENT_GATEWAY=paddle`) and used for plan purchases. `app/platform/paddle_gateway.py`.
+: A merchant-of-record payment provider used for **agency software billing only** (plan and credit-pack purchases). Never used for travel: its acceptable-use policy prohibits travel reservation services. `app/platform/paddle_gateway.py`.
 
 **Stripe**
 : The alternative gateway, fully implemented (`stripe_gateway.py`). Which gateway is primary for new plan checkouts is the admin-togglable `platform_settings` key `primary_payment_gateway`.

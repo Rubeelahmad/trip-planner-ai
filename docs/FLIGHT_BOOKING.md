@@ -98,17 +98,17 @@ Pay-a-hold route checks: row exists for this agency (404), `status == 'on_hold'`
 
 ## 6. Payment and the order-creating webhook
 
-`public._start_offer_checkout` (shared with hotels): requires an agency, picks `settings.booking_payment_gateway` (`paddle` default, or `stripe`), returns 409 if that gateway is not configured, upserts the lead, creates the gateway transaction for `customer_facing` (not the provider price), runs the `on_session_created` hook that inserts `flight_order_requests`, records an event named by the lead source, and returns `{gateway, checkout_url, transaction_id}`. For Paddle the frontend opens the Paddle.js overlay with `transaction_id`; for Stripe it redirects to `checkout_url`. Paddle is the default only because no business entity is registered for Stripe (comment in `config.py`); flipping the setting is the whole migration.
+`public._start_offer_checkout` (shared with hotels): requires an agency, uses the configured travel payment provider (`TRAVEL_PAYMENT_PROVIDER`: `none` by default, `sandbox` for development, `stripe`; **never Paddle**, see [TRAVEL_PAYMENT_ARCHITECTURE.md](TRAVEL_PAYMENT_ARCHITECTURE.md)), returns 409 if none is enabled, upserts the lead, creates the provider payment for `customer_facing` (not the provider price), runs the `on_session_created` hook that inserts `flight_order_requests`, records the booking (`booking_records.record_checkout`, with the commission-policy snapshot), mints a secure payment link, records an event named by the lead source, and returns `{provider, reference, redirect_url, pay_url, checkout_url}`. The browser navigates to `redirect_url`: the provider's hosted page or our own `/pay` page.
 
 Completion, gateway-agnostic ([booking_payments.py](../app/platform/booking_payments.py)):
 
-1. [paddle_webhook.py](../app/platform/routers/paddle_webhook.py) (`transaction.completed`, identified by `custom_data.booking_lead_id`) or [stripe_webhook.py](../app/platform/routers/stripe_webhook.py) (`checkout.session.completed`, `payment_status == paid`, `metadata.booking_lead_id`) verify the signature and call `apply_lead_booking_payment`.
-2. `repo.mark_lead_booked_via_paddle/stripe` is idempotent per gateway reference: lead becomes `booked`, `booking_value_cents` = amount paid, `payment_collected_by` = `platform_paddle` / `platform_stripe`. `commission_cents` here uses the legacy `booking_commission_bps` on the paid amount (see [PLATFORM.md](PLATFORM.md)).
+1. [stripe_webhook.py](../app/platform/routers/stripe_webhook.py) (`checkout.session.completed`, `payment_status == paid`, `metadata.booking_lead_id`), the sandbox `/api/public/sandbox/pay`, or the reconciler / status poll (`travel_payments.service.sync_payment`) verify the payment with the provider and call `apply_lead_booking_payment`.
+2. `repo.mark_lead_booked_via_provider` is idempotent per provider reference: lead becomes `booked`, `booking_value_cents` = amount paid, `payment_collected_by` = `platform_<provider>`. `commission_cents` is the platform commission from the booking's policy snapshot (0 on the platform's own site); the authoritative figures are the earnings ledger ([COMMISSIONS_AND_EARNINGS.md](COMMISSIONS_AND_EARNINGS.md)).
 3. `complete_flight_order_if_pending` tries `create_duffel_order_if_pending` (row `pending` for that reference) and, if none, `pay_held_order_if_pending` (row `on_hold` for that reference). Both pass the provider price (`total_amount`), never the customer price; `create_order` sends `payments: [{type: balance, ...}]` and `services` for baggage.
 4. On success: `mark_flight_order_booked`, then `_record_earned_ledger_entry` (a `booking_ledger_entries` row, `event_type = 'earned'`, only when the pricing breakdown exists). On Duffel failure: `mark_flight_order_failed` (error stored, truncated to 2000 chars) and a platform alert `notify_booking_fulfillment_failed`; the function never raises so the webhook still returns 200. Money was taken with no order in that case; the code alerts the platform team and does not issue an automatic refund (Not found in code).
 5. WhatsApp confirmation plus post-booking menu (if the lead has a conversation) and an email receipt are sent, best-effort.
 
-Paddle fallback without a webhook: the checkout page calls `POST /api/public/bookings/sync-paddle?transaction_id=...` after `checkout.completed` (best-effort, always 200), then the confirmation page polls `GET /api/public/bookings/status?session_id=...` every 2.5 s up to 16 times (`BookingConfirmationView.tsx`). Status returned: `failed` (Duffel order failed), `booked`, or `pending`.
+Fallback without a webhook: the confirmation page calls `POST /api/public/bookings/sync-payment?reference=...` (best-effort, always 200; the server asks the provider), then the confirmation page polls `GET /api/public/bookings/status?session_id=...` every 2.5 s up to 16 times (`BookingConfirmationView.tsx`). Status returned: `failed` (Duffel order failed), `booked`, or `pending`.
 
 ## 7. Statuses
 
@@ -130,7 +130,7 @@ Routes (agency dashboard): `POST /api/agency/bookings/{lead_id}/cancel/quote` (a
 
 - Quote: `flights.quote_order_cancellation` (`POST /air/order_cancellations`) returns `{id, refund_amount, refund_currency, expires_at}`. A preview only. The order must be `booked` or `on_hold` with a `duffel_order_id` (`repo.get_booked_flight_order_for_agency`).
 - Confirm: re-quotes immediately (to avoid Duffel's stale-quote error), then `confirm_order_cancellation`, then `repo.mark_flight_order_cancelled`.
-- Traveler refund policy (documented in the route's docstring as a default to confirm with the business): `refund_ratio = min(1, duffel_refund / provider_base)`; the customer is refunded `customer_facing_amount * ratio`. Paddle: `paddle_gateway.refund_transaction`; Stripe: `stripe_gateway.refund_payment` via the lead's payment intent; otherwise `refund_error` asks for a manual refund. Failures are returned as `refund_error`, they do not undo the cancellation. Reading the code, a never-paid `on_hold` row has no payment reference and would reach the manual-refund message branch.
+- Cancellation and refund: the agency's "cancel booking" action now only **requests** a cancellation and refund (`POST /api/agency/bookings/{lead}/cancel/confirm` opens a refund request). Only a Super Admin approves it; approval cancels the Duffel order (quote, then confirm) and refunds the customer through the payment provider that collected the payment, with the suggested amount `refund_ratio = min(1, duffel_refund / provider_base)` applied to what the customer paid. See [BOOKING_PAYMENTS_AND_INVOICES.md](BOOKING_PAYMENTS_AND_INVOICES.md#refunds).
 - Ledger: a `reversed` row referencing the `earned` one is appended when the order had a markup breakdown.
 - Response: `cancelled`, `duffel_cancellation_id`, `refund_amount`, `refund_currency`, `customer_refund_cents`, `refund_error`.
 
@@ -143,7 +143,7 @@ Agency subscription refunds (invoices) are a separate system, see PLATFORM.md se
 | Search form | [FlightSearchForm.tsx](../frontend/src/components/portal/search/FlightSearchForm.tsx) | Shared by results and fare-options "Edit search"; stops control Nonstop / Up to 1 / Up to 2 (default 1) |
 | Results | [FlightsView.tsx](../frontend/src/components/portal/search/FlightsView.tsx) | Calls `publicApi.searchFlights`; shows `total_found`/`nonstop_found`; deep links `/flights?origin=...&max_stops=...` auto-run once (Popular Searches cards); session snapshot per agency; "view details" stashes the flight, syncs traveler counts, and navigates to `/flights/fare-options` |
 | Fare options | [FareOptionsView.tsx](../frontend/src/components/portal/search/FareOptionsView.tsx) | `publicApi.flightFareOptions`; module-level 2-minute same-tab dedupe (`fetchFareOptionsDeduped`) collapses React Strict Mode double calls; editable traveler counts and a persisted traveler sidebar; selecting a fare stashes it and goes to `/flights/checkout` |
-| Checkout | [FlightCheckoutView.tsx](../frontend/src/components/portal/search/FlightCheckoutView.tsx) | Pay now vs hold (hold enabled only if `fare.requires_instant_payment === false`), extras via `ExtrasSection`, `bookFlight`, Paddle overlay or Stripe redirect, 409 price-change confirmation, hold result panel with "Pay now" (`payFlightHold`) |
+| Checkout | [FlightCheckoutView.tsx](../frontend/src/components/portal/search/FlightCheckoutView.tsx) | Pay now vs hold (hold enabled only if `fare.requires_instant_payment === false`), extras via `ExtrasSection`, `bookFlight`, redirect to the provider's page or our `/pay` page, 409 price-change confirmation, hold result panel with "Pay now" (`payFlightHold`) |
 | Shared UI | [bookingFlowShared.tsx](../frontend/src/components/portal/search/bookingFlowShared.tsx) | `CheckoutSteps`, `ItineraryDetail`, `PolicyCard`, `ExtrasSection` (calls `flightOfferExtras`), `TravelerDetailsForm`, `TripBanner` |
 | Confirmation | [BookingConfirmationView.tsx](../frontend/src/components/portal/search/BookingConfirmationView.tsx) | Polls `bookingStatus` |
 
@@ -167,8 +167,8 @@ sequenceDiagram
     participant API as FastAPI /api/public
     participant R as Redis cache
     participant D as Duffel
-    participant PG as Paddle or Stripe
-    participant WH as Webhook (/api/paddle or /api/stripe)
+    participant PG as Payment provider (sandbox or Stripe)
+    participant WH as Webhook (/api/stripe) or reconciler
     participant DB as PostgreSQL
 
     T->>FE: Submit search
@@ -197,11 +197,11 @@ sequenceDiagram
         API-->>FE: held, booking_reference, hold_expires_at
         FE->>API: POST /flights/holds/{id}/pay
     end
-    API->>PG: create transaction for customer_facing amount
+    API->>PG: create payment for customer_facing amount (commission policy snapshotted)
     API->>DB: flight_order_requests pending (instant) / attach reference (hold)
-    API-->>FE: gateway, transaction_id or checkout_url
-    FE->>PG: Paddle.js overlay or Stripe redirect
-    PG-->>WH: transaction.completed / checkout.session.completed
+    API-->>FE: provider, reference, redirect_url
+    FE->>PG: redirect (hosted page, or our /pay page)
+    PG-->>WH: checkout.session.completed (or sync_payment)
     WH->>DB: mark lead booked (idempotent)
     alt instant row pending
         WH->>D: POST /air/orders (provider price, services)
@@ -209,7 +209,7 @@ sequenceDiagram
         WH->>D: POST /air/payments (pay held order)
     end
     WH->>DB: status booked + ledger earned (or failed + alert)
-    FE->>API: POST /bookings/sync-paddle (Paddle, best effort)
+    FE->>API: POST /bookings/sync-payment (best effort)
     loop every 2.5 s, max 16
         FE->>API: GET /bookings/status
         API-->>FE: pending, booked or failed

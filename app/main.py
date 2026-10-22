@@ -5,7 +5,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi_mcp import FastApiMCP
 
@@ -13,7 +15,7 @@ from app.agent import plan_trip
 from app.agents.graph import close_graph, init_graph
 from app.config import settings
 from app.db.pool import close_pool, init_pool
-from app.platform import repo, storage
+from app.platform import booking_records, repo, storage
 from app.platform.cache import close_cache, init_cache
 from app.platform.deps import SlidingWindowLimiter, client_ip
 from app.platform.hardening import (
@@ -22,6 +24,7 @@ from app.platform.hardening import (
     install_log_redaction,
     production_config_problems,
 )
+from app.platform.pricing import PricingError
 from app.platform.ratelimit import RateLimitMiddleware
 from app.platform.routers.admin import router as admin_router
 from app.platform.routers.agency import router as agency_router
@@ -30,11 +33,16 @@ from app.platform.routers.auth import router as auth_router
 from app.platform.routers.paddle_webhook import router as paddle_webhook_router
 from app.platform.routers.public import router as public_router
 from app.platform.routers.public import popular_previews_cold_sweep_loop, popular_previews_warm_loop
+from app.platform.routers.bookings import admin_router as bookings_admin_router, agency_router as bookings_agency_router, public_router as bookings_public_router
+from app.platform.routers.earnings import admin_router as earnings_admin_router, agency_router as earnings_agency_router
+from app.platform.routers.commissions import admin_router as commissions_admin_router, agency_router as commissions_agency_router
+from app.platform.routers.finance import admin_router as finance_admin_router, agency_router as finance_agency_router, public_router as finance_public_router
 from app.platform.routers.site import admin_router as site_admin_router, agency_router as site_agency_router, public_router as site_public_router
 from app.platform.routers.stripe_webhook import router as stripe_webhook_router
 from app.platform.routers.whatsapp import router as whatsapp_router
 from app.platform.routers.whatsapp import whatsapp_inbox_recovery_loop, whatsapp_takeover_sweep_loop
 from app.platform.credit_lifecycle import credit_lifecycle_loop
+from app.platform.payment_reconcile import reconcile_loop
 from app.platform.security import resolve_jwt_secret
 from app.platform.seed import run_seed
 from app.routers.chat import router as chat_router
@@ -89,6 +97,8 @@ async def lifespan(app: FastAPI):
     sweep_task = asyncio.create_task(whatsapp_takeover_sweep_loop())
     inbox_task = asyncio.create_task(whatsapp_inbox_recovery_loop())
     credits_task = asyncio.create_task(credit_lifecycle_loop())
+    reconcile_task = asyncio.create_task(reconcile_loop())
+    backfill_task = asyncio.create_task(booking_records.backfill())       # booking rows + invoices for payments from before they existed
     popular_warm_task = asyncio.create_task(popular_previews_warm_loop())
     popular_cold_sweep_task = asyncio.create_task(popular_previews_cold_sweep_loop())
     try:
@@ -97,12 +107,18 @@ async def lifespan(app: FastAPI):
         sweep_task.cancel()
         inbox_task.cancel()
         credits_task.cancel()
+        reconcile_task.cancel()
+        backfill_task.cancel()
         popular_warm_task.cancel()
         popular_cold_sweep_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await sweep_task
         with contextlib.suppress(asyncio.CancelledError):
             await inbox_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await reconcile_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await backfill_task
         with contextlib.suppress(asyncio.CancelledError):
             await popular_warm_task
         with contextlib.suppress(asyncio.CancelledError):
@@ -137,6 +153,14 @@ if "*" in settings.cors_origins_list:
     )
 
 # Added before CORS so it sits inside it: a 429 still carries CORS headers.
+
+
+@app.exception_handler(PricingError)
+async def _pricing_error(_request: Request, exc: PricingError):
+    # An invalid commission/tax/amount means the price cannot be built safely: checkout stops with a clear message.
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
@@ -147,6 +171,9 @@ app.add_middleware(
     max_age=600,
 )
 app.add_middleware(SecurityHeadersMiddleware)
+# JSON payloads on the dashboard are 5-20 KB of repetitive text; compressing them helps most over a tunnel or mobile
+# link. Event streams are excluded by Starlette itself, so chat streaming is unaffected.
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
 app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_body_mb * 1024 * 1024)
 if settings.trusted_hosts_list:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts_list)
@@ -168,6 +195,16 @@ app.include_router(admin_router)
 app.include_router(public_router)
 app.include_router(site_agency_router)
 app.include_router(site_public_router)
+app.include_router(finance_public_router)
+app.include_router(bookings_public_router)
+app.include_router(bookings_agency_router)
+app.include_router(bookings_admin_router)
+app.include_router(commissions_agency_router)
+app.include_router(earnings_agency_router)
+app.include_router(earnings_admin_router)
+app.include_router(commissions_admin_router)
+app.include_router(finance_agency_router)
+app.include_router(finance_admin_router)
 app.include_router(site_admin_router)
 app.include_router(stripe_webhook_router)
 app.include_router(paddle_webhook_router)

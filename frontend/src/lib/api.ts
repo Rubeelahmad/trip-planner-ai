@@ -116,6 +116,11 @@ export interface HotelOffer {
   longitude?: number | null;
   amenities?: string[];
   photo_url?: string | null;
+  /** What the traveler is actually charged (price + this agency's and the
+   * platform's commission, tax and fee); `price`/`currency` stay the supplier
+   * figure the booking endpoint re-checks. Absent outside an agency context. */
+  customer_price?: string | null;
+  customer_currency?: string | null;
 }
 
 export interface FlightOfferOption extends FlightOffer {

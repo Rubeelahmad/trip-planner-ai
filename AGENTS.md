@@ -34,7 +34,7 @@ Always run the backend tests after backend edits and `tsc` + `eslint` after fron
 
 **Backend**
 - **Tenancy:** an agency's id is derived from its own DB row / the validated `X-Agency-Key`, never read from a request body or query. Keep every query scoped. See [docs/SECURITY.md](docs/SECURITY.md).
-- **Money:** never trust a client price. Bookings are repriced server-side from the revalidated Duffel offer (`app/platform/booking_pricing.py`); the card is charged `customer_facing`, Duffel is paid `provider_base`.
+- **Money:** never trust a client price. Bookings are repriced server-side from the revalidated Duffel offer and the Super Admin's commission policy (`app/platform/booking_pricing.py`, `pricing.py`, `commission_policy.py`); the card is charged `customer_facing`, Duffel is paid `provider_base`. An agency can never set a commission. **Paddle is for agency software billing only, never for travel** (its policy prohibits it): traveller payments and refunds go through `app/platform/travel_payments`.
 - **Outbound HTTP:** create clients with `app.tools.http.new_client(...)`, never `httpx.AsyncClient(...)` directly — building an SSL context per call blocks the event loop for ~0.5 s (this was the root cause of the 10–20 s Popular Searches load).
 - **Events:** record analytics through `repo.record_event` / `record_billable_event`; they bump `popular_daily_counts` in the same transaction. Do not insert into `activity_events` directly.
 - **`activity_events` has no retention policy and agency analytics needs up to 365 days — do not delete from it without asking.**
@@ -56,4 +56,4 @@ Always run the backend tests after backend edits and `tsc` + `eslint` after fron
 - Do not commit or push unless asked. Never commit `.env*`, logs, `uploads/`, or keys. Never skip hooks or force-push.
 - Prefer editing existing files; do not add features or abstractions beyond the task. Comments only for non-obvious *why*.
 - Keep docs honest: if code and docs disagree, fix the doc (or the code) in the same change. Unknowns are written as "Not found in code", not guessed.
-- Known external state: Duffel Stays currently returns 403 (hotel search uses the mock fallback until access is approved); WhatsApp webhooks need a stable public domain (quick tunnels break them).
+- Known external state: Duffel Stays currently returns 403 (hotel search uses the mock fallback until access is approved); WhatsApp webhooks need a stable public domain (quick tunnels break them); live travel checkout is off (`TRAVEL_PAYMENT_PROVIDER=none`) because no payment arrangement is verified (see [docs/TRAVEL_PAYMENT_ARCHITECTURE.md](docs/TRAVEL_PAYMENT_ARCHITECTURE.md)).

@@ -1,18 +1,16 @@
-"""The one place a customer payment is created.
+"""The one place a payment link for a traveller is created outside the website checkout (WhatsApp, agent-sent links).
 
-Paddle is the platform's only payment gateway for now. Stripe stays in the
-codebase, dormant, behind ALLOW_STRIPE (off by default) — if Paddle ever
-declines the business model, turning that one switch on and setting
-BOOKING_PAYMENT_GATEWAY=stripe is the whole migration. Until then nothing
-here, and nothing that calls this, can create a Stripe checkout.
-"""
+Traveller payments go through the configured travel payment provider (see platform/travel_payments); Paddle is never used for
+travel. A link is always our own secure, expiring `/pay?t=<token>` page, which asks the server whether the payment can be
+made and then opens the provider's checkout (see payment_links.resolve)."""
 from app.config import settings
-from app.platform import paddle_gateway, storage
+from app.platform import payment_links, storage
+from app.platform.travel_payments import TravelPaymentsUnavailable, service as tp_service
 
 
 class PaymentsUnavailable(Exception):
-    """Paddle isn't configured (or can't be reached) so no payment can be
-    started. Callers hand the customer to a person instead of improvising."""
+    """No travel payment provider is enabled (or it cannot be reached) so no payment can be started. Callers hand the
+    customer to a person instead of improvising."""
 
 
 def public_web_base() -> str | None:
@@ -22,29 +20,25 @@ def public_web_base() -> str | None:
     return base if storage.is_publicly_reachable(base) else None
 
 
-def payment_link(hosted_url: str | None, transaction_id: str, agency_key: str) -> str | None:
-    """The link to send a customer for a Paddle transaction. Paddle's own
-    hosted link is used only if it is reachable from outside (its default can
-    point at localhost:3000 in development, which opens the customer's own
-    phone); otherwise our public /pay page, which opens Paddle's checkout
-    overlay. None when neither can be reached from a customer's phone."""
-    if hosted_url and storage.is_publicly_reachable(hosted_url):
-        return hosted_url
-    base = public_web_base()
-    return f"{base}/pay?txn={transaction_id}&agency={agency_key}" if base else None
-
-
 async def create_booking_payment(
     lead: dict, agency: dict, *, amount_cents: int, currency: str, description: str,
 ) -> tuple[str, str, str | None]:
-    """Starts a Paddle transaction. Returns (gateway, transaction id, link for
-    the customer or None if no publicly reachable link exists)."""
-    if not settings.paddle_enabled:
-        raise PaymentsUnavailable("Online payment isn't set up yet.")
+    """Starts a payment with the configured provider. Returns (provider, payment reference, link for the customer or None if
+    no publicly reachable link exists)."""
+    base = public_web_base()
     try:
-        transaction_id, hosted = await paddle_gateway.create_lead_booking_transaction(
-            lead, agency, amount_cents=amount_cents, currency=currency, description=description,
+        provider, session = await tp_service.start_checkout(
+            lead, agency, amount_minor=amount_cents, currency=currency, description=description,
+            success_url=f"{(base or settings.frontend_base_url).rstrip('/')}/?agency={agency['public_key']}&booked=1",
+            cancel_url=f"{(base or settings.frontend_base_url).rstrip('/')}/?agency={agency['public_key']}&booked=0",
         )
-    except paddle_gateway.PaddleGatewayError as e:
+    except TravelPaymentsUnavailable as e:
         raise PaymentsUnavailable(str(e)) from e
-    return "paddle", transaction_id, payment_link(hosted, transaction_id, agency["public_key"])
+    if not base:
+        return provider, session.reference, None
+    token = await payment_links.create_link(
+        agency=agency, lead=lead, transaction_id=session.reference, amount_cents=amount_cents, currency=currency, provider=provider,
+        checkout_url=session.checkout_url, success_url=None, cancel_url=None,
+    )
+    slug = agency.get("slug")
+    return provider, session.reference, f"{base}/pay?t={token}" + (f"&agy={slug}" if slug else "")      # the slug only brands the page; it grants nothing

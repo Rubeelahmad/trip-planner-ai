@@ -610,19 +610,35 @@ def enquiry_confirmation_html(lead: dict, agency: dict, *, package_title: str) -
     )
 
 
-def booking_payment_confirmation_html(lead: dict, agency: dict, *, booking_reference: str | None, amount: str | None) -> str:
+def booking_payment_confirmation_html(lead: dict, agency: dict, *, booking_reference: str | None, amount: str | None, outcome: str = "booked",
+                                      platform_ref: str | None = None, invoice_number: str | None = None, manage_url: str | None = None) -> str:
     """To the traveler — a payment receipt for a flight/hotel booking (see
-    notifications.notify_booking_payment_confirmation)."""
+    notifications.notify_booking_payment_confirmation). The wording follows what really happened: this email used to say
+    "your booking is confirmed" the moment the payment cleared, even when the airline ticket could not be issued."""
     rows = []
     if booking_reference:
         rows.append(_detail_row("Booking reference", f'<strong style="letter-spacing:1px;">{_esc(booking_reference)}</strong>'))
+    if platform_ref:
+        rows.append(_detail_row("Order number", _esc(platform_ref)))
+    if invoice_number:
+        rows.append(_detail_row("Invoice", _esc(invoice_number)))
     rows.append(_detail_row("Booked with", _esc(agency["name"])))
     name = _esc(str(lead.get("name") or "").split()[0]) if lead.get("name") else ""
+    thanks = f"{('Thank you, ' + name + '. ') if name else ''}"
+    lead_text, callout, kind = {
+        "booked": (f"{thanks}Your booking with <strong>{_esc(agency['name'])}</strong> is confirmed.",
+                   "Keep your booking reference handy &mdash; you'll need it for check-in, changes or any questions about your trip.", "info"),
+        "failed": (f"{thanks}We've received your payment to <strong>{_esc(agency['name'])}</strong>, but we could not issue your flight ticket automatically because the airline's fare changed.",
+                   "This is not a confirmed booking yet. An agent will contact you to rebook at the current fare or refund you in full. You do not need to pay again.", "warn"),
+        "awaiting_agent": (f"{thanks}We've received your payment to <strong>{_esc(agency['name'])}</strong>.",
+                           "Your booking is not confirmed yet: an agent will contact you shortly to confirm it. If a separate payment is needed we will send you a secure payment link.", "info"),
+    }[outcome]
     body = (
-        _hero("Payment receipt", "Payment received", f"{('Thank you, ' + name + '. ') if name else ''}Your booking with <strong>{_esc(agency['name'])}</strong> is confirmed.")
+        _hero("Payment receipt", "Payment received", lead_text)
         + (_kpi("Amount paid", _esc(amount)) if amount else "")
         + _card(rows)
-        + _callout("Keep your booking reference handy &mdash; you'll need it for check-in, changes or any questions about your trip.", "info")
+        + _callout(callout, kind)
+        + (_buttons(_button("View booking and invoice", manage_url)) if manage_url else "")
         + _reply_note(agency)
     )
     return _wrap(
@@ -771,6 +787,109 @@ def new_lead_notification_html(lead: dict, agency: dict, *, dashboard_url: str |
         + _p("You're receiving this because lead email notifications are turned on in your dashboard's Settings page &mdash; you can turn them off or change where they're sent any time.", muted=True, small=True)
     )
     return _wrap(f"New lead for {agency['name']}", body, tag="New lead", preheader=f"{lead['name']} just reached out.", reason=_AGENCY_REASON)
+
+
+def feedback_received_html(agency: dict, feedback: dict, *, dashboard_url: str | None) -> str:
+    """To the agency itself: a customer rated their WhatsApp experience (see notifications.notify_feedback_received)."""
+    rating = feedback.get("rating")
+    stars = ("&#9733;" * rating + "&#9734;" * (5 - rating)) if isinstance(rating, int) and 1 <= rating <= 5 else None
+    rows = [_detail_row("Customer", _esc(feedback.get("name") or "A customer"))]
+    if stars:
+        rows.append(_detail_row("Rating", f"{stars} ({rating}/5)"))
+    if feedback.get("comment"):
+        rows.append(_detail_row("Comment", _esc(feedback["comment"]).replace("\n", "<br>")))
+    if feedback.get("trip_ref"):
+        rows.append(_detail_row("Trip", _esc(feedback["trip_ref"])))
+    if feedback.get("phone"):
+        rows.append(_detail_row("WhatsApp", _esc(feedback["phone"])))
+    actions = [_button("See all feedback", dashboard_url)] if dashboard_url else []
+    body = (
+        _hero("Customer feedback", f"New feedback for {_esc(agency['name'])}", "A customer finished planning a trip with your planner on WhatsApp and left their thoughts.")
+        + _card(rows)
+        + (_buttons(*actions) if actions else "")
+    )
+    return _wrap(f"New feedback for {agency['name']}", body, tag="Feedback", preheader="A customer left feedback.", reason=_AGENCY_REASON)
+
+
+def booking_needs_action_html(agency: dict, info: dict, *, dashboard_url: str | None) -> str:
+    """To the agency: a customer paid and a person must act (see notifications.notify_agency_booking_needs_action)."""
+    failed = info.get("outcome") == "failed"
+    amount = _money(int(info.get("amount_cents") or 0), info.get("currency") or "USD")
+    rows = [_detail_row("Customer", _esc(info.get("name") or "A customer")), _detail_row("Paid", amount)]
+    if info.get("booking_reference"):
+        rows.append(_detail_row("Booking reference", _esc(info["booking_reference"])))
+    callout = (
+        "The payment cleared but the flight could not be ticketed automatically (the airline's fare changed). Contact the customer to rebook at the current fare or refund them in full."
+        if failed else
+        "The payment cleared. A person now needs to confirm the hotel with the customer; send a separate payment link on WhatsApp if one is needed."
+    )
+    body = (
+        _hero("Action needed", f"{_esc(info.get('name') or 'A customer')} has paid", "Money has been collected for this booking.")
+        + _callout(callout, "danger" if failed else "warn")
+        + _card(rows)
+        + (_buttons(_button("Open bookings", dashboard_url)) if dashboard_url else "")
+    )
+    return _wrap("Action needed on a paid booking", body, tag="Booking", preheader="A customer paid and needs a follow-up.", reason=_AGENCY_REASON)
+
+
+def refund_update_agency_html(refund: dict, event: str, agency: dict, *, dashboard_url: str | None) -> str:
+    """To the agency: where its customer's refund request stands. The agency follows along and can add information; the
+    decision is the Super Admin's."""
+    amount = _money(int(refund.get("approved_cents") or refund["requested_cents"]), refund["currency"])
+    who = _esc(refund.get("customer_name") or "your customer")
+    headline, lead_text = {
+        "requested": ("Refund request received by Plan To Travel", f"{who} asked for {amount}. Our team is on it and the customer has been told to expect an update within {settings.refund_review_hours} hours."),
+        "under_review": ("Refund request under review", f"Our team started reviewing the {amount} request from {who}."),
+        "needs_info": ("We need more information", f"Our team asked for more information about the {amount} request. Please reply from your dashboard."),
+        "rejected": ("Refund request declined", f"Our team declined the {amount} request from {who}. The customer has been told why."),
+        "processing": ("Refund approved", f"The {amount} refund was approved and is being sent to the customer's original payment method."),
+        "succeeded": ("Refund completed", f"The {amount} refund was issued to the customer's original payment method. A credit note was added to the invoice."),
+        "failed": ("Refund problem", f"The {amount} refund could not be completed. Our team is looking into it; no action is needed from you."),
+    }[event]
+    rows = [_detail_row("Customer", _esc(refund.get("customer_name") or "A customer")), _detail_row("Request", _esc(refund["public_ref"])), _detail_row("Amount", amount)]
+    if refund.get("decision_note") and event in ("needs_info", "rejected"):
+        rows.append(_detail_row("Note", _esc(refund["decision_note"]).replace("\n", "<br>")))
+    body = _hero("Refund", headline, lead_text) + _card(rows) + (_buttons(_button("Open refund requests", dashboard_url)) if dashboard_url else "")
+    return _wrap(headline, body, agency=agency, tag="Refund", preheader=headline, reason=_AGENCY_REASON)
+
+
+def refund_admin_html(refund: dict, event: str, agency: dict | None, *, dashboard_url: str | None, note: str | None = None) -> str:
+    """To the Super Admin team: a request to review, an agency reply, or a refund that failed."""
+    amount = _money(int(refund.get("approved_cents") or refund["requested_cents"]), refund["currency"])
+    headline, lead_text = {
+        "requested": ("New refund request to review", f"{_esc(refund.get('customer_name') or 'A customer')} asked for {amount}. The customer was promised an update within {settings.refund_review_hours} hours."),
+        "agency_responded": ("The agency replied on a refund request", "The agency added information. The request is waiting for your review."),
+        "failed": ("A refund failed", f"The {amount} refund could not be completed and needs a person to look at it."),
+    }[event]
+    rows = [_detail_row("Agency", _esc((agency or {}).get("name") or "")), _detail_row("Customer", _esc(refund.get("customer_name") or "")),
+            _detail_row("Request", _esc(refund["public_ref"])), _detail_row("Amount", amount), _detail_row("Reason", _esc(refund["reason"]).replace("\n", "<br>"))]
+    if note:
+        rows.append(_detail_row("Agency reply", _esc(note).replace("\n", "<br>")))
+    if event == "failed" and refund.get("failure_reason"):
+        rows.append(_detail_row("Failure", _esc(refund["failure_reason"])))
+    body = _hero("Refund", headline, lead_text) + _card(rows) + (_buttons(_button("Open the refund queue", dashboard_url)) if dashboard_url else "")
+    return _wrap(headline, body, tag="Refund", preheader=headline, reason="You receive this as a Plan To Travel administrator.")
+
+
+def customer_refund_html(refund: dict, event: str, agency: dict) -> str:
+    """To the customer: where their refund request stands (see booking_refunds._notify_customer). Wording is exact about
+    what has and has not happened: a request is not a refund, and a refund is only 'sent' once the provider confirms it."""
+    amount = _money(int(refund.get("approved_cents") or refund["requested_cents"]), refund["currency"])
+    hours = settings.refund_review_hours
+    headline, lead_text, kind = {
+        "requested": ("We've received your refund request", f"Your request for {amount} has been received by the <strong>Plan To Travel</strong> team. Nothing has been refunded yet. We will update you within {hours} hours.", "info"),
+        "under_review": ("Your refund request is under review", f"Our team is reviewing your request for {amount}. We will update you within {hours} hours.", "info"),
+        "needs_info": ("More information needed", "Our team needs a little more information before it can decide on your refund request.", "warn"),
+        "rejected": ("Your refund request was not approved", f"Our team reviewed your request for {amount} and could not approve it.", "warn"),
+        "processing": ("Your refund has been approved", f"Your refund of {amount} was approved. It is being sent to your original payment method and is not complete until your payment provider confirms it.", "info"),
+        "succeeded": ("Your refund has been issued", f"A refund of {amount} was issued to your original payment method. Banks and card issuers usually take 5 to 10 business days to show it.", "info"),
+        "failed": ("There was a problem with your refund", f"We could not complete your refund of {amount}. Our team has been told and will contact you. You do not need to do anything.", "warn"),
+    }[event]
+    rows = [_detail_row("Request", _esc(refund["public_ref"])), _detail_row("Amount", amount)]
+    if refund.get("decision_note") and event in ("needs_info", "rejected"):
+        rows.append(_detail_row("Note from our team", _esc(refund["decision_note"]).replace("\n", "<br>")))
+    body = _hero("Refund", headline, lead_text) + _card(rows) + _callout("Quote your request number if you contact us.", kind) + _reply_note(agency)
+    return _wrap(headline, body, agency=agency, tag="Refund", preheader=headline, reason=_TRAVELER_REASON)
 
 
 def price_alert_lead_html(alert: dict, agency: dict, *, what: str) -> str:

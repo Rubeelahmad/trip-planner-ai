@@ -28,7 +28,7 @@ flowchart TB
   PG[("PostgreSQL<br/>app tables + LangGraph checkpoints")]
   Redis[("Redis (optional)")]
   Ext["Duffel, Open-Meteo, Nominatim, ip-api.com,<br/>exchange-rate APIs, Groq / OpenAI"]
-  Pay["Paddle / Stripe"]
+  Pay["Travel payment provider / Paddle (billing)"]
   WA["WhatsApp Cloud API"]
   Store["Local disk or S3-compatible storage"]
 
@@ -58,7 +58,7 @@ The frontend calls the backend directly over HTTP from the browser (`NEXT_PUBLIC
 | Cache | Redis 7 in docker-compose (optional) | `docker-compose.yml` (`redis:7-alpine`) |
 | Orchestration | LangGraph >= 1.2, LangChain >= 1.4, `langgraph-checkpoint-postgres` >= 3.1 | `requirements.txt` |
 | LLM | Groq (default model `openai/gpt-oss-120b`) or OpenAI (`gpt-4o-mini`); automatic OpenAI fallback on Groq rate limits when both keys are set | `app/config.py`, `app/llm.py` |
-| Payments | Paddle (default for traveler bookings) and Stripe, both implemented | `app/platform/paddle_gateway.py`, `stripe_gateway.py` |
+| Payments | Agency software billing: Paddle or Stripe. Traveller bookings: a provider adapter (`none` by default, `sandbox`, `stripe`), never Paddle | `app/platform/paddle_gateway.py`, `stripe_gateway.py`, `travel_payments/` |
 | Storage | Local `uploads/` or any S3-compatible bucket via boto3 | `app/platform/storage.py` |
 | PDFs | `reportlab` on the backend (proposals); `jspdf` in the browser (itineraries) | `requirements.txt`, `frontend/package.json` |
 | MCP | `fastapi-mcp`, mounted at `/mcp` | `app/main.py` |

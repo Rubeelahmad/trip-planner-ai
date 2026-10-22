@@ -250,11 +250,15 @@ async def test_the_main_agency_is_unmetered_but_independent_agencies_are_charged
     assert await pool.fetchval("SELECT credits_balance FROM agencies WHERE id = $1", main["id"]) == main_before
 
 
-def test_the_platform_owes_itself_no_platform_fee():
-    independent = booking_pricing.quote_booking(provider_base=1000.0, currency="USD", agency_markup_bps=500)
-    own = booking_pricing.quote_booking(provider_base=1000.0, currency="USD", agency_markup_bps=500, platform_owned=True)
-    assert independent.platform_fee > 0 and own.platform_fee == 0 and own.platform_fee_bps == 0
-    assert own.customer_facing == independent.customer_facing == 1050.0                     # the customer pays the same
+async def test_the_main_site_is_priced_by_the_same_policy_as_any_agency(main):
+    from app.platform.booking_pricing import quote_for_agency
+
+    from app.platform import commission_policy
+
+    q = await quote_for_agency(main, product="flight", provider_base=1000.0, currency="USD")
+    policy = await commission_policy.resolve(main["id"], "flight")      # whatever policy Super Admin has in force for it (the 1.8 + 1.2 default unless a rate was set)
+    assert (q.markup_bps, q.platform_fee_bps) == (policy["agency_bps"], policy["platform_bps"])
+    assert q.customer_facing == round(1000.0 * (1 + (policy["agency_bps"] + policy["platform_bps"]) / 10_000), 2)      # no special case for the main site
 
 
 # --- reporting -------------------------------------------------------------------------------
@@ -288,11 +292,11 @@ async def test_platform_reporting_separates_main_from_independent_and_never_doub
 
 async def _paid_lead(agency_id, ref):
     lead = await repository.upsert_lead("Pay Test", f"pay.{ref}@example.test", "+971500099" + ref[-3:], agency_id=agency_id, source="flight_booking")
-    await repo.get_pool().execute("UPDATE leads SET paddle_transaction_id = $2 WHERE id = $1", lead["id"], ref)
+    await repo.get_pool().execute("UPDATE leads SET payment_reference = $2 WHERE id = $1", lead["id"], ref)
     return lead
 
 
-async def test_booking_payments_the_platform_owes_itself_no_commission_but_agencies_still_do(main, tenants):
+async def test_booking_payments_apply_once_and_the_platform_collects_for_both(main, tenants):
     from app.platform import booking_payments
 
     a, _b = tenants
@@ -300,19 +304,23 @@ async def test_booking_payments_the_platform_owes_itself_no_commission_but_agenc
     ref_main, ref_agency = f"txn_main_{uuid.uuid4().hex[:8]}", f"txn_agy_{uuid.uuid4().hex[:8]}"
     main_lead, agency_lead = await _paid_lead(main["id"], ref_main), await _paid_lead(a["agency"]["id"], ref_agency)
     try:
-        await booking_payments.apply_lead_booking_payment(gateway="paddle", reference=ref_main, amount_cents=100_000, currency="USD")
-        await booking_payments.apply_lead_booking_payment(gateway="paddle", reference=ref_agency, amount_cents=100_000, currency="USD")
+        await booking_payments.apply_lead_booking_payment(gateway="sandbox", reference=ref_main, amount_cents=100_000, currency="USD")
+        await booking_payments.apply_lead_booking_payment(gateway="sandbox", reference=ref_agency, amount_cents=100_000, currency="USD")
         rows = {r["id"]: r for r in await pool.fetch("SELECT id, status, commission_cents, payment_collected_by, booking_value_cents FROM leads WHERE id = ANY($1::bigint[])",
                                                     [main_lead["id"], agency_lead["id"]])}
         mine, theirs = rows[main_lead["id"]], rows[agency_lead["id"]]
         assert mine["status"] == "booked" and mine["booking_value_cents"] == 100_000 and mine["commission_cents"] == 0
-        assert theirs["status"] == "booked" and theirs["commission_cents"] == 5_000          # the agency's 5% is unchanged
-        assert mine["payment_collected_by"] == theirs["payment_collected_by"] == "platform_paddle"   # one flow: the platform collects
+        assert theirs["status"] == "booked" and theirs["booking_value_cents"] == 100_000
+        assert mine["payment_collected_by"] == theirs["payment_collected_by"] == "platform_sandbox"   # one flow: the platform collects
         # replaying the webhook changes nothing
-        await booking_payments.apply_lead_booking_payment(gateway="paddle", reference=ref_main, amount_cents=100_000, currency="USD")
+        await booking_payments.apply_lead_booking_payment(gateway="sandbox", reference=ref_main, amount_cents=100_000, currency="USD")
         assert await pool.fetchval("SELECT commission_cents FROM leads WHERE id = $1", main_lead["id"]) == 0
     finally:
         await pool.execute("DELETE FROM leads WHERE id = ANY($1::bigint[])", [main_lead["id"], agency_lead["id"]])
+        # the payment opens reconciliation cases on the persistent main agency; leave nothing behind
+        await pool.execute("DELETE FROM financial_audit_events WHERE entity_type = 'booking_case' AND detail->>'transaction' = ANY($1::text[])", [ref_main, ref_agency])
+        await pool.execute("DELETE FROM booking_cases WHERE payment_reference = ANY($1::text[])", [ref_main, ref_agency])
+        await pool.execute("DELETE FROM agency_notice_log WHERE kind = 'payment_receipt' AND ref = ANY($1::text[])", [ref_main, ref_agency])
 
 
 async def test_the_main_site_can_start_a_booking_checkout_and_owns_it(main, monkeypatch):
@@ -322,22 +330,18 @@ async def test_the_main_site_can_start_a_booking_checkout_and_owns_it(main, monk
     from app.platform.deps import WidgetContext
     from app.platform.routers import public
 
-    monkeypatch.setattr(settings, "paddle_api_key", "k")
-    monkeypatch.setattr(settings, "paddle_client_side_token", "t")
+    from tests.provider_fakes import FakeProvider
+
+    FakeProvider(monkeypatch)
     monkeypatch.setattr(public.booking_attempts, "check", lambda *a, **k: None)
     monkeypatch.setattr(public, "client_ip", lambda _r: "203.0.113.9")
     seen = {}
-
-    async def fake_txn(lead, agency, **kw):
-        seen["agency"] = agency["id"]
-        return "txn_main_site_1", None
 
     hooked = {}
 
     async def hook(lead, gateway, reference):
         hooked.update(lead=lead["id"], gateway=gateway, reference=reference)
 
-    monkeypatch.setattr(public.paddle_gateway, "create_lead_booking_transaction", fake_txn)
     ctx = WidgetContext(agency=await repo.get_platform_agency(), visitor_id=VISITOR)
     out = await public._start_offer_checkout(
         request=SimpleNamespace(), ctx=ctx, name="Direct Customer", email="direct.customer@example.test", phone="+971500077001",
@@ -346,8 +350,8 @@ async def test_the_main_site_can_start_a_booking_checkout_and_owns_it(main, monk
     )
     pool = repo.get_pool()
     try:
-        assert out["gateway"] == "paddle" and out["transaction_id"] == "txn_main_site_1"      # was a 400 before the main agency existed
-        assert seen["agency"] == main["id"] and hooked["gateway"] == "paddle"
+        assert out["provider"] == "sandbox" and out["reference"] == hooked["reference"] and "/pay?t=" in out["redirect_url"]    # was a 400 before the main agency existed
+        assert hooked["gateway"] == "sandbox"
         assert await pool.fetchval("SELECT agency_id FROM leads WHERE id = $1", hooked["lead"]) == main["id"]
     finally:
         await pool.execute("DELETE FROM activity_events WHERE event_type = 'flight_booking' AND agency_id = $1 AND metadata->>'lead_id' = $2::text", main["id"], str(hooked["lead"]))

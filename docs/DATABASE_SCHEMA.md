@@ -9,6 +9,7 @@ Related docs: [BACKEND_ARCHITECTURE.md](BACKEND_ARCHITECTURE.md), [ARCHITECTURE_
 - There is **no migration framework** (no Alembic or similar). `app/db/pool.py` reads `schema.sql` once at import time and `init_pool()` runs the whole file with a single `conn.execute(...)` on **every backend startup** (`app/db/pool.py`, `init_pool`).
 - The file is written to be re-runnable. New tables use `CREATE TABLE IF NOT EXISTS`, new columns on existing tables use `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, and indexes use `CREATE [UNIQUE] INDEX IF NOT EXISTS`.
 - Constraint changes cannot use `IF NOT EXISTS`, so the file uses either `DROP CONSTRAINT IF EXISTS` followed by `ADD CONSTRAINT`, or a `DO $$ ... EXCEPTION WHEN duplicate_object/undefined_object ... END $$` block. Examples: `leads_payment_collected_by_check`, `flight_order_requests_status_check`, `trip_plans_source_check`, `invoices_status_check`, `refund_requests_status_check`.
+- On start-up the travel tables' `paddle_transaction_id` column is renamed in place to `payment_reference` (a guarded `DO` block at the top of `schema.sql`); `invoices.paddle_transaction_id` (agency billing) keeps its name.
 - A few statements are not purely additive and run on each startup: `ALTER TABLE activity_events DROP COLUMN IF EXISTS visitor_id`, `DROP INDEX IF EXISTS idx_refund_requests_one_pending_per_invoice`, and `UPDATE refund_requests SET status = 'refunded' WHERE status = 'approved'`. Seed rows go in with `INSERT ... ON CONFLICT DO NOTHING` (`paddle_wallet_state`).
 - Consequence: because `CREATE TABLE IF NOT EXISTS` is a no-op on an existing table, a column added to an inline `CREATE TABLE` body would never reach an existing database. That is why later columns appear as separate `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` lines, and why the real definition of a table is often split across several places in the file.
 - `init_pool()` also auto-creates the target database if it does not exist (`_ensure_database_exists`). That needs a role with `CREATEDB`.
@@ -152,8 +153,8 @@ Indexes: `idx_invoices_agency_created`, `idx_invoices_status`; partial unique in
 | booking_value_cents, commission_cents | INTEGER | CHECK >= 0 or NULL |
 | booking_currency | TEXT | |
 | commission_invoice_id | BIGINT | FK invoices SET NULL |
-| payment_collected_by | TEXT | CHECK in (`agency`, `platform_stripe`, `platform_paddle`) or NULL |
-| stripe_checkout_session_id, stripe_payment_intent_id, paddle_transaction_id | TEXT | partial unique indexes on session id and paddle transaction id |
+| payment_collected_by | TEXT | CHECK in (`agency`, `platform_stripe`, `platform_paddle` (legacy), `platform_sandbox`) or NULL |
+| stripe_checkout_session_id, stripe_payment_intent_id, payment_reference | TEXT | `payment_reference` is the travel payment provider's reference (renamed from `paddle_transaction_id`: Paddle is not used for travel); partial unique indexes on session id and payment reference |
 | created_at, updated_at | TIMESTAMPTZ | |
 
 Indexes: `idx_leads_email`, `idx_leads_phone`, `idx_leads_agency_updated`, `idx_leads_status`, `idx_leads_source`.
@@ -188,8 +189,9 @@ Indexes: `idx_leads_email`, `idx_leads_phone`, `idx_leads_agency_updated`, `idx_
 | agency_id | BIGINT | FK agencies CASCADE |
 | lead_id | BIGINT | FK leads SET NULL |
 | stripe_checkout_session_id | TEXT | UNIQUE, nullable (a hold order has none) |
-| paddle_transaction_id | TEXT | UNIQUE |
-| payment_gateway | TEXT | CHECK in (`stripe`, `paddle`), default `stripe` |
+| payment_reference | TEXT | UNIQUE (renamed from `paddle_transaction_id`) |
+| payment_gateway | TEXT | CHECK in (`stripe`, `paddle` (legacy), `sandbox`), default `stripe` |
+| ticketing_claimed_at | TIMESTAMPTZ | set atomically once, by the one caller allowed to place the airline order or pay the hold |
 | order_type | TEXT | CHECK in (`instant`, `hold`), default `instant` |
 | offer_id | TEXT | NOT NULL |
 | passenger_ids, passengers | JSONB | NOT NULL |
@@ -206,7 +208,7 @@ Indexes: `idx_leads_email`, `idx_leads_phone`, `idx_leads_agency_updated`, `idx_
 
 **`booking_ledger_entries`**: append-only financial ledger. `lead_id` NOT NULL FK leads CASCADE; `agency_id` NOT NULL FK agencies CASCADE; `flight_order_request_id` FK flight_order_requests SET NULL; `channel` CHECK in (`flight_booking`, `flight_booking_hold`, `hotel_booking`); `event_type` CHECK in (`earned`, `reversed`); `reversed_entry_id` self-FK SET NULL; `provider_base_amount`, `agency_markup_amount`, `platform_fee_amount`, `customer_facing_amount` all `NUMERIC(12,2) NOT NULL`; `currency`; `markup_bps`, `platform_fee_bps` NOT NULL; `payment_gateway`; `gateway_reference`; `created_at`. Indexes on `(agency_id, created_at DESC)` and `(lead_id)`.
 
-There is no `bookings` table. Hotel bookings have a ledger channel value but no order table in this schema.
+`bookings` is a read-model record of each booking attempt (see below); the supplier-side order for flights is still `flight_order_requests`, and hotels have no supplier order table.
 
 ### Analytics and popular searches
 
@@ -280,6 +282,21 @@ Standalone tables (no foreign keys): `demo_requests`, `stripe_events`, `paddle_e
 
 The `whatsapp_conversations` to `threads` relation is drawn as one-to-zero-or-one because of the unique `(agency_id, wa_id)` pair; the code maps each conversation to its own thread.
 
+## Booking payments and refunds
+
+See [PAYMENTS_AND_REFUNDS.md](PAYMENTS_AND_REFUNDS.md).
+
+* `payment_links(token_hash UNIQUE, agency_id, lead_id, payment_reference, provider, checkout_url, success_url, cancel_url, amount_cents, currency, status active|paid|expired|cancelled|superseded, expires_at, opened_count, ...)`: only a hash of the token is stored; a partial unique index allows one `active` link per lead.
+* `booking_cases(agency_id, lead_id, flight_order_request_id, payment_reference, kind ticketing_failed|hotel_confirmation|payment_unconfirmed, status open|in_progress|resolved, resolution, ...)`: the reconciliation queue, unique per (kind, transaction).
+* `booking_refund_requests(public_ref, agency_id, lead_id, payment_reference, currency, paid_cents, requested_cents, approved_cents, status, supplier_cancellation, reviewed_by/at, provider_refund_id, provider_status, attempts, ...)`: a partial unique index (one request in `requested`/`under_review`/`needs_info`/`approved`/`processing` per payment) makes a duplicate refund impossible at the database level.
+* `booking_refund_requests` also has `booking_id` (the `bookings` row) and `review_due_at` (the 24-hour review deadline).
+* `booking_cases.kind` also allows `payment_dispute` (a card dispute reported by the provider).
+* `booking_refund_requests` also has `supplier_quote` (JSONB), `supplier_refund_minor`, `suggested_cents` and `supplier_cancellation_id`: the airline's cancellation quote and what it implies.
+* `financial_audit_events(entity_type, entity_id, event, actor_type, actor_id, detail)`: append-only trail of decisions and transitions.
+* `provider_events(event_id PK, event_type, reference, provider, processed_at, error)`: payment-provider webhook deliveries (Stripe for travel; Paddle for agency billing), deduplicated; unfinished or failed ones are visible to operators.
+* `whatsapp_outbound` gained `id`, `agency_id`, `thread_id`, `kind`, `body`: every message actually sent, for the dashboard window and receipts.
+* `whatsapp_conversations.feedback_due_at`: when the end-of-chat feedback request is due.
+
 ## Brand Studio
 
 * `agency_site_configs(agency_id PK, draft JSONB, published JSONB NULL, version, draft_updated_at, published_at, published_by, preview_token, preview_expires_at, custom_domain, domain_token, domain_verified_at)`: one row per agency, created on first use. `published` is NULL until the first publish, and the public site then uses the agency's defaults. Unique indexes on the lower-cased domain and the preview token.
@@ -311,3 +328,15 @@ The `whatsapp_conversations` to `threads` relation is drawn as one-to-zero-or-on
 - `whatsapp_outbound(wamid PK, phone_number_id, wa_id, sent_at, status sent|delivered|read)`: every message we send to a customer (text, menus, documents), updated from Meta's receipts; the per-chat `delivered_through` / `read_through` watermarks that drive the inbox ticks are the latest `sent_at` per status.
 - `whatsapp_message_status(wamid PK, agency_id, status sent|delivered|read|failed, error)`: Meta delivery receipts, joined to messages an agent sent via `messages.metadata->>'wamid'`.
 - `whatsapp_conversations.booking_stage`, `booking_draft` (encrypted), `booking_stage_at`: the passenger-details draft; `language` (`en`|`ar`).
+
+## Commissions, bookings and invoices
+
+See [BOOKING_PAYMENTS_AND_INVOICES.md](BOOKING_PAYMENTS_AND_INVOICES.md).
+
+* `commission_policies(agency_id NULL=all, product flight|hotel|all, agency_bps, platform_bps, commission_base supplier_total|supplier_base_excl_tax, is_exemption, effective_from, effective_to, status, reason, created_by(_email))`: the single source of truth for the markup (only a Super Admin writes it; a policy is never edited, a change is a new row whose id is the version). The first policy (agency 180 + platform 120 bps, all agencies, all products) is seeded by the schema. See [COMMISSIONS_AND_EARNINGS.md](COMMISSIONS_AND_EARNINGS.md).
+* `earnings_ledger(booking_id, agency_id, beneficiary agency|platform, entry_type accrual|reversal, amount_minor, currency, rate_bps, policy_id, refund_request_id, settlement_id, idempotency_key UNIQUE)`: append-only; `earnings_settlements(agency_id, currency, total_minor, status draft|paid|cancelled, reference, paid_at, paid_by)`; `platform_receipts(currency, amount_minor, reference, received_on)`: money the platform actually received.
+* `sandbox_payments`, `sandbox_refunds`: the sandbox travel payment provider (development and tests only).
+* Legacy and no longer read: `agencies.agency_commission_bps`, `platform_commission_bps`, `commissions_updated_at`, `booking_markup_bps`, and the table `commission_history`.
+* `bookings(policy_id, payment_provider, supplier_commission_estimated_minor, supplier_commission_actual_minor, public_ref UNIQUE, agency_id, lead_id, flight_order_request_id, channel, product flight|hotel|combined, currency, supplier_minor, agency_commission_bps/minor, platform_commission_bps/minor, tax_bps/minor, payment_fee_minor, total_minor, calc_version, pricing JSONB, details JSONB, customer JSONB, payment_reference UNIQUE, payment_status, supplier_status, refund_status, supplier_reference, paid_minor, refunded_minor, paid_at)`: money is integer minor units; the price columns are a snapshot taken at checkout and never recomputed.
+* `booking_invoices(invoice_number UNIQUE, kind invoice|credit_note, booking_id, agency_id, related_invoice_id, refund_request_id, currency, total_minor, status issued|partially_refunded|refunded|void, snapshot JSONB, issued_at)`: a partial unique index allows one invoice per booking and one credit note per refund. Numbers come from `booking_invoice_seq` and `booking_credit_note_seq`.
+* `flight_order_requests.tax_amount`, `payment_fee_amount`: the extra price components of an order.

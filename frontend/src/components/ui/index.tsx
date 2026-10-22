@@ -565,6 +565,31 @@ export function TD({ children, className }: { children?: ReactNode; className?: 
 
 // --- Overlays -----------------------------------------------------------------------
 
+// Scroll lock shared by every open overlay. It is counted: the page's own overflow value is saved when the FIRST overlay opens and
+// restored only when the LAST one closes. Saving "the current value" per overlay broke when one overlay was nested in another (or
+// both unmounted together): the inner one could restore "hidden" after the outer had restored the page, leaving the body locked,
+// which also detaches the sticky sidebar from the viewport.
+let scrollLocks = 0;
+let scrollLockPrev = "";
+
+function lockBodyScroll(): () => void {
+  if (scrollLocks === 0) {
+    scrollLockPrev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+  }
+  scrollLocks += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    scrollLocks -= 1;
+    if (scrollLocks <= 0) {
+      scrollLocks = 0;
+      document.body.style.overflow = scrollLockPrev;
+    }
+  };
+}
+
 function useEscape(onClose: () => void, active: boolean) {
   const ref = useRef(onClose);
   useEffect(() => {
@@ -576,11 +601,10 @@ function useEscape(onClose: () => void, active: boolean) {
       if (e.key === "Escape") ref.current();
     };
     window.addEventListener("keydown", handler);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const unlock = lockBodyScroll();
     return () => {
       window.removeEventListener("keydown", handler);
-      document.body.style.overflow = prevOverflow;
+      unlock();
     };
   }, [active]);
 }

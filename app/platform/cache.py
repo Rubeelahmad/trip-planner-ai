@@ -23,21 +23,26 @@ from app.config import settings
 logger = logging.getLogger("trip_planner.platform.cache")
 
 _client: redis.Redis | None = None
-_connection_failed = False  # sticky for this process once a real op fails, so a dead Redis doesn't retry-and-fail on every single request
+_connection_failed = False  # set only when Redis is not configured / unreachable at startup (never retried)
+# Circuit breaker: when a Redis call fails or times out, skip Redis entirely for this long. Without it a hung Redis cost
+# every cache call its full socket timeout, several times per request, and turned each page into a 6-10 s wait.
+_BREAKER_SECONDS = 30.0
+_down_until = 0.0
 
 
 async def init_cache() -> None:
     global _client, _connection_failed
     if not settings.redis_enabled:
         return
-    client = redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=2, socket_timeout=2)
+    client = redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=1, socket_timeout=1)
+    _client = client
     try:
         await client.ping()
     except RedisError as e:
-        logger.warning("Redis configured (%s) but unreachable — caching disabled for this run: %s", settings.redis_url, e)
-        _connection_failed = True
+        # Keep the client: the breaker retries it every 30 s, so caching resumes by itself if Redis comes back.
+        logger.warning("Redis configured (%s) but not answering — caching paused, retrying periodically: %s", settings.redis_url, e)
+        _trip()
         return
-    _client = client
     logger.info("Redis cache connected")
 
 
@@ -48,8 +53,20 @@ async def close_cache() -> None:
         _client = None
 
 
+def _trip() -> None:
+    """Called when a Redis operation fails or times out: stop using Redis for a short while."""
+    global _down_until
+    import time
+
+    if time.monotonic() >= _down_until:
+        logger.warning("Redis is not responding; skipping the cache for %.0f s", _BREAKER_SECONDS)
+    _down_until = time.monotonic() + _BREAKER_SECONDS
+
+
 def _active() -> bool:
-    return _client is not None and not _connection_failed
+    import time
+
+    return _client is not None and not _connection_failed and time.monotonic() >= _down_until
 
 
 async def get_json(key: str) -> Any | None:
@@ -58,6 +75,7 @@ async def get_json(key: str) -> Any | None:
     try:
         raw = await _client.get(key)
     except RedisError:
+        _trip()
         logger.warning("Redis GET failed for %s — falling back to a direct read", key, exc_info=True)
         return None
     if raw is None:
@@ -74,6 +92,7 @@ async def set_json(key: str, value: Any, ttl_seconds: int | None = None) -> None
     try:
         await _client.set(key, json.dumps(value, default=str), ex=ttl_seconds or settings.redis_cache_ttl_seconds)
     except RedisError:
+        _trip()
         logger.warning("Redis SET failed for %s — proceeding without caching it", key, exc_info=True)
 
 
@@ -83,6 +102,7 @@ async def delete(*keys: str) -> None:
     try:
         await _client.delete(*keys)
     except RedisError:
+        _trip()
         logger.warning("Redis DELETE failed for %s", keys, exc_info=True)
 
 
@@ -97,6 +117,7 @@ async def delete_prefix(prefix: str) -> None:
         if keys:
             await _client.delete(*keys)
     except RedisError:
+        _trip()
         logger.warning("Redis SCAN/DELETE failed for prefix %s", prefix, exc_info=True)
 
 
@@ -119,6 +140,7 @@ async def acquire_lock(key: str, ttl_seconds: int) -> bool:
     try:
         return bool(await _client.set(key, "1", nx=True, ex=ttl_seconds))
     except RedisError:
+        _trip()
         logger.warning("Redis lock acquire failed for %s — proceeding without coordination", key, exc_info=True)
         return True
 
@@ -141,6 +163,7 @@ async def incr_window(key: str, ttl_seconds: int) -> int | None:
             count, _ = await pipe.execute()
         return int(count)
     except RedisError:
+        _trip()
         logger.warning("Redis rate-limit counter failed for %s — using in-process limiter", key, exc_info=True)
         return None
 
@@ -152,6 +175,7 @@ async def ttl(key: str) -> int | None:
         value = await _client.ttl(key)
         return value if value and value > 0 else None
     except RedisError:
+        _trip()
         return None
 
 
@@ -161,6 +185,7 @@ async def set_flag(key: str, ttl_seconds: int) -> None:
     try:
         await _client.set(key, "1", ex=ttl_seconds)
     except RedisError:
+        _trip()
         logger.warning("Redis SET failed for %s", key, exc_info=True)
 
 
@@ -170,6 +195,7 @@ async def has_flag(key: str) -> bool:
     try:
         return bool(await _client.exists(key))
     except RedisError:
+        _trip()
         return False
 
 
@@ -225,6 +251,7 @@ async def distributed_lock(key: str, *, ttl: int = 180, wait: float = 90.0):
                         break
                     await asyncio.sleep(0.05 + random.random() * 0.1)
             except RedisError:
+                _trip()
                 logger.warning("Redis lock unavailable for %s — using the in-process lock only", key, exc_info=True)
             if held:
                 async def _keep_alive() -> None:
@@ -233,6 +260,7 @@ async def distributed_lock(key: str, *, ttl: int = 180, wait: float = 90.0):
                         try:
                             await _client.eval(_EXTEND_SCRIPT, 1, redis_key, token, ttl * 1000)
                         except RedisError:
+                            _trip()
                             return
 
                 keeper = asyncio.create_task(_keep_alive())
@@ -245,4 +273,5 @@ async def distributed_lock(key: str, *, ttl: int = 180, wait: float = 90.0):
                 try:
                     await _client.eval(_RELEASE_SCRIPT, 1, redis_key, token)
                 except RedisError:
+                    _trip()
                     logger.warning("Redis lock release failed for %s (it will expire on its own)", key)

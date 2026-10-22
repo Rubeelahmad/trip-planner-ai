@@ -42,7 +42,7 @@ Minimum values to edit in `.env`:
 | `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD` | creates the first super admin at startup if that email does not exist. The password must be at least 10 characters or the admin is not created (an error is logged). |
 | `JWT_SECRET` | required when `ENVIRONMENT=production`, at least 32 bytes. In development a blank value uses an ephemeral key, so logins reset on every restart. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. |
 
-Optional values (all listed in `.env.example`): `DUFFEL_API_KEY` (live flights and hotels; blank gives illustrative mock data), `REDIS_URL`, `STRIPE_*`, `PADDLE_*`, `STORAGE_PROVIDER` and `S3_*`, `WHATSAPP_*`, `SMTP_*`, `GOOGLE_CALENDAR_*`, `ANTHROPIC_API_KEY` (legacy `/plan-trip` only).
+Optional values (all listed in `.env.example`): `DUFFEL_API_KEY` (live flights and hotels; blank gives illustrative mock data), `REDIS_URL`, `STRIPE_*`, `PADDLE_*` (agency software billing only), `TRAVEL_PAYMENT_PROVIDER` (`sandbox` for local development), `STORAGE_PROVIDER` and `S3_*`, `WHATSAPP_*`, `SMTP_*`, `GOOGLE_CALENDAR_*`, `ANTHROPIC_API_KEY` (legacy `/plan-trip` only).
 
 ## 2. PostgreSQL
 

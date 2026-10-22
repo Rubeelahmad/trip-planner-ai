@@ -12,6 +12,7 @@ import PublicKeySection from "@/components/agency/manage/settings/PublicKeySecti
 import BrandingSection from "@/components/agency/manage/settings/BrandingSection";
 import LeadNotificationsSection from "@/components/agency/manage/settings/LeadNotificationsSection";
 import WhatsAppSection from "@/components/agency/manage/settings/WhatsAppSection";
+import AgencyCommissionCard from "@/components/commissions/AgencyCommissionCard";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 function SettingsSkeleton({ loadingLabel }: { loadingLabel: string }) {
@@ -119,6 +120,8 @@ export default function AgencySettingsPage() {
           />
 
           <WhatsAppSection canManage={isAgencyAdmin} />
+
+          <AgencyCommissionCard />
 
           <PublicKeySection
             agency={agency}

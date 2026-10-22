@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
@@ -78,6 +79,13 @@ export default function PaymentResultHost() {
   const result = useSyncExternalStore(subscribePaymentResult, getPaymentResult, () => null);
   const [mounted, setMounted] = useState(false);
   const [receiptBusy, setReceiptBusy] = useState(false);
+  const pathname = usePathname();
+
+  // A "confirming" card can't be dismissed by hand, so it must end when the page moves on to the real result.
+  useEffect(() => {
+    const current = getPaymentResult();
+    if (current && current.dismissible === false) closePaymentResult();
+  }, [pathname]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- document.body only exists on the client; one-time mount gate

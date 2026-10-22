@@ -39,7 +39,7 @@ Recorded in full in [SECURITY.md](SECURITY.md). Headlines:
 Documented from the code only, never run against the real service:
 
 - Duffel Stays (access still pending, hotel search runs on the mock fallback).
-- Live Paddle and Stripe payment and refund flows.
+- Live Stripe travel payment and refund flows (the adapter is written against Stripe's documented API and is not verified with live keys); live Paddle agency billing.
 - WhatsApp Cloud API delivery in production.
 - Multi-instance behaviour (the realtime layer and thread locks are in-process).
 

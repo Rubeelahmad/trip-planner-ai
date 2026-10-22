@@ -93,13 +93,10 @@ export interface Agency {
    * Defaults to false — see adminApi.updateAgency's refund_eligible; there
    * is deliberately no agency-self-service equivalent. */
   refund_eligible: boolean;
-  /** This agency's own customer-facing markup on a real flight booking's
-   * provider price, in basis points (500 = 5%) — null means "use the
-   * platform default". Super-admin-only, same convention as
-   * refund_eligible above; always clamped server-side to the platform's
-   * permitted range regardless of what's stored here (see
-   * booking_pricing.quote_booking). */
-  booking_markup_bps: number | null;
+  /** 0, 100, 200 or 300 (basis points): this agency's own commission on bookings. */
+  agency_commission_bps: number;
+  /** Set by Super Admin for this agency; read-only for the agency. */
+  platform_commission_bps: number;
 }
 
 export interface AgencyListItem extends Agency {
@@ -599,9 +596,9 @@ export interface Booking {
   booking_value_cents: number | null;
   booking_currency: string | null;
   commission_cents: number | null;
-  payment_collected_by: "agency" | "platform_stripe" | "platform_paddle" | null;
+  payment_collected_by: "agency" | "platform_stripe" | "platform_paddle" | "platform_sandbox" | null;
   stripe_checkout_session_id: string | null;
-  paddle_transaction_id: string | null;
+  payment_reference: string | null;
   flight_order_id: number | null;
   offer_id: string | null;
   order_type: "instant" | "hold" | null;
@@ -610,7 +607,7 @@ export interface Booking {
   duffel_order_id: string | null;
   hold_expires_at: string | null;
   error_message: string | null;
-  flight_payment_gateway: "stripe" | "paddle" | null;
+  flight_payment_gateway: "stripe" | "paddle" | "sandbox" | null;
   flight_total_amount: string | null;
   flight_currency: string | null;
   revalidated_amount: string | null;
@@ -638,8 +635,7 @@ export interface BookingTotals {
 /** A preview only — nothing is cancelled yet. `refund_amount` is Duffel's
  * own quote for the PROVIDER portion; never assume this equals the full
  * amount the traveler paid (an airline cancellation penalty can make it
- * lower) — see CancellationResult.customer_refund_cents for what the
- * traveler would actually get back. */
+ * lower). The customer refund is decided when the request is reviewed. */
 export interface CancellationQuote {
   id: string;
   refund_amount: string | null;
@@ -647,20 +643,13 @@ export interface CancellationQuote {
   expires_at: string | null;
 }
 
+/** Asking for a cancellation does not cancel anything or move money: it opens a refund request that the Plan To Travel team decides.
+ * The airline order is cancelled, and the customer refunded, when that request is approved. */
 export interface CancellationResult {
-  cancelled: true;
-  duffel_cancellation_id: string;
-  refund_amount: string | null;
-  refund_currency: string | null;
-  /** What was actually refunded to the traveler's original payment
-   * method, proportional to Duffel's own refund of the provider price —
-   * null if nothing could be computed (e.g. a booking predating this
-   * pricing model). */
-  customer_refund_cents: number | null;
-  /** Set when the Duffel cancellation succeeded but the automatic
-   * customer refund could not be processed — the booking IS cancelled;
-   * this just means refunding the traveler needs doing manually. */
-  refund_error: string | null;
+  requested: true;
+  refund_request: string;
+  status: string;
+  message: string;
 }
 
 export interface AdminLeadDetail extends AdminLead {
@@ -1062,12 +1051,10 @@ export interface PaymentGatewayInfo {
   primary: "stripe" | "paddle";
   stripe_enabled: boolean;
   paddle_enabled: boolean;
-  /** Which gateway a traveler's real-money flight/hotel "Book now"
-   * payment uses — read this (not `primary`) to decide whether to open
-   * the Paddle.js overlay or redirect to Stripe. */
-  booking_gateway: "stripe" | "paddle";
-  /** Safe to expose to the browser — needed to initialize Paddle.js. Null
-   * when Paddle isn't configured. */
+  /** The travel payment provider a traveller's flight/hotel "Book now" payment uses (never Paddle), or null when online travel
+   * payment is not enabled. The browser never assumes a provider: it follows `redirect_url` from the book endpoint. */
+  booking_gateway: "sandbox" | "stripe" | null;
+  /** Agency SOFTWARE billing only (plans and credit packs): safe to expose, needed to initialise Paddle.js there. */
   paddle_client_side_token: string | null;
   paddle_environment: "sandbox" | "production";
 }
@@ -1133,13 +1120,18 @@ export interface FlightPassengerInfo {
   passport_country?: string | null;
 }
 
-/** A pay-now checkout just started — which gateway, and what the
- * frontend needs to actually complete it. */
+/** A pay-now checkout just started: the browser goes to `redirect_url` (the provider's hosted page, or our own /pay page). */
 export interface CheckoutResult {
-  gateway: "paddle" | "stripe";
+  provider: "sandbox" | "stripe";
+  gateway: "sandbox" | "stripe";
+  /** The provider's reference for this payment (the id the confirmation page polls with). */
+  reference: string;
+  transaction_id: string;
   checkout_url: string | null;
-  /** Only present for gateway "paddle" — pass to Paddle.Checkout.open({transactionId}). */
-  transaction_id: string | null;
+  /** Our own secure, expiring payment page for this payment. */
+  pay_url: string;
+  /** Where to send the browser next. */
+  redirect_url: string;
 }
 
 /** A flight was held (space + price reserved, nothing charged yet) —
@@ -1158,6 +1150,8 @@ export type FlightBookingResult = CheckoutResult | FlightHoldResult;
 
 export interface BookingStatus {
   status: "pending" | "booked" | "failed";
+  /** What was bought: a flight is ticketed automatically, a hotel is confirmed by an agent after payment. */
+  kind?: "flight" | "hotel";
   name: string;
   amount_cents: number | null;
   currency: string | null;
@@ -1353,7 +1347,7 @@ function redirectToLogin() {
   }
 }
 
-async function authRequest(path: string, init: RequestInit = {}): Promise<Response> {
+export async function authRequest(path: string, init: RequestInit = {}): Promise<Response> {
   const token = getToken();
   const res = await request(path, init, token ? { Authorization: `Bearer ${token}` } : {});
   if (res.status === 401) {
@@ -1375,17 +1369,17 @@ async function parseJsonBody<T>(res: Response): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-async function authJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function authJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   return parseJsonBody<T>(await authRequest(path, init));
 }
 
-async function publicJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function publicJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await request(path, init, tenantHeaders());
   if (!res.ok) throw await errorFrom(res);
   return parseJsonBody<T>(res);
 }
 
-function qs(params: Record<string, string | number | boolean | null | undefined>): string {
+export function qs(params: Record<string, string | number | boolean | null | undefined>): string {
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== null && v !== "") sp.set(k, String(v));
@@ -1394,7 +1388,7 @@ function qs(params: Record<string, string | number | boolean | null | undefined>
   return s ? `?${s}` : "";
 }
 
-const json = (body: unknown) => JSON.stringify(body);
+export const json = (body: unknown) => JSON.stringify(body);
 
 // --- auth -----------------------------------------------------------------------
 
@@ -1848,7 +1842,6 @@ export const adminApi = {
       plan_id: number;
       clear_plan: boolean;
       refund_eligible: boolean;
-      booking_markup_bps: number | null;
     }>
   ) => authJson<Agency>(`/api/admin/agencies/${id}`, { method: "PATCH", body: json(body) }),
   adjustCredits: (id: number, delta: number, reason: string) =>
@@ -2074,20 +2067,16 @@ export const publicApi = {
     origin: string; destination: string; departure_date: string; return_date?: string | null;
     adults: number; children?: number; infants?: number; itinerary_key: string;
   }) => publicJson<{ fares: FlightOfferOption[] }>(`/api/public/flights/fare-options${qs(p)}`),
-  /** Starts a real checkout (Paddle or Stripe — see `gateway` in the
-   * response, settings.booking_payment_gateway decides which) for one
+  /** Starts a real checkout (with the configured travel payment provider: see `redirect_url` in the response) for one
    * specific flight offer. The backend re-verifies the offer's live
    * price/eligibility against Duffel first — a 409 means the price moved
    * (its `detail` carries `new_total_amount`/`new_currency`, see
    * ApiError.data, for a "price changed, confirm?" prompt), a 410 means
    * the offer expired. `hold: true` instead reserves the flight (no
    * payment at all, paid later) and returns a FlightHoldResult directly —
-   * only actually honored when the offer supports it; set `transaction_id`
-   * to open the Paddle.js overlay, or redirect to `checkout_url` for
-   * Stripe (or Paddle's own hosted fallback link). For flights, a
-   * pay-now booking is what actually creates the real Duffel order (an
-   * actual PNR) once payment clears — see routers/stripe_webhook.py/
-   * paddle_webhook.py. */
+   * only actually honored when the offer supports it; navigate to
+   * `redirect_url`. For flights, a pay-now booking is what actually creates
+   * the real Duffel order (an actual PNR) once payment clears. */
   bookFlight: (body: BookingContact & {
     origin: string; destination: string; departure_date: string; return_date?: string | null;
     adults: number; total_amount: string; currency: string;
@@ -2100,22 +2089,19 @@ export const publicApi = {
     publicJson<{ baggage_services: BaggageService[] }>(`/api/public/flights/offers/${encodeURIComponent(offerId)}/extras`),
   /** Starts a real checkout to pay off a previously-held flight
    * (FlightHoldResult.order_request_id) — same CheckoutResult shape as
-   * bookFlight's pay-now path (gateway/checkout_url/transaction_id). */
+   * bookFlight's pay-now path (provider/reference/redirect_url). */
   payFlightHold: (orderRequestId: number) =>
     publicJson<CheckoutResult>(`/api/public/flights/holds/${orderRequestId}/pay`, { method: "POST" }),
   bookHotel: (body: BookingContact & {
     hotel_name: string; city: string; check_in: string; check_out: string;
-    adults: number; total_amount: string; currency: string;
+    adults: number; total_amount: string; currency: string; hotel_id?: string;
   }) => publicJson<CheckoutResult>("/api/public/hotels/book", { method: "POST", body: json(body) }),
   bookingStatus: (sessionId: string) =>
     publicJson<BookingStatus>(`/api/public/bookings/status${qs({ session_id: sessionId })}`),
-  /** Best-effort nudge right after Paddle's inline overlay reports
-   * checkout.completed — doesn't depend on a webhook being configured or
-   * this server being publicly reachable, neither guaranteed in local/
-   * sandbox dev. Never throws meaningfully to the caller (the status
-   * poll is the real source of truth); errors are swallowed. */
-  syncPaddleBooking: (transactionId: string) =>
-    publicJson<{ ok: true }>(`/api/public/bookings/sync-paddle${qs({ transaction_id: transactionId })}`, { method: "POST" }).catch(() => undefined),
+  /** Best-effort nudge after the customer returns from paying — doesn't depend on a webhook being configured or this server being
+   * publicly reachable. Never throws meaningfully to the caller (the status poll is the real source of truth); errors are swallowed. */
+  syncPayment: (reference: string) =>
+    publicJson<{ ok: true }>(`/api/public/bookings/sync-payment${qs({ reference })}`, { method: "POST" }).catch(() => undefined),
   requestDemo: (body: {
     name: string;
     email: string;
@@ -2253,4 +2239,171 @@ export const siteApi = {
   // super admin
   legalList: () => authJson<{ documents: LegalDocument[] }>("/api/admin/legal"),
   legalPublish: (body: { kind: string; title: string; body: string; effective_date: string }) => authJson<LegalDocument>("/api/admin/legal", { method: "POST", body: json(body) }),
+};
+
+// --- Booking payments: secure links, reconciliation queue, customer refunds, operations -------------------------
+
+export type PayState = "ready" | "processing" | "paid" | "expired" | "failed" | "cancelled" | "invalid" | "unavailable";
+
+export interface PayResolve {
+  state: PayState;
+  can_pay: boolean;
+  agency_name?: string;
+  amount_cents?: number | null;
+  currency?: string | null;
+  reference?: string;
+  /** Only present when can_pay: the provider's reference for the payment. */
+  transaction_id?: string;
+  provider?: "sandbox" | "stripe";
+  /** The provider's hosted checkout page, when it has one (null for the sandbox). */
+  checkout_url?: string | null;
+  /** Where the browser goes after paying; contains the literal `{CHECKOUT_SESSION_ID}` to replace with `reference`. */
+  success_url?: string | null;
+  cancel_url?: string | null;
+  /** True for the test provider: show the test payment panel instead of a real checkout. */
+  sandbox?: boolean;
+  previous_attempt_failed?: boolean;
+  expires_at?: string | null;
+  /** When paid: what happened to the booking itself (separate from the payment). */
+  booking_outcome?: "confirmed" | "issue" | "hotel" | "pending";
+  booking_reference?: string | null;
+}
+
+export type CustomerRefundStatus = "requested" | "under_review" | "needs_info" | "approved" | "rejected" | "processing" | "succeeded" | "failed" | "cancelled";
+
+export interface PublicRefund {
+  reference: string;
+  status: CustomerRefundStatus;
+  currency: string;
+  requested_cents: number;
+  approved_cents: number | null;
+  requested_at: string;
+  agency_note: string | null;
+  review_due_at: string | null;
+}
+
+export interface CustomerRefund {
+  id: number;
+  public_ref: string;
+  agency_id: number;
+  agency_name: string;
+  status: CustomerRefundStatus;
+  currency: string;
+  paid_cents: number;
+  requested_cents: number;
+  approved_cents: number | null;
+  reason: string;
+  decision_note: string | null;
+  supplier_cancellation: "not_required" | "required" | "confirmed" | "failed";
+  provider_status: string | null;
+  failure_reason: string | null;
+  requested_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  review_due_at: string | null;
+  booking_id: number | null;
+  /** The airline's own cancellation quote ({id, refund_amount, refund_currency, expires_at}) and what it implies for the customer. */
+  supplier_quote: { id: string | null; refund_amount: string | null; refund_currency: string | null; expires_at: string | null } | null;
+  supplier_refund_minor: number | null;
+  suggested_cents: number | null;
+  supplier_cancellation_id: string | null;
+  customer_name: string | null;
+  customer_email: string | null;
+  customer_phone: string | null;
+  booking_reference: string | null;
+  order_status: string | null;
+  payment_reference: string;
+}
+
+export interface BookingCase {
+  id: number;
+  agency_id: number;
+  agency_name: string;
+  kind: "ticketing_failed" | "hotel_confirmation" | "payment_unconfirmed";
+  status: "open" | "in_progress" | "resolved";
+  resolution: string | null;
+  detail: string | null;
+  note: string | null;
+  opened_at: string;
+  customer_name: string | null;
+  customer_email: string | null;
+  customer_phone: string | null;
+  booking_value_cents: number | null;
+  booking_currency: string | null;
+  payment_reference: string;
+  error_message: string | null;
+}
+
+export interface RefundDetail {
+  refund: CustomerRefund;
+  payment: {
+    paid_cents: number;
+    currency: string;
+    payment_collected: boolean;
+    booking_status: string | null;
+    booking_reference: string | null;
+    ticketing_error: string | null;
+    already_refunded_or_pending_cents: number;
+  };
+  history: { id: number; event: string; actor_type: string; actor_id: number | null; detail: Record<string, unknown>; created_at: string }[];
+}
+
+export interface OperationsOverview {
+  summary: {
+    paid_needs_action: number;
+    payments_processing: number;
+    refunds_awaiting_approval: number;
+    refunds_in_progress: number;
+    refunds_failed: number;
+    whatsapp_send_failures: number;
+    webhook_problems: number;
+  };
+  cases: BookingCase[];
+  refunds: CustomerRefund[];
+  failed_refunds: CustomerRefund[];
+  webhook_problems: { event_id: string; event_type: string; reference: string | null; received_at: string; error: string | null }[];
+  whatsapp_send_failures: { id: number; agency_id: number | null; agency_name: string | null; wa_id: string; kind: string | null; preview: string | null; sent_at: string }[];
+}
+
+/** Super Admin only: agencies cannot decide a refund, they can only reply (paymentsApi.respondRefund). */
+export type RefundDecisionBody = {
+  action: "start_review" | "approve" | "reject" | "request_info" | "retry" | "mark_refunded";
+  note?: string;
+  external_reference?: string;
+  amount_cents?: number;
+  confirm?: boolean;
+  supplier_cancellation_done?: boolean;
+};
+
+export const paymentsApi = {
+  // customers (no login): the server decides what a payment link may do
+  resolvePay: (p: { t?: string | null; txn?: string | null; agency?: string | null }) => publicJson<PayResolve>(`/api/public/pay/resolve${qs(p)}`),
+  /** Sandbox provider only (development): completes or fails a test payment, authorised by the payment link token. */
+  sandboxPay: (t: string, outcome: "success" | "fail") =>
+    publicJson<PayResolve>("/api/public/sandbox/pay", { method: "POST", body: json({ t, outcome }) }),
+  requestRefund: (body: { transaction_id: string; email: string; reason: string; amount_cents?: number }) =>
+    publicJson<PublicRefund>("/api/public/booking-refunds", { method: "POST", body: json(body) }),
+  refundStatus: (body: { transaction_id: string; email: string }) =>
+    publicJson<{ refunds: PublicRefund[] }>("/api/public/booking-refunds/status", { method: "POST", body: json(body) }),
+  // agency
+  cases: (status: "active" | "open" | "in_progress" | "resolved" = "active") => authJson<{ cases: BookingCase[] }>(`/api/agency/booking-cases${qs({ status })}`),
+  startRefundForCase: (id: number, body: { reason?: string; amount_cents?: number } = {}) =>
+    authJson<CustomerRefund>(`/api/agency/booking-cases/${id}/refund`, { method: "POST", body: json(body) }),
+  updateCase: (id: number, body: { status: "in_progress" | "resolved"; resolution?: string; note?: string }) =>
+    authJson<BookingCase>(`/api/agency/booking-cases/${id}`, { method: "POST", body: json(body) }),
+  refunds: (status: string = "active") => authJson<{ refunds: CustomerRefund[] }>(`/api/agency/customer-refunds${qs({ status })}`),
+  refundDetail: (id: number) => authJson<RefundDetail>(`/api/agency/customer-refunds/${id}`),
+  respondRefund: (id: number, note: string) => authJson<CustomerRefund>(`/api/agency/customer-refunds/${id}/respond`, { method: "POST", body: json({ note }) }),
+  checkRefund: (id: number) => authJson<CustomerRefund>(`/api/agency/customer-refunds/${id}/check`, { method: "POST" }),
+  // super admin
+  /** Asks the airline what it would refund (a preview: nothing is cancelled). */
+  supplierQuote: (id: number) =>
+    authJson<{ quote: { id: string | null; refund_amount: string | null; refund_currency: string | null }; supplier_refund_minor: number | null; suggested_cents: number | null }>(
+      `/api/admin/customer-refunds/${id}/supplier-quote`, { method: "POST" }),
+  adminRefunds: (status: string = "active") => authJson<{ refunds: CustomerRefund[] }>(`/api/admin/customer-refunds${qs({ status })}`),
+  adminRefundDetail: (id: number) => authJson<RefundDetail>(`/api/admin/customer-refunds/${id}`),
+  decideRefund: (id: number, body: RefundDecisionBody) => authJson<CustomerRefund>(`/api/admin/customer-refunds/${id}/decision`, { method: "POST", body: json(body) }),
+  adminCheckRefund: (id: number) => authJson<CustomerRefund>(`/api/admin/customer-refunds/${id}/check`, { method: "POST" }),
+  operations: () => authJson<OperationsOverview>("/api/admin/operations"),
+  reconcile: () => authJson<Record<string, number>>("/api/admin/operations/reconcile", { method: "POST" }),
 };

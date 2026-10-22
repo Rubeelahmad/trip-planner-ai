@@ -1,3 +1,20 @@
+-- Travel payments no longer go through Paddle (see docs/TRAVEL_PAYMENT_ARCHITECTURE.md): the column that held the payment
+-- provider's reference is renamed to the provider-neutral `payment_reference` on the travel tables. This runs before anything
+-- else so a database created by an earlier version is migrated in place (invoices.paddle_transaction_id is agency SaaS billing
+-- and keeps its name). Safe to re-run.
+DO $$
+DECLARE t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['leads', 'flight_order_requests', 'payment_links', 'booking_cases', 'booking_refund_requests', 'bookings']
+    LOOP
+        IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = t AND column_name = 'paddle_transaction_id')
+           AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = t AND column_name = 'payment_reference') THEN
+            EXECUTE format('ALTER TABLE %I RENAME COLUMN paddle_transaction_id TO payment_reference', t);
+        END IF;
+    END LOOP;
+END $$;
+ALTER INDEX IF EXISTS idx_leads_paddle_transaction RENAME TO idx_leads_payment_reference;
+
 -- Application tables for the trip-planner chat product.
 -- LangGraph's Postgres checkpointer (langgraph-checkpoint-postgres) manages
 -- its own `checkpoints` / `checkpoint_writes` / `checkpoint_blobs` tables
@@ -241,7 +258,7 @@ CREATE TABLE IF NOT EXISTS stripe_events (
 -- app/platform/paddle_gateway.py) — kept as its own column pair rather than
 -- generalizing stripe_checkout_session_id, so an invoice can show exactly
 -- which gateway it was actually paid through without a separate column.
-ALTER TABLE invoices ADD COLUMN IF NOT EXISTS payment_gateway TEXT CHECK (payment_gateway IN ('stripe', 'paddle'));
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS payment_gateway TEXT CHECK (payment_gateway IN ('stripe', 'paddle', 'sandbox'));
 ALTER TABLE invoices ADD COLUMN IF NOT EXISTS paddle_transaction_id TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_paddle_transaction
     ON invoices (paddle_transaction_id) WHERE paddle_transaction_id IS NOT NULL;
@@ -464,12 +481,12 @@ ALTER TABLE leads ADD COLUMN IF NOT EXISTS commission_invoice_id BIGINT REFERENC
 ALTER TABLE leads DROP CONSTRAINT IF EXISTS leads_payment_collected_by_check;
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS payment_collected_by TEXT;
 ALTER TABLE leads ADD CONSTRAINT leads_payment_collected_by_check
-    CHECK (payment_collected_by IS NULL OR payment_collected_by IN ('agency', 'platform_stripe', 'platform_paddle'));
+    CHECK (payment_collected_by IS NULL OR payment_collected_by IN ('agency', 'platform_stripe', 'platform_paddle', 'platform_sandbox'));
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS stripe_checkout_session_id TEXT;
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS stripe_payment_intent_id TEXT;
-ALTER TABLE leads ADD COLUMN IF NOT EXISTS paddle_transaction_id TEXT;
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS payment_reference TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_leads_stripe_checkout_session ON leads (stripe_checkout_session_id) WHERE stripe_checkout_session_id IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_leads_paddle_transaction ON leads (paddle_transaction_id) WHERE paddle_transaction_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_leads_payment_reference ON leads (payment_reference) WHERE payment_reference IS NOT NULL;
 
 -- =============================================================================
 -- WhatsApp channel: an agency connects its own WhatsApp Business (Cloud
@@ -649,6 +666,8 @@ ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS pending_proposals JS
 -- theory be asked and answer more than once across a long-lived thread.
 ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS awaiting_feedback BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS feedback_requested BOOLEAN NOT NULL DEFAULT FALSE;
+-- When the end-of-chat feedback request is due (a few minutes after the trip flow ends). Cleared whenever the customer writes again.
+ALTER TABLE whatsapp_conversations ADD COLUMN IF NOT EXISTS feedback_due_at TIMESTAMPTZ;
 
 -- When the last abandoned-chat "still there?" nudge was sent (see
 -- repo.list_abandoned_whatsapp_conversations) — compared against the
@@ -901,8 +920,8 @@ ALTER TABLE flight_order_requests ADD CONSTRAINT flight_order_requests_status_ch
 -- settings.booking_payment_gateway — Stripe stays fully implemented as
 -- the documented future switch-over). Existing rows predate this column
 -- and were all Stripe, hence the default.
-ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS payment_gateway TEXT NOT NULL DEFAULT 'stripe' CHECK (payment_gateway IN ('stripe', 'paddle'));
-ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS paddle_transaction_id TEXT UNIQUE;
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS payment_gateway TEXT NOT NULL DEFAULT 'stripe' CHECK (payment_gateway IN ('stripe', 'paddle', 'sandbox'));
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS payment_reference TEXT UNIQUE;
 -- 'instant' (pay now, ticket immediately) or 'hold' (reserve space/price,
 -- pay later — only offered when Duffel's own payment_requirements say
 -- this specific offer supports it). See app/tools/flights.create_order.
@@ -1341,6 +1360,14 @@ CREATE TABLE IF NOT EXISTS whatsapp_outbound (
     status TEXT NOT NULL DEFAULT 'sent'
 );
 CREATE INDEX IF NOT EXISTS idx_wa_outbound_chat ON whatsapp_outbound (phone_number_id, wa_id, sent_at DESC);
+-- What was actually sent (so the agency dashboard shows every message the customer received, not only AI turns).
+ALTER TABLE whatsapp_outbound ADD COLUMN IF NOT EXISTS id BIGSERIAL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_outbound_id ON whatsapp_outbound (id);
+ALTER TABLE whatsapp_outbound ADD COLUMN IF NOT EXISTS agency_id BIGINT;
+ALTER TABLE whatsapp_outbound ADD COLUMN IF NOT EXISTS thread_id UUID;
+ALTER TABLE whatsapp_outbound ADD COLUMN IF NOT EXISTS kind TEXT;
+ALTER TABLE whatsapp_outbound ADD COLUMN IF NOT EXISTS body TEXT;
+CREATE INDEX IF NOT EXISTS idx_wa_outbound_thread ON whatsapp_outbound (thread_id, sent_at);
 
 -- The approved WhatsApp template an agency uses to start a conversation (or reopen one after the
 -- 24-hour window). Templates live in each agency's own Meta account, so the name is per channel.
@@ -1442,3 +1469,358 @@ CREATE TABLE IF NOT EXISTS platform_legal_documents (
     UNIQUE (kind, version)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_legal_one_current ON platform_legal_documents (kind) WHERE is_current;
+
+-- ===========================================================================================================
+-- Booking payments: secure payment links, the reconciliation queue, customer refund requests and the audit trail.
+-- Payment state, supplier-booking state and refund state are kept apart (see docs/PAYMENTS_AND_REFUNDS.md).
+-- ===========================================================================================================
+
+-- A payment link a customer opens (/pay?t=<token>). Only a hash of the token is stored. A link is single-purpose: it
+-- belongs to one Paddle transaction and one lead, expires, and dies once the payment settles or a newer link replaces it.
+CREATE TABLE IF NOT EXISTS payment_links (
+    id BIGSERIAL PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    lead_id BIGINT REFERENCES leads(id) ON DELETE SET NULL,
+    payment_reference TEXT NOT NULL,
+    amount_cents BIGINT,
+    currency TEXT,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paid', 'expired', 'cancelled', 'superseded')),
+    expires_at TIMESTAMPTZ NOT NULL,
+    opened_count INTEGER NOT NULL DEFAULT 0,
+    last_opened_at TIMESTAMPTZ,
+    paid_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_payment_links_txn ON payment_links (payment_reference);
+CREATE INDEX IF NOT EXISTS idx_payment_links_lead ON payment_links (lead_id, status);
+-- At most one live link per lead: a newer link always replaces the older one.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_links_one_active ON payment_links (lead_id) WHERE status = 'active';
+
+-- The reconciliation queue: a customer has paid but a person still has to act (the flight could not be ticketed, a hotel
+-- needs confirming, a payment is unconfirmed). One open case per kind and transaction.
+CREATE TABLE IF NOT EXISTS booking_cases (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    lead_id BIGINT REFERENCES leads(id) ON DELETE SET NULL,
+    flight_order_request_id BIGINT REFERENCES flight_order_requests(id) ON DELETE SET NULL,
+    payment_reference TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('ticketing_failed', 'hotel_confirmation', 'payment_unconfirmed')),
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'resolved')),
+    resolution TEXT CHECK (resolution IN ('rebooked', 'refunded', 'confirmed', 'cancelled', 'other')),
+    detail TEXT,
+    note TEXT,
+    opened_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    resolved_at TIMESTAMPTZ,
+    resolved_by BIGINT,
+    UNIQUE (kind, payment_reference)
+);
+CREATE INDEX IF NOT EXISTS idx_booking_cases_agency ON booking_cases (agency_id, status, opened_at DESC);
+
+-- A customer's request to be refunded for a booking payment. A request is NOT a refund: it moves money only after an
+-- explicit approval by the agency, and only to the original payment method, through Paddle.
+CREATE TABLE IF NOT EXISTS booking_refund_requests (
+    id BIGSERIAL PRIMARY KEY,
+    public_ref TEXT NOT NULL UNIQUE,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    lead_id BIGINT REFERENCES leads(id) ON DELETE SET NULL,
+    flight_order_request_id BIGINT REFERENCES flight_order_requests(id) ON DELETE SET NULL,
+    payment_reference TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    paid_cents BIGINT NOT NULL,
+    requested_cents BIGINT NOT NULL CHECK (requested_cents > 0),
+    approved_cents BIGINT CHECK (approved_cents IS NULL OR approved_cents > 0),
+    reason TEXT NOT NULL,
+    requester_email TEXT,
+    status TEXT NOT NULL DEFAULT 'requested'
+        CHECK (status IN ('requested', 'needs_info', 'approved', 'rejected', 'processing', 'succeeded', 'failed', 'cancelled')),
+    -- Refunding the payment does not cancel the airline / hotel booking; that is tracked separately.
+    supplier_cancellation TEXT NOT NULL DEFAULT 'not_required'
+        CHECK (supplier_cancellation IN ('not_required', 'required', 'confirmed', 'failed')),
+    decision_note TEXT,
+    reviewed_by BIGINT,
+    reviewed_at TIMESTAMPTZ,
+    provider_refund_id TEXT,
+    provider_status TEXT,
+    failure_reason TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at TIMESTAMPTZ
+);
+-- At most one refund in flight per payment, enforced by the database, so a double click or a retry can never produce two.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_booking_refund_one_open
+    ON booking_refund_requests (payment_reference) WHERE status IN ('requested', 'needs_info', 'approved', 'processing');
+CREATE INDEX IF NOT EXISTS idx_booking_refund_agency ON booking_refund_requests (agency_id, status, requested_at DESC);
+
+-- Append-only record of every financial decision and transition.
+CREATE TABLE IF NOT EXISTS financial_audit_events (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    event TEXT NOT NULL,
+    actor_type TEXT NOT NULL DEFAULT 'system',
+    actor_id BIGINT,
+    detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_financial_audit_entity ON financial_audit_events (entity_type, entity_id, created_at);
+
+-- Provider (Paddle) webhook deliveries: deduplicated by event id, kept for diagnosis, failures visible to operators.
+CREATE TABLE IF NOT EXISTS provider_events (
+    event_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL DEFAULT 'paddle',
+    event_type TEXT NOT NULL,
+    reference TEXT,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    processed_at TIMESTAMPTZ,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_provider_events_problem ON provider_events (received_at DESC) WHERE error IS NOT NULL;
+
+-- ===========================================================================================================
+-- Booking commissions, booking records and booking invoices (see docs/BOOKING_PAYMENTS_AND_INVOICES.md)
+-- ===========================================================================================================
+
+-- Commission rates in basis points. The agency chooses its own (0, 1, 2 or 3 %, enforced here as well as in the API);
+-- the platform rate is set by a Super Admin per agency (default 0, capped by config). Both default to 0.
+ALTER TABLE agencies ADD COLUMN IF NOT EXISTS agency_commission_bps SMALLINT NOT NULL DEFAULT 0;
+ALTER TABLE agencies DROP CONSTRAINT IF EXISTS agencies_agency_commission_bps_check;
+ALTER TABLE agencies ADD CONSTRAINT agencies_agency_commission_bps_check CHECK (agency_commission_bps IN (0, 100, 200, 300));
+ALTER TABLE agencies ADD COLUMN IF NOT EXISTS platform_commission_bps INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agencies DROP CONSTRAINT IF EXISTS agencies_platform_commission_bps_check;
+ALTER TABLE agencies ADD CONSTRAINT agencies_platform_commission_bps_check CHECK (platform_commission_bps >= 0 AND platform_commission_bps <= 5000);
+ALTER TABLE agencies ADD COLUMN IF NOT EXISTS commissions_updated_at TIMESTAMPTZ;
+
+-- Every change to either rate: who, when, old and new. Bookings keep their own snapshot, so a change here never
+-- touches a booking that already exists.
+CREATE TABLE IF NOT EXISTS commission_history (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('agency', 'platform')),
+    old_bps INTEGER NOT NULL,
+    new_bps INTEGER NOT NULL,
+    changed_by BIGINT,
+    changed_by_role TEXT NOT NULL,
+    reason TEXT,
+    effective_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_commission_history_agency ON commission_history (agency_id, created_at DESC);
+
+-- The unified booking record: one row per booking attempt, with the price breakdown snapshotted at checkout, the
+-- ownership, channel and references, and SEPARATE payment / supplier / refund statuses. Money is in integer minor units.
+CREATE TABLE IF NOT EXISTS bookings (
+    id BIGSERIAL PRIMARY KEY,
+    public_ref TEXT NOT NULL UNIQUE,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    lead_id BIGINT REFERENCES leads(id) ON DELETE SET NULL,
+    flight_order_request_id BIGINT REFERENCES flight_order_requests(id) ON DELETE SET NULL,
+    channel TEXT NOT NULL DEFAULT 'agency_site' CHECK (channel IN ('main_site', 'agency_site', 'whatsapp', 'dashboard')),
+    product TEXT NOT NULL CHECK (product IN ('flight', 'hotel', 'combined')),
+    currency TEXT NOT NULL,
+    supplier_minor BIGINT NOT NULL CHECK (supplier_minor >= 0),
+    agency_commission_bps INTEGER NOT NULL DEFAULT 0,
+    agency_commission_minor BIGINT NOT NULL DEFAULT 0,
+    platform_commission_bps INTEGER NOT NULL DEFAULT 0,
+    platform_commission_minor BIGINT NOT NULL DEFAULT 0,
+    tax_bps INTEGER NOT NULL DEFAULT 0,
+    tax_minor BIGINT NOT NULL DEFAULT 0,
+    payment_fee_minor BIGINT NOT NULL DEFAULT 0,
+    total_minor BIGINT NOT NULL CHECK (total_minor >= 0),
+    calc_version TEXT NOT NULL DEFAULT '2',
+    pricing JSONB NOT NULL DEFAULT '{}'::jsonb,
+    details JSONB NOT NULL DEFAULT '{}'::jsonb,
+    customer JSONB NOT NULL DEFAULT '{}'::jsonb,
+    payment_reference TEXT UNIQUE,
+    payment_status TEXT NOT NULL DEFAULT 'awaiting_payment'
+        CHECK (payment_status IN ('awaiting_payment', 'processing', 'succeeded', 'failed', 'expired')),
+    supplier_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (supplier_status IN ('pending', 'confirmed', 'failed', 'on_hold', 'cancelled', 'manual_review')),
+    refund_status TEXT NOT NULL DEFAULT 'none'
+        CHECK (refund_status IN ('none', 'requested', 'under_review', 'approved', 'processing', 'partially_refunded', 'refunded', 'rejected', 'failed')),
+    supplier_reference TEXT,
+    paid_minor BIGINT NOT NULL DEFAULT 0 CHECK (paid_minor >= 0),
+    refunded_minor BIGINT NOT NULL DEFAULT 0 CHECK (refunded_minor >= 0),
+    paid_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_bookings_agency ON bookings (agency_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bookings_lead ON bookings (lead_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_flight_order ON bookings (flight_order_request_id) WHERE flight_order_request_id IS NOT NULL;
+
+-- Invoices and credit notes issued for bookings. An invoice is a snapshot taken when the payment cleared and is never
+-- edited; a refund adds a credit note and leaves the invoice intact. Numbers come from sequences (unique, gap-tolerant).
+CREATE SEQUENCE IF NOT EXISTS booking_invoice_seq;
+CREATE SEQUENCE IF NOT EXISTS booking_credit_note_seq;
+CREATE TABLE IF NOT EXISTS booking_invoices (
+    id BIGSERIAL PRIMARY KEY,
+    invoice_number TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL DEFAULT 'invoice' CHECK (kind IN ('invoice', 'credit_note')),
+    booking_id BIGINT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    related_invoice_id BIGINT REFERENCES booking_invoices(id) ON DELETE SET NULL,
+    refund_request_id BIGINT,
+    currency TEXT NOT NULL,
+    total_minor BIGINT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'issued' CHECK (status IN ('issued', 'partially_refunded', 'refunded', 'void')),
+    snapshot JSONB NOT NULL,
+    issued_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_booking_invoice_one_per_booking ON booking_invoices (booking_id) WHERE kind = 'invoice';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_booking_credit_note_per_refund ON booking_invoices (refund_request_id) WHERE kind = 'credit_note';
+CREATE INDEX IF NOT EXISTS idx_booking_invoices_agency ON booking_invoices (agency_id, issued_at DESC);
+
+-- Refunds are reviewed by the platform: a request waits for a Super Admin, who can mark it under review first.
+ALTER TABLE booking_refund_requests DROP CONSTRAINT IF EXISTS booking_refund_requests_status_check;
+ALTER TABLE booking_refund_requests ADD CONSTRAINT booking_refund_requests_status_check
+    CHECK (status IN ('requested', 'under_review', 'needs_info', 'approved', 'rejected', 'processing', 'succeeded', 'failed', 'cancelled'));
+ALTER TABLE booking_refund_requests ADD COLUMN IF NOT EXISTS booking_id BIGINT REFERENCES bookings(id) ON DELETE SET NULL;
+ALTER TABLE booking_refund_requests ADD COLUMN IF NOT EXISTS review_due_at TIMESTAMPTZ;
+DROP INDEX IF EXISTS idx_booking_refund_one_open;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_booking_refund_one_open
+    ON booking_refund_requests (payment_reference) WHERE status IN ('requested', 'under_review', 'needs_info', 'approved', 'processing');
+
+-- The extra price components snapshotted on a flight order (tax and the disclosed payment fee).
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS tax_amount TEXT;
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS payment_fee_amount TEXT;
+
+-- A card-network dispute (chargeback) reported by the payment provider is a reconciliation case like any other unresolved payment.
+ALTER TABLE booking_cases DROP CONSTRAINT IF EXISTS booking_cases_kind_check;
+ALTER TABLE booking_cases ADD CONSTRAINT booking_cases_kind_check
+    CHECK (kind IN ('ticketing_failed', 'hotel_confirmation', 'payment_unconfirmed', 'payment_dispute'));
+
+-- ===========================================================================================================
+-- Travel payment providers (see docs/TRAVEL_PAYMENT_ARCHITECTURE.md)
+-- ===========================================================================================================
+
+-- The sandbox provider's own payments and refunds: a stand-in for a real provider in development and tests. Never used in production.
+CREATE TABLE IF NOT EXISTS sandbox_payments (
+    reference TEXT PRIMARY KEY,
+    amount_minor BIGINT NOT NULL,
+    currency TEXT NOT NULL,
+    description TEXT,
+    status TEXT NOT NULL DEFAULT 'requires_payment' CHECK (status IN ('requires_payment', 'processing', 'paid', 'failed', 'cancelled', 'expired')),
+    attempt_failed BOOLEAN NOT NULL DEFAULT false,
+    success_url TEXT,
+    cancel_url TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    paid_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS sandbox_refunds (
+    id TEXT PRIMARY KEY,
+    reference TEXT NOT NULL,
+    amount_minor BIGINT NOT NULL,
+    tag TEXT,
+    idempotency_key TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'succeeded', 'failed')),
+    settle_after TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sandbox_refunds_reference ON sandbox_refunds (reference);
+
+-- Which provider collected a booking's payment, and the hosted checkout URL a payment link may open (if the provider has one).
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_provider TEXT;
+ALTER TABLE payment_links ADD COLUMN IF NOT EXISTS provider TEXT;
+ALTER TABLE payment_links ADD COLUMN IF NOT EXISTS checkout_url TEXT;
+ALTER TABLE payment_links ADD COLUMN IF NOT EXISTS success_url TEXT;
+ALTER TABLE payment_links ADD COLUMN IF NOT EXISTS cancel_url TEXT;
+ALTER TABLE flight_order_requests DROP CONSTRAINT IF EXISTS flight_order_requests_payment_gateway_check;
+ALTER TABLE flight_order_requests ADD CONSTRAINT flight_order_requests_payment_gateway_check CHECK (payment_gateway IN ('stripe', 'paddle', 'sandbox'));
+
+-- ===========================================================================================================
+-- Centralised commission policy, earnings ledger and settlements (see docs/COMMISSIONS_AND_EARNINGS.md)
+-- ===========================================================================================================
+
+-- The single source of truth for the markup on a booking. ONLY a Super Admin creates or ends a policy; an agency cannot change
+-- any rate. A policy is never edited: a change is a new row (its id is the policy version), so history is the table itself.
+-- A booking snapshots the policy id and the rates it was quoted at, so changing the policy never touches an existing booking.
+CREATE TABLE IF NOT EXISTS commission_policies (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT REFERENCES agencies(id) ON DELETE CASCADE,        -- NULL: applies to every agency
+    product TEXT NOT NULL DEFAULT 'all' CHECK (product IN ('flight', 'hotel', 'all')),
+    agency_bps INTEGER NOT NULL CHECK (agency_bps >= 0 AND agency_bps <= 5000),
+    platform_bps INTEGER NOT NULL CHECK (platform_bps >= 0 AND platform_bps <= 5000),
+    -- supplier_total: the supplier's quoted total (taxes included); supplier_base_excl_tax: the supplier base fare without its taxes
+    commission_base TEXT NOT NULL DEFAULT 'supplier_total' CHECK (commission_base IN ('supplier_total', 'supplier_base_excl_tax')),
+    is_exemption BOOLEAN NOT NULL DEFAULT false,                        -- a special rule for one agency (for example a reduced rate)
+    effective_from TIMESTAMPTZ NOT NULL DEFAULT now(),
+    effective_to TIMESTAMPTZ,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled')),
+    reason TEXT,
+    created_by BIGINT,
+    created_by_email TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_commission_policies_lookup ON commission_policies (agency_id, product, effective_from DESC);
+-- The first policy: agency 1.8 % + platform 1.2 % = a combined 3 % markup, for every agency and both products.
+INSERT INTO commission_policies (agency_id, product, agency_bps, platform_bps, commission_base, reason, created_by_email, effective_from)
+SELECT NULL, 'all', 180, 120, 'supplier_total', 'Initial default policy', 'system', '2000-01-01'
+WHERE NOT EXISTS (SELECT 1 FROM commission_policies);
+
+-- What a booking was priced with, and hotel supplier commission (estimated / actually confirmed, never counted as cash until confirmed).
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS policy_id BIGINT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS supplier_commission_estimated_minor BIGINT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS supplier_commission_actual_minor BIGINT;
+
+-- Earnings: an append-only ledger of what each booking earns the agency and the platform. An accrual is written when the payment
+-- succeeds, a reversal when a refund completes (in the refunded proportion); neither is cash. Settlement is separate: an agency
+-- payout is a row in earnings_settlements that Super Admin marks paid with the bank reference, and only then is it "paid".
+CREATE TABLE IF NOT EXISTS earnings_settlements (
+    id BIGSERIAL PRIMARY KEY,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    currency TEXT NOT NULL,
+    total_minor BIGINT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'paid', 'cancelled')),
+    reference TEXT,                       -- the external payment reference (bank transfer id) once paid
+    note TEXT,
+    created_by BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    paid_at TIMESTAMPTZ,
+    paid_by BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_earnings_settlements_agency ON earnings_settlements (agency_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS earnings_ledger (
+    id BIGSERIAL PRIMARY KEY,
+    booking_id BIGINT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+    agency_id BIGINT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+    beneficiary TEXT NOT NULL CHECK (beneficiary IN ('agency', 'platform')),
+    entry_type TEXT NOT NULL CHECK (entry_type IN ('accrual', 'reversal')),
+    amount_minor BIGINT NOT NULL,         -- accrual positive, reversal negative
+    currency TEXT NOT NULL,
+    rate_bps INTEGER,
+    policy_id BIGINT,
+    refund_request_id BIGINT,
+    settlement_id BIGINT REFERENCES earnings_settlements(id) ON DELETE SET NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_earnings_ledger_agency ON earnings_ledger (agency_id, beneficiary, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_earnings_ledger_booking ON earnings_ledger (booking_id);
+
+-- Money actually received by the platform for its commission (recorded by Super Admin against a bank statement), so the platform's
+-- earnings can be reconciled with cash instead of being assumed.
+CREATE TABLE IF NOT EXISTS platform_receipts (
+    id BIGSERIAL PRIMARY KEY,
+    currency TEXT NOT NULL,
+    amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+    reference TEXT NOT NULL,
+    note TEXT,
+    received_on DATE NOT NULL DEFAULT CURRENT_DATE,
+    created_by BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Refunds: the supplier's cancellation quote and what it implies, kept on the request.
+ALTER TABLE booking_refund_requests ADD COLUMN IF NOT EXISTS supplier_quote JSONB;
+ALTER TABLE booking_refund_requests ADD COLUMN IF NOT EXISTS supplier_refund_minor BIGINT;
+ALTER TABLE booking_refund_requests ADD COLUMN IF NOT EXISTS suggested_cents BIGINT;
+ALTER TABLE booking_refund_requests ADD COLUMN IF NOT EXISTS supplier_cancellation_id TEXT;
+
+-- The one-shot claim that guards the airline call: set atomically before an order is created or a hold is paid, so duplicate or
+-- concurrent payment events can never place two airline orders (or pay one hold twice) for the same payment.
+ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS ticketing_claimed_at TIMESTAMPTZ;
