@@ -133,7 +133,7 @@ async def create_agency_with_owner(
                 """
                 INSERT INTO users (email, password_hash, full_name, role, agency_id, password_changed_at)
                 VALUES ($1, $2, $3, 'agency_admin', $4, $5)
-                RETURNING id, email, full_name, role, agency_id, is_active, created_at, last_login_at
+                RETURNING id, email, full_name, role, agency_id, avatar_url, is_active, created_at, last_login_at
                 """,
                 # password_changed_at from the app clock, not the column's
                 # SQL DEFAULT now() — this same call site issues the new
