@@ -130,6 +130,7 @@ def webhook_env(monkeypatch, db):
     monkeypatch.setattr(wa, "_notify_slow_down", noop)
     monkeypatch.setattr(ratelimit, "_local", ratelimit._LocalCounters())
     monkeypatch.setattr(settings, "environment", "development")
+    monkeypatch.setattr(settings, "whatsapp_webhook_verify_token", "test-verify-token")      # blank disables the webhook (404): do not rely on a developer .env
     from app.main import app
 
     return app, wa, seen
