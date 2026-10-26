@@ -6,6 +6,12 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-10-26 — Deployment pack: staging + production on one VPS, CI and CD
+
+Added `deploy/` (a per-environment Compose file, a Caddyfile for HTTPS, `deploy.sh` with health check and automatic rollback, `backup.sh`), GitHub Actions CI (tests, docs check, tsc, eslint, build) and CD (staging deploys after green CI; production only on a version tag after approval), and `docs/GO_LIVE_RUNBOOK.md`. The frontend Dockerfile now takes `NEXT_PUBLIC_SITE_URL` and the contact settings as build arguments, because Next.js bakes `NEXT_PUBLIC_*` into the build, so staging and production need separate builds. Chosen for the budget: one VPS with two isolated Compose projects, moved apart later. The files are syntax-checked but have not run on a real server yet; the first staging deploy is the test. Added env templates (`deploy/env/*.env.example`, staging and production differ only on the `CHANGE-FOR-PROD` lines), a one-time `bootstrap.sh` (Docker, Caddy, firewall, swap, deploy user), and a pre-purchase checklist. ARM64 was chosen for price (Hetzner CAX11): every Python dependency resolves as an aarch64 wheel and the frontend lockfile has the arm64 native binaries; a full emulated image build stalled on Windows and was inconclusive. Found while checking: `TRUSTED_HOSTS` must include `127.0.0.1,localhost` or the deploy health check fails and rolls back.
+
+---
+
 ## 2026-10-21 — Legacy Paddle travel refunds, and the last global commission policy is replaced, not ended
 
 A refund for a flight paid through Paddle (before travel moved to the provider adapter) failed after 5 attempts with "couldn't reach the payment provider". Cause: the payment's provider resolves to `paddle`, which the adapter no longer drives, and that was treated as a temporary outage, so nothing ever reached Paddle (the retry button re-ran the same lookup). Now a payment the platform cannot execute fails at once with a clear reason, `retry` refuses it, and Super Admin has **Mark as refunded manually** (provider reference required) to record a refund made in the Paddle dashboard so the booking, credit note, commission reversal and notifications complete. On /admin/commissions the only policy in force for everyone shows **Replace** (a prefilled new policy, then the old one is ended) instead of an End button that could only answer 409.

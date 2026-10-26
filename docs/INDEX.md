@@ -12,7 +12,7 @@ Every document cites the source files it was written from. Where the code does n
 | Understand the whole system | [ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md) |
 | Change code (human or AI assistant) | [DEVELOPMENT_WORKFLOW.md](DEVELOPMENT_WORKFLOW.md) and the root [AGENTS.md](../AGENTS.md) |
 | Know what changed and why | [../HISTORY.md](../HISTORY.md) and [DECISIONS.md](DECISIONS.md) |
-| Put it in production | [DEPLOYMENT.md](DEPLOYMENT.md), then [SECURITY.md](SECURITY.md) |
+| Put it in production | [GO_LIVE_RUNBOOK.md](GO_LIVE_RUNBOOK.md) (staging, production, CI/CD), then [DEPLOYMENT.md](DEPLOYMENT.md) and [SECURITY.md](SECURITY.md) |
 
 ## Documents
 
@@ -27,6 +27,7 @@ Every document cites the source files it was written from. Where the code does n
 - [CREDITS_AND_PRICING.md](CREDITS_AND_PRICING.md) — credit costs, the zero-credit service gate, and the recommended pricing model.
 - [MAIN_AGENCY.md](MAIN_AGENCY.md) — the main website as a first-class (platform-owned) agency: context resolution, ownership, acting session, reporting.
 - [PADDLE_GO_LIVE.md](PADDLE_GO_LIVE.md) — Paddle sandbox → production checklist for agency software billing (Paddle is not used for travel).
+- [GO_LIVE_RUNBOOK.md](GO_LIVE_RUNBOOK.md) — step-by-step: domain, VPS, staging and production, Caddy HTTPS, GitHub Actions CI/CD, backups, rollback.
 - [DEPLOYMENT.md](DEPLOYMENT.md) — environments, full environment-variable table, first-start behaviour, scaling limits, go-live checklist.
 - [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — symptom → cause → fix, drawn from real incidents.
 - [DEVELOPMENT_WORKFLOW.md](DEVELOPMENT_WORKFLOW.md) — repo layout, commands, conventions, PR checklist.

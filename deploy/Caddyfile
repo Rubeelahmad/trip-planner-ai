@@ -1,0 +1,34 @@
+# Caddy gets and renews the HTTPS certificates by itself. Replace the hash below with the output of: caddy hash-password
+{
+	email you@plantotravel.co
+}
+
+# ---- production ----
+plantotravel.co {
+	reverse_proxy 127.0.0.1:3000
+}
+www.plantotravel.co {
+	redir https://plantotravel.co{uri} permanent
+}
+api.plantotravel.co {
+	request_body {
+		max_size 20MB
+	}
+	reverse_proxy 127.0.0.1:8000
+}
+
+# ---- staging (the site is password protected; the API stays open so webhooks can reach it) ----
+staging.plantotravel.co {
+	basic_auth {
+		team REPLACE_WITH_CADDY_HASH
+	}
+	header X-Robots-Tag "noindex, nofollow"
+	reverse_proxy 127.0.0.1:3100
+}
+api.staging.plantotravel.co {
+	header X-Robots-Tag "noindex, nofollow"
+	request_body {
+		max_size 20MB
+	}
+	reverse_proxy 127.0.0.1:8100
+}
