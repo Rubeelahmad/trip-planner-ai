@@ -243,7 +243,7 @@ async def decide(*, refund_id: int, admin_id: int, action: str, note: str | None
         raise RefundError(422, "Approving a refund sends money back to the customer: confirm explicitly.")
     if refund["status"] not in _OPEN:
         raise RefundError(409, "This request has already been decided.")
-    others = await finance_repo.refunded_or_pending_cents(refund["payment_reference"])
+    others = await finance_repo.refunded_or_pending_cents(refund["payment_reference"], exclude_id=refund_id)
     remaining = refund["paid_cents"] - others
     supplier = refund["supplier_cancellation"]
     quote, extra = None, {}
