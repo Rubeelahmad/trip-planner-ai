@@ -39,6 +39,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
       - run: npm ci
+      - run: npx next typegen   # tsc needs Next's generated route types (LayoutProps); a clean checkout has none
       - run: npx tsc --noEmit
       - run: npx eslint src
       - run: npm run build
