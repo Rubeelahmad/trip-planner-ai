@@ -92,7 +92,7 @@ How `/api/public/popular-searches` works: the request path never builds the bund
 
 ## 8. Reading `backend_err.log`
 
-Uvicorn and the app log to stderr, so [`backend_err.log`](../backend_err.log) (repo root, git-ignored via `*.log`) is the main file; `backend_out.log` holds stdout. Format from `logging.basicConfig` in [app/main.py](../app/main.py): `YYYY-MM-DD HH:MM:SS LEVEL logger: message`.
+Uvicorn and the app log to stderr, so `backend_err.log` (repo root, git-ignored via `*.log`) is the main file; `backend_out.log` holds stdout. Format from `logging.basicConfig` in [app/main.py](../app/main.py): `YYYY-MM-DD HH:MM:SS LEVEL logger: message`.
 
 | Look for | Meaning |
 |---|---|
