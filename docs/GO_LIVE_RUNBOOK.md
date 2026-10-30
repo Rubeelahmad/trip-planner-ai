@@ -166,6 +166,19 @@ crontab -e      # daily database backups at 03:00
 - **Google Search Console:** verify `plantotravel.co` only (not staging) and submit `https://plantotravel.co/sitemap.xml`.
 - **Legal pages:** Terms, Privacy and Refund pages linked from the footer (Paddle requires them before approving the domain).
 
+### Webhooks and keys by environment
+
+| What | Staging | Production |
+|---|---|---|
+| WhatsApp callback URL (Meta, WhatsApp, Configuration) | `https://api.staging.plantotravel.co/api/whatsapp/webhook` | `https://api.plantotravel.co/api/whatsapp/webhook` |
+| WhatsApp verify token | the value of `WHATSAPP_WEBHOOK_VERIFY_TOKEN` in that environment's env file (read it on the server, never paste it into chat) | a different value |
+| WhatsApp per-agency credentials | entered in the dashboard (Super Admin, agency, WhatsApp): phone number id, access token, optional app secret. Encrypted with `WHATSAPP_TOKEN_ENCRYPTION_KEY` | same, with the real number |
+| Paddle notification destination | `https://api.staging.plantotravel.co/api/paddle/webhook` (sandbox account), secret into `PADDLE_WEBHOOK_SECRET` | `https://api.plantotravel.co/api/paddle/webhook` (live account) |
+| Duffel | test key, no webhook needed | live key |
+| Email | optional (a test sender) | SMTP with SPF, DKIM, DMARC |
+
+Meta gives a free test phone number (and a 24-hour test token) in the app's *WhatsApp, API setup* page: enough to try the whole conversation on staging. A real number needs business verification (slow: start it early).
+
 ## Before telling anyone it is live
 
 - [ ] The SEO work from the saved plan (indexing only on `plantotravel.co`, `noindex` on staging and private pages) is done.
