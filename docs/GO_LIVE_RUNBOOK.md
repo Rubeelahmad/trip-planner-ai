@@ -90,6 +90,17 @@ Create `/srv/plantotravel/env/staging.env` and `/srv/plantotravel/env/production
 
 Production start-up refuses to run with unsafe settings ([hardening.py](../app/platform/hardening.py)); read its error in the logs if the backend will not start. Staging uses `ENVIRONMENT=staging`, so those checks do not run there: review the staging file by hand against the production one.
 
+### Adding or changing keys later
+
+Never paste keys into a chat or edit the file by hand with `sed`. [deploy/set_env_keys.py](../deploy/set_env_keys.py) merges `KEY: value` pairs (JSON on stdin) into an env file, keeps a timestamped backup, keeps mode 600 and prints only the key names:
+
+```bash
+echo '{"GROQ_API_KEY": "gsk_..."}' | python3 /srv/plantotravel/app/deploy/set_env_keys.py /srv/plantotravel/env/staging.env
+cd /srv/plantotravel/app && ENV_FILE=/srv/plantotravel/env/staging.env docker compose --env-file /srv/plantotravel/env/staging.env -f deploy/docker-compose.prod.yml up -d --force-recreate backend
+```
+
+To prove a key works, call its provider from inside the container (Groq `GET /openai/v1/models`, Duffel `GET /places/suggestions`, Paddle `GET /event-types`) and look at the HTTP status: 200 is good, 401 or 403 means the key is wrong or of the wrong kind. Staging must only ever hold **test** keys (`duffel_test_...`, Paddle sandbox `pdl_sdbx_...` and a `test_...` client token).
+
 ## Step 5. Caddy (HTTPS and routing)
 
 ```bash
