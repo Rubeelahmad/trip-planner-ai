@@ -173,7 +173,7 @@ crontab -e      # daily database backups at 03:00
 | WhatsApp callback URL (Meta, WhatsApp, Configuration) | `https://api.staging.plantotravel.co/api/whatsapp/webhook` | `https://api.plantotravel.co/api/whatsapp/webhook` |
 | WhatsApp verify token | the value of `WHATSAPP_WEBHOOK_VERIFY_TOKEN` in that environment's env file (read it on the server, never paste it into chat) | a different value |
 | WhatsApp per-agency credentials | entered in the dashboard (Super Admin, agency, WhatsApp): phone number id, access token, optional app secret. Encrypted with `WHATSAPP_TOKEN_ENCRYPTION_KEY` | same, with the real number |
-| Paddle notification destination | `https://api.staging.plantotravel.co/api/paddle/webhook` (sandbox account), secret into `PADDLE_WEBHOOK_SECRET` | `https://api.plantotravel.co/api/paddle/webhook` (live account) |
+| Paddle notification destination | `https://api.staging.plantotravel.co/api/paddle/webhook` (sandbox account; events `transaction.completed`, `transaction.paid`, `transaction.payment_failed`, `adjustment.updated`), secret into `PADDLE_WEBHOOK_SECRET` | `https://api.plantotravel.co/api/paddle/webhook` (live account) |
 | Duffel | test key, no webhook needed | live key |
 | Email | optional (a test sender) | SMTP with SPF, DKIM, DMARC |
 

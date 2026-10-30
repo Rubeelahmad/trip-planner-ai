@@ -28,7 +28,7 @@ Stripe code is dormant behind `ALLOW_STRIPE` (off by default; see [config.py](..
 ## 3. Webhook
 
 - [ ] Notification destination: `https://<api-domain>/api/paddle/webhook` (the route in [paddle_webhook.py](../app/platform/routers/paddle_webhook.py)).
-- [ ] Events subscribed: `transaction.completed`, `transaction.paid` and `adjustment.updated` (agency refunds).
+- [ ] Events subscribed: `transaction.completed`, `transaction.paid`, `transaction.payment_failed` and `adjustment.updated` (agency refunds).
 - [ ] Send a test event; confirm it is verified and an agency invoice is marked paid.
 
 ## 4. Dry run in production
