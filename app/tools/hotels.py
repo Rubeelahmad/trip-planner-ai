@@ -9,6 +9,7 @@ location instead of wherever the traveler actually asked about, clearly
 labeled via the "note" field. Flights don't have this limitation (see
 flights.py) — only Stays' test data is location-locked."""
 import logging
+from datetime import date, timedelta
 
 import httpx
 
@@ -125,6 +126,7 @@ async def _search_hotels_uncached(city: str, check_in: str, check_out: str, adul
             "longitude": coords.get("longitude"),
             "amenities": [a.get("description") for a in (accommodation.get("amenities") or []) if a.get("description")][:8],
             "photo_url": next((p.get("url") for p in (accommodation.get("photos") or []) if p.get("url")), None),
+            "detail": _detail_from_accommodation(accommodation),
         })
 
     result = {"city": resolved_label, "hotels": hotels}
@@ -180,12 +182,116 @@ def _as_float(value) -> float:
         return 0.0
 
 
+_MAX_PHOTOS = 12
+
+
+def _detail_from_accommodation(accommodation: dict) -> dict:
+    """The page-only detail for one property, from a Duffel Stays `accommodation` object (search results carry the whole
+    object): description, photos, chain/brand, check-in and check-out times, contact, structured address and the full amenity
+    list. Field names follow Duffel's Stays documentation and are NOT yet verified against live data (Stays returns 403 for our
+    account); every read is defensive so a missing field simply leaves that part of the page out.
+
+    Rooms and rates are not in search results: Duffel returns them from `fetch_all_rates`, so `detail["room"]` is only filled
+    for sample data until live rates are wired to the hotel page. The planner and itinerary prompts never see this (see
+    `without_detail`), so richer pages cannot raise AI cost."""
+    location = accommodation.get("location") or {}
+    address = location.get("address") or {}
+    info = accommodation.get("check_in_information") or {}
+    photos = [{"url": p["url"]} for p in (accommodation.get("photos") or []) if isinstance(p, dict) and p.get("url")][:_MAX_PHOTOS]
+    amenities = [
+        {"type": a.get("type"), "description": a.get("description")}
+        for a in (accommodation.get("amenities") or []) if isinstance(a, dict) and a.get("description")
+    ][:30]
+    detail = {
+        "description": (accommodation.get("description") or "")[:1500] or None,
+        "photos": photos,
+        "chain": (accommodation.get("chain") or {}).get("name"),
+        "brand": (accommodation.get("brand") or {}).get("name"),
+        "check_in_after": info.get("check_in_after_time"),
+        "check_in_before": info.get("check_in_before_time"),
+        "check_out_before": info.get("check_out_before_time"),
+        "phone": accommodation.get("phone_number"),
+        "email": accommodation.get("email"),
+        "address": {
+            "line_one": address.get("line_one"), "city": address.get("city_name"), "region": address.get("region"),
+            "postal_code": address.get("postal_code"), "country_code": address.get("country_code"),
+        },
+        "amenities": amenities,
+    }
+    detail["address"] = {k: v for k, v in detail["address"].items() if v}
+    return {k: v for k, v in detail.items() if v not in (None, "", [], {})}
+
+
+def hotel_for_llm(hotel: dict) -> dict:
+    """A hotel without its page-only `detail` (photos, description, rooms): prompts never need it and it costs tokens."""
+    return {k: v for k, v in hotel.items() if k != "detail"}
+
+
+def without_detail(result: dict) -> dict:
+    """A hotel search result with `detail` removed from every hotel, live or sample, for anything an LLM will read."""
+    out = dict(result)
+    if isinstance(out.get("hotels"), list):
+        out["hotels"] = [hotel_for_llm(h) for h in out["hotels"]]
+    mock = out.get("mock")
+    if isinstance(mock, dict) and isinstance(mock.get("hotels"), list):
+        out["mock"] = {**mock, "hotels": [hotel_for_llm(h) for h in mock["hotels"]]}
+    return out
+
+
 _MOCK_AMENITIES = [
     ["Free WiFi", "Air conditioning", "24-hour front desk"],
     ["Free WiFi", "Breakfast included", "Fitness centre", "Airport shuttle"],
     ["Free WiFi", "Swimming pool", "Spa", "Room service", "Bar"],
     ["Free WiFi", "Swimming pool", "Spa", "Concierge", "Valet parking", "Private beach"],
 ]
+
+
+def _mock_details(city_name: str, check_in: str) -> list[dict]:
+    """Sample page detail for the four mock hotels, in the same shape `_detail_from_accommodation` produces for live data
+    (plus a `room` block that live data will get from Duffel's rates call). No photos on purpose: invented pictures would be
+    misleading, so the page shows its illustrated placeholder with a "sample" note until real photos arrive."""
+    try:
+        start = date.fromisoformat(check_in)
+    except ValueError:
+        start = None
+
+    def free_until(days_before: int) -> str | None:
+        return f"{(start - timedelta(days=days_before)).isoformat()}T18:00:00" if start else None
+
+    def room(name: str, beds: list[dict], board: str, payment: str, refundable_days: int | None) -> dict:
+        cancellation = {"refundable": refundable_days is not None}
+        if refundable_days is not None and free_until(refundable_days):
+            cancellation["free_until"] = free_until(refundable_days)
+        return {"name": name, "beds": beds, "board_type": board, "payment_type": payment, "cancellation": cancellation}
+
+    double, twin, king = {"type": "double", "count": 1}, {"type": "single", "count": 2}, {"type": "king", "count": 1}
+    return [
+        {
+            "description": f"Simple, clean rooms a short walk from the centre of {city_name}. A good base when you plan to spend your days out exploring.",
+            "chain": None, "check_in_after": "14:00", "check_out_before": "11:00", "phone": "+1 555 0101",
+            "amenities": [{"type": "wifi", "description": a} if a == "Free WiFi" else {"type": None, "description": a} for a in _MOCK_AMENITIES[0]],
+            "room": room("Standard room", [double], "room_only", "pay_now", None),
+        },
+        {
+            "description": f"A well-placed, good-value hotel in central {city_name}, with breakfast every morning and a shuttle to the airport.",
+            "chain": "Sample Hotels Group", "check_in_after": "15:00", "check_out_before": "11:00", "phone": "+1 555 0102",
+            "amenities": [{"type": None, "description": a} for a in _MOCK_AMENITIES[1]],
+            "room": room("Standard twin room", [twin], "breakfast", "pay_now", 2),
+        },
+        {
+            "description": f"A polished four-star on {city_name}'s main boulevard with a rooftop pool, spa and bar, close to shopping and dining.",
+            "chain": "Sample Hotels Group", "brand": "Grand", "check_in_after": "15:00", "check_in_before": "23:00",
+            "check_out_before": "12:00", "phone": "+1 555 0103",
+            "amenities": [{"type": None, "description": a} for a in _MOCK_AMENITIES[2]],
+            "room": room("Deluxe king room", [king], "breakfast", "pay_now", 2),
+        },
+        {
+            "description": f"All-suite luxury on the {city_name} waterfront: private terraces, a spa, a private beach and a concierge who plans the days for you.",
+            "chain": "Sample Resorts", "brand": "Luxury Suites", "check_in_after": "15:00", "check_out_before": "12:00", "phone": "+1 555 0104",
+            "amenities": [{"type": None, "description": a} for a in _MOCK_AMENITIES[3]],
+            "room": room("One-bedroom suite", [king], "half_board", "pay_now", 7),
+        },
+    ]
 
 
 async def _mock_hotels(city: str, check_in: str, check_out: str) -> dict:
@@ -239,6 +345,9 @@ async def _mock_hotels(city: str, check_in: str, check_out: str) -> dict:
         else:
             hotel["latitude"] = None
             hotel["longitude"] = None
+
+    for hotel, extra in zip(hotels, _mock_details(name, check_in)):
+        hotel["detail"] = extra
 
     return {
         "note": "Sample data — configure DUFFEL_API_KEY for test-mode prices (free, see https://app.duffel.com/join).",

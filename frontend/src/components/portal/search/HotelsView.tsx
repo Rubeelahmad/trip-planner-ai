@@ -36,7 +36,7 @@ import {
   tripDate,
   writeSession,
 } from "@/components/portal/search/utils";
-import { stashSelectedHotel } from "@/components/portal/search/detailStorage";
+import { hotelDetailsPath, stashSelectedHotel } from "@/components/portal/search/detailStorage";
 import DatePicker from "@/components/portal/search/DatePicker";
 
 // --- model ---------------------------------------------------------------------------------
@@ -341,7 +341,7 @@ export default function HotelsView() {
                   label="Check-out"
                   icon={CalendarCheck}
                   error={errors.checkOut}
-                  hint={nights > 0 ? <span className="tabular-nums">{plural(nights, "night")}</span> : undefined}
+                  hint={nights > 0 ? <span className="hidden tabular-nums sm:inline">{plural(nights, "night")}</span> : undefined}
                 >
                   <DatePicker
                     {...fieldA11y(FIELD_IDS.checkOut, errors.checkOut)}
@@ -353,6 +353,8 @@ export default function HotelsView() {
                   />
                 </SearchField>
               </div>
+
+              {nights > 0 && <p className="px-1 text-xs font-medium text-muted tabular-nums sm:hidden">{plural(nights, "night")}</p>}
 
               <SearchField id={FIELD_IDS.guests} label="Guests" icon={Users} error={errors.guests}>
                 <select
@@ -420,7 +422,7 @@ export default function HotelsView() {
                 params: last.params, hotel, allHotels: last.data.options,
                 nights: last.data.nights || daysBetween(last.params.check_in, last.params.check_out),
               });
-              router.push(tenant.href("/hotels/details"));
+              router.push(tenant.href(hotelDetailsPath(last.params, hotel.hotel_id)));
             }}
           />
         ) : (

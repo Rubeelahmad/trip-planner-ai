@@ -32,7 +32,7 @@ export default function FlightSearchHistoryPanel({
   if (entries.length === 0) return null;
 
   return (
-    <div className="mt-4 rounded-2xl border border-border bg-surface p-3.5">
+    <div className="mt-4 rounded-2xl border border-border bg-surface p-3 text-foreground sm:p-3.5">
       <div className="mb-2 flex items-center justify-between">
         <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
           <Clock className="h-3.5 w-3.5" />
@@ -47,13 +47,13 @@ export default function FlightSearchHistoryPanel({
           Clear all
         </button>
       </div>
-      <ul className="flex flex-wrap gap-2">
+      <ul className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0 [&::-webkit-scrollbar]:hidden">
         {entries.map((entry) => (
-          <li key={`${entry.origin}-${entry.destination}-${entry.departure}-${entry.ret}-${entry.oneWay}-${entry.adults}-${entry.children ?? 0}-${entry.infants ?? 0}-${entry.searchedAt}`}>
+          <li className="shrink-0" key={`${entry.origin}-${entry.destination}-${entry.departure}-${entry.ret}-${entry.oneWay}-${entry.adults}-${entry.children ?? 0}-${entry.infants ?? 0}-${entry.searchedAt}`}>
             <button
               type="button"
               onClick={() => onSelect(entry)}
-              className="flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium transition hover:border-brand/40 hover:text-brand"
+              className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition hover:border-brand/40 hover:text-brand"
             >
               <span>{entry.origin}</span>
               <ArrowRight className="h-3 w-3 text-brand" aria-hidden />

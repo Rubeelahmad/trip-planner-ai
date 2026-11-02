@@ -68,7 +68,7 @@ export function Section({
   labelledBy?: string;
 }) {
   return (
-    <section id={id} aria-labelledby={labelledBy} className={clsx("scroll-mt-28 px-4 py-20 sm:px-6 sm:py-24", className)}>
+    <section id={id} aria-labelledby={labelledBy} className={clsx("scroll-mt-28 px-4 py-12 sm:px-6 sm:py-24", className)}>
       <div className="mx-auto max-w-6xl">{children}</div>
     </section>
   );
@@ -706,7 +706,7 @@ const PRODUCTION_ICONS: LucideIcon[] = [ShieldCheck, KeyRound, Lock, Plane, Cred
 export function ProductionSection() {
   const { t } = useLanguage();
   return (
-    <section id="production" aria-labelledby="production-heading" className="relative isolate scroll-mt-28 overflow-hidden bg-[#0f0824] px-4 py-20 text-white sm:px-6 sm:py-28">
+    <section id="production" aria-labelledby="production-heading" className="relative isolate scroll-mt-28 overflow-hidden bg-[#0f0824] px-4 py-14 text-white sm:px-6 sm:py-28">
       <HeroScene scene="night" shade="bottom" />
       <div className="mx-auto max-w-6xl">
         <Reveal className="mx-auto max-w-2xl text-center">
@@ -763,7 +763,7 @@ export function WhatsAppAutomationSection() {
     <section
       id="whatsapp"
       aria-labelledby="whatsapp-heading"
-      className="relative isolate scroll-mt-28 overflow-hidden bg-[#06130f] px-4 py-20 text-white sm:px-6 sm:py-28"
+      className="relative isolate scroll-mt-28 overflow-hidden bg-[#06130f] px-4 py-14 text-white sm:px-6 sm:py-28"
     >
       <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(60%_50%_at_85%_20%,rgba(37,211,102,0.22),transparent),radial-gradient(50%_50%_at_10%_90%,rgba(214,19,108,0.18),transparent)]" />
       <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 opacity-[0.07] bg-[radial-gradient(circle_at_1px_1px,#fff_1px,transparent_0)] bg-size-[24px_24px]" />
@@ -825,13 +825,13 @@ export function WhatsAppAutomationSection() {
           </Reveal>
         </div>
 
-        <ul className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <ul className="-mx-4 mt-10 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 [scrollbar-width:none] sm:mx-0 sm:mt-14 sm:grid sm:snap-none sm:grid-cols-2 sm:gap-4 sm:overflow-visible sm:px-0 sm:pb-0 lg:grid-cols-4 [&::-webkit-scrollbar]:hidden">
           {points.map((p, i) => (
             <Reveal
               as="li"
               key={p.title}
               delay={i * 80}
-              className="rounded-3xl border border-white/12 bg-white/6 p-6 backdrop-blur transition hover:border-[#25d366]/40 hover:bg-white/10"
+              className="w-[78%] shrink-0 snap-center rounded-3xl border border-white/12 bg-white/6 p-6 backdrop-blur transition hover:border-[#25d366]/40 hover:bg-white/10 sm:w-auto"
             >
               <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#25d366]/15 text-[#7ee0a8] ring-1 ring-[#25d366]/30">
                 <p.icon className="h-5 w-5" aria-hidden />

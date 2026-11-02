@@ -572,7 +572,7 @@ export function TD({ children, className }: { children?: ReactNode; className?: 
 let scrollLocks = 0;
 let scrollLockPrev = "";
 
-function lockBodyScroll(): () => void {
+export function lockBodyScroll(): () => void {
   if (scrollLocks === 0) {
     scrollLockPrev = document.body.style.overflow;
     document.body.style.overflow = "hidden";

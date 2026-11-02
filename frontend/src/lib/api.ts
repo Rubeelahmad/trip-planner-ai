@@ -102,6 +102,40 @@ export interface FlightsResult {
   offers?: FlightOffer[];
 }
 
+/** A photo of a property (Duffel Stays: accommodation.photos[]). */
+export interface HotelPhoto {
+  url: string;
+  caption?: string | null;
+}
+
+/** The room and rate facts shown on the hotel page. Duffel Stays supplies these from its rates call (not from search), so
+ * live data fills them in once Stays access is approved; sample hotels already carry them. Everything is optional. */
+export interface HotelRoomDetail {
+  name: string;
+  beds?: { type: string; count: number }[];
+  /** room_only | breakfast | half_board | full_board | all_inclusive */
+  board_type?: string | null;
+  /** pay_now | guarantee | deposit */
+  payment_type?: string | null;
+  cancellation?: { refundable: boolean; free_until?: string | null };
+}
+
+/** Page-only detail for a hotel (see app/tools/hotels.py `_detail_from_accommodation`). Never sent to the AI planner. */
+export interface HotelDetail {
+  description?: string;
+  photos?: HotelPhoto[];
+  chain?: string;
+  brand?: string;
+  check_in_after?: string;
+  check_in_before?: string;
+  check_out_before?: string;
+  phone?: string;
+  email?: string;
+  address?: { line_one?: string; city?: string; region?: string; postal_code?: string; country_code?: string };
+  amenities?: { type?: string | null; description: string }[];
+  room?: HotelRoomDetail;
+}
+
 export interface HotelOffer {
   name: string;
   hotel_id: string;
@@ -121,6 +155,7 @@ export interface HotelOffer {
    * figure the booking endpoint re-checks. Absent outside an agency context. */
   customer_price?: string | null;
   customer_currency?: string | null;
+  detail?: HotelDetail;
 }
 
 export interface FlightOfferOption extends FlightOffer {

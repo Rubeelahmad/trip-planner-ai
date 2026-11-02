@@ -166,7 +166,10 @@ export default function FlightCard({
   onViewDetails: () => void;
 }) {
   const fmtPrice = useFormatPrice();
-  const amount = toAmount(offer.price);
+  // The customer-facing total (what checkout will charge), so the list never shows a lower number than the next step.
+  const customerAmount = toAmount(offer.customer_price);
+  const amount = customerAmount ?? toAmount(offer.price);
+  const priceCurrency = customerAmount !== null ? offer.customer_currency || offer.currency : offer.currency;
   const roundTrip = offer.itineraries.length > 1;
   return (
     <article className="rounded-2xl border border-border bg-surface p-4 shadow-sm transition hover:border-brand/40 hover:shadow-md sm:p-5">
@@ -185,7 +188,7 @@ export default function FlightCard({
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 md:w-56 md:flex-col md:flex-nowrap md:items-end md:justify-center md:border-l md:border-t-0 md:pl-5 md:pt-0">
           <div className="md:text-right">
             <p className="text-2xl font-bold tracking-tight tabular-nums">
-              {amount === null ? "Price on request" : fmtPrice(amount, offer.currency)}
+              {amount === null ? "Price on request" : fmtPrice(amount, priceCurrency)}
             </p>
             <p className="text-xs text-muted">
               total · {travelersPhrase(adults, childCount, infantCount)}

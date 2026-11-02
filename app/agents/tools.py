@@ -8,7 +8,7 @@ from app.guardrails.input_guardrails import sanitize_untrusted
 from app.tools.currency import convert_currency
 from app.tools.flights import search_flights
 from app.tools.geocode import geocode_city
-from app.tools.hotels import search_hotels
+from app.tools.hotels import search_hotels, without_detail
 from app.tools.weather import get_weather_forecast
 
 
@@ -45,7 +45,7 @@ async def search_hotels_tool(
 ) -> dict:
     """Search hotel offers in a city for a given check-in/check-out date range
     (YYYY-MM-DD)."""
-    return sanitize_untrusted(await search_hotels(city, check_in, check_out, adults))
+    return sanitize_untrusted(without_detail(await search_hotels(city, check_in, check_out, adults)))
 
 
 @tool

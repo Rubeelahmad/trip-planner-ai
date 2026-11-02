@@ -22,13 +22,11 @@ import { useSite } from "@/components/portal/SiteProvider";
 import LegalBlock from "@/components/portal/site/LegalBlock";
 import { safeHref } from "@/lib/siteTheme";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
+import { PLATFORM_EMAIL, PLATFORM_PHONE } from "@/lib/platformContact";
 import type { AgencyFeatureKey } from "@/lib/b2bApi";
 
-// The platform's own public contact details. Override with
-// NEXT_PUBLIC_CONTACT_EMAIL / NEXT_PUBLIC_CONTACT_PHONE (and rebuild) once the
-// company domain mailbox exists — no code change needed.
-const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? "dev.rubeel@gmail.com";
-const CONTACT_PHONE = process.env.NEXT_PUBLIC_CONTACT_PHONE ?? "+971 5454406";
+const CONTACT_EMAIL = PLATFORM_EMAIL;
+const CONTACT_PHONE = PLATFORM_PHONE;
 
 interface FooterLink {
   label: string;

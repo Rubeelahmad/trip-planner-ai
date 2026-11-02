@@ -10,7 +10,10 @@ import { LeadStatusBadge, LEAD_STATUSES } from "@/components/dashboard/status";
 import { Button } from "@/components/ui";
 import ButtonLink from "@/components/portal/marketing/ButtonLink";
 import DemoRequestModal from "@/components/portal/marketing/DemoRequestModal";
+import AboutSection from "@/components/portal/marketing/AboutSection";
 import AudienceSection from "@/components/portal/marketing/AudienceSection";
+import ContactSection from "@/components/portal/marketing/ContactSection";
+import ExploreMore from "@/components/portal/marketing/ExploreMore";
 import Faq, { type FaqItem } from "@/components/portal/marketing/Faq";
 import {
   FeaturesSection,
@@ -56,16 +59,12 @@ function ForAgencies() {
       <ScrollProgressBar />
       <Hero trialCredits={trialCredits} />
       <StatsSection />
-      <AudienceSection />
       <SectionNav />
-      <WhatsAppAutomationSection />
-      <UseCasesSection />
-      <ProblemsSection />
-      <ProductTourSection />
+      <AboutSection />
       <HowItWorksSection trialCredits={trialCredits} />
       <FeaturesSection costs={plans.data?.credit_costs ?? null} />
-      <ProductionSection />
-      <InstallSection />
+      <WhatsAppAutomationSection />
+      <ProductTourSection />
 
       <Section id="pricing" labelledBy="pricing-heading" className="bg-surface/50">
         <SectionHeading
@@ -107,6 +106,17 @@ function ForAgencies() {
         </div>
       </Section>
 
+      <ExploreMore
+        items={[
+          { id: "audience", title: t("forAgencies.more.audience.title"), hint: t("forAgencies.more.audience.hint"), children: <AudienceSection /> },
+          { id: "use-cases", title: t("forAgencies.more.useCases.title"), hint: t("forAgencies.more.useCases.hint"), children: <UseCasesSection /> },
+          { id: "problems", title: t("forAgencies.more.problems.title"), hint: t("forAgencies.more.problems.hint"), children: <ProblemsSection /> },
+          { id: "production", title: t("forAgencies.more.production.title"), hint: t("forAgencies.more.production.hint"), children: <ProductionSection /> },
+          { id: "install", title: t("forAgencies.more.install.title"), hint: t("forAgencies.more.install.hint"), children: <InstallSection /> },
+        ]}
+      />
+
+      <ContactSection />
       <FinalCta trialCredits={trialCredits} />
     </>
   );

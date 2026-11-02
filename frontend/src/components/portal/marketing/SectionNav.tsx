@@ -7,7 +7,7 @@ import { useLanguage } from "@/lib/i18n/LanguageProvider";
 /** Section anchor ids, stable across locales — only the labels need
  * translation, so the ids live outside the component and the effect
  * below can depend on this fixed list instead of the translated array. */
-const SECTION_IDS = ["whatsapp", "use-cases", "problems", "tour", "how-it-works", "features", "production", "pricing", "faq"] as const;
+const SECTION_IDS = ["about", "how-it-works", "features", "whatsapp", "tour", "pricing", "faq", "contact"] as const;
 
 /** A quick-jump bar that sticks under the header once you've scrolled
  * past the hero — the page now has a dozen sections, so this gives a
@@ -17,15 +17,14 @@ const SECTION_IDS = ["whatsapp", "use-cases", "problems", "tour", "how-it-works"
 export default function SectionNav() {
   const { t } = useLanguage();
   const LINKS = [
-    { id: "whatsapp", label: t("forAgencies.sectionNav.whatsapp") },
-    { id: "use-cases", label: t("forAgencies.sectionNav.useCases") },
-    { id: "problems", label: t("forAgencies.sectionNav.problems") },
-    { id: "tour", label: t("forAgencies.sectionNav.tour") },
+    { id: "about", label: t("forAgencies.sectionNav.about") },
     { id: "how-it-works", label: t("forAgencies.sectionNav.howItWorks") },
     { id: "features", label: t("forAgencies.sectionNav.features") },
-    { id: "production", label: t("forAgencies.sectionNav.production") },
+    { id: "whatsapp", label: t("forAgencies.sectionNav.whatsapp") },
+    { id: "tour", label: t("forAgencies.sectionNav.tour") },
     { id: "pricing", label: t("forAgencies.sectionNav.pricing") },
     { id: "faq", label: t("forAgencies.sectionNav.faq") },
+    { id: "contact", label: t("forAgencies.sectionNav.contact") },
   ];
   const [active, setActive] = useState<string>(SECTION_IDS[0]);
 

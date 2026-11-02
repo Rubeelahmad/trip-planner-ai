@@ -60,9 +60,9 @@ export function SearchHero({
           </h1>
           {subtitle && !compact && <p className="mt-3 max-w-xl text-sm leading-relaxed text-white/80 sm:text-base">{subtitle}</p>}
           {highlights && !compact && (
-            <ul className="mt-5 flex flex-wrap gap-2 text-xs font-semibold">
+            <ul className="-mx-4 mt-5 flex gap-2 overflow-x-auto px-4 pb-1 text-xs font-semibold [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0 [&::-webkit-scrollbar]:hidden">
               {highlights.map((h) => (
-                <li key={h.label} className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 backdrop-blur">
+                <li key={h.label} className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/20 bg-white/10 px-3 py-1.5 backdrop-blur">
                   <h.icon className="h-3.5 w-3.5 text-[#ffd9a0]" aria-hidden />
                   {h.label}
                 </li>
@@ -308,8 +308,8 @@ export function FilterBar({
           </button>
         );
       })}
-      <label className="ml-auto flex items-center gap-1.5 text-xs text-muted">
-        Max price
+      <label className="flex w-full items-center gap-2 border-t border-border pt-2.5 text-xs text-muted sm:ms-auto sm:w-auto sm:border-0 sm:pt-0">
+        <span className="shrink-0">Max price</span>
         <input
           type="number"
           min={0}
@@ -317,7 +317,7 @@ export function FilterBar({
           value={maxPrice}
           onChange={(e) => onMaxPrice(e.target.value)}
           placeholder="Any"
-          className="w-24 rounded-lg border border-border bg-background px-2 py-1 text-xs text-foreground focus:border-brand focus:outline-none"
+          className="min-w-0 flex-1 rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground focus:border-brand focus:outline-none sm:w-24 sm:flex-none sm:py-1"
         />
       </label>
       {hasFilters && (

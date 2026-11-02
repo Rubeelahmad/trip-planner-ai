@@ -6,6 +6,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.types import Command
 
 from app.agents.state import AgentState
+from app.tools.hotels import hotel_for_llm
 
 _LANGUAGE_NAMES = {"en": "English", "ar": "Arabic"}
 
@@ -103,7 +104,7 @@ def _flight_hotel_data(flight: dict | None, hotel: dict | None) -> str:
     if hotel:
         lines.append(
             f"The traveler already picked this hotel — write \"Where to stay\" "
-            f"around it, not a list of alternatives: {json.dumps(hotel, default=str)}"
+            f"around it, not a list of alternatives: {json.dumps(hotel_for_llm(hotel), default=str)}"
         )
     return "\n".join(lines)
 
@@ -171,9 +172,9 @@ def _fallback_draft(state: AgentState) -> str:
     selected_hotel = state.get("selected_hotel")
     hotels = state.get("hotels_result") or {}
     if selected_hotel:
-        lines += ["", "## Where to stay", json.dumps(selected_hotel, default=str)]
+        lines += ["", "## Where to stay", json.dumps(hotel_for_llm(selected_hotel), default=str)]
     elif hotels.get("hotels"):
-        lines += ["", "## Hotels found", json.dumps(hotels["hotels"], default=str)]
+        lines += ["", "## Hotels found", json.dumps([hotel_for_llm(h) for h in hotels["hotels"]], default=str)]
     return "\n".join(lines)
 
 

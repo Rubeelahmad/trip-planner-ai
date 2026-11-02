@@ -11,6 +11,7 @@ const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 // browser would make the server and client text disagree on hydration.
 const MONTH_TITLE = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric" });
 const TRIGGER_FORMAT = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+const SHORT_FORMAT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 const DAY_LABEL = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
 
 const POPOVER_WIDTH = 304;
@@ -105,7 +106,13 @@ export default function DatePicker({
         className={clsx(BOX_CONTROL, "flex w-full cursor-pointer items-center justify-between gap-2 text-left")}
       >
         <span className={clsx("truncate", !selectedDate && "font-medium text-muted/70")}>
-          {selectedDate ? TRIGGER_FORMAT.format(selectedDate) : placeholder}
+          {selectedDate ? (
+            <>
+              {/* phones: no weekday, so two dates fit side by side without being cut off */}
+              <span className="sm:hidden">{SHORT_FORMAT.format(selectedDate)}</span>
+              <span className="hidden sm:inline">{TRIGGER_FORMAT.format(selectedDate)}</span>
+            </>
+          ) : placeholder}
         </span>
       </button>
 

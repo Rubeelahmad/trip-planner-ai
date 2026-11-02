@@ -81,19 +81,23 @@ function ItinerarySegment({ segment }: { segment: FlightItinerary["segments"][nu
           {segment.carrier_name || segment.carrier} {segment.flight_number}
           {segment.aircraft && <span className="font-normal text-muted"> · {segment.aircraft}</span>}
         </p>
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-          <span>
-            <span className="font-semibold text-foreground">{clockTime(segment.departure)}</span>{" "}
-            {countryFlag(segment.from_country) && <span aria-hidden>{countryFlag(segment.from_country)} </span>}
-            {segment.from}
-            {segment.origin_terminal && ` (Terminal ${segment.origin_terminal})`} ({shortDay(segment.departure)})
+        <div className="mt-1.5 flex flex-col gap-1 text-xs text-muted sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3">
+          <span className="flex items-baseline gap-2">
+            <span className="w-11 shrink-0 text-sm font-semibold tabular-nums text-foreground">{clockTime(segment.departure)}</span>
+            <span className="min-w-0">
+              {countryFlag(segment.from_country) && <span aria-hidden>{countryFlag(segment.from_country)} </span>}
+              {segment.from}
+              {segment.origin_terminal && ` · Terminal ${segment.origin_terminal}`} · {shortDay(segment.departure)}
+            </span>
           </span>
-          <span aria-hidden>→</span>
-          <span>
-            <span className="font-semibold text-foreground">{clockTime(segment.arrival)}</span>{" "}
-            {countryFlag(segment.to_country) && <span aria-hidden>{countryFlag(segment.to_country)} </span>}
-            {segment.to}
-            {segment.destination_terminal && ` (Terminal ${segment.destination_terminal})`} ({shortDay(segment.arrival)})
+          <span aria-hidden className="hidden sm:inline">→</span>
+          <span className="flex items-baseline gap-2">
+            <span className="w-11 shrink-0 text-sm font-semibold tabular-nums text-foreground">{clockTime(segment.arrival)}</span>
+            <span className="min-w-0">
+              {countryFlag(segment.to_country) && <span aria-hidden>{countryFlag(segment.to_country)} </span>}
+              {segment.to}
+              {segment.destination_terminal && ` · Terminal ${segment.destination_terminal}`} · {shortDay(segment.arrival)}
+            </span>
           </span>
         </div>
         {baggageLabel && (
@@ -126,7 +130,7 @@ function ItineraryAccordion({ itin, label, defaultOpen }: { itin: FlightItinerar
           <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wide text-muted">{label}</p>
             {first && last && (
-              <p className="truncate text-sm font-semibold">
+              <p className="text-sm font-semibold sm:truncate">
                 {clockTime(first.departure)} {first.from} <span className="text-muted">→</span> {clockTime(last.arrival)} {last.to}
               </p>
             )}
@@ -449,15 +453,15 @@ export function TripBanner({
     ...extra,
   ];
   return (
-    <div className="relative isolate overflow-hidden rounded-3xl bg-[#0f0824] px-6 py-7 text-white sm:px-8 sm:py-9">
+    <div className="relative isolate overflow-hidden rounded-3xl bg-[#0f0824] px-5 py-6 text-white sm:px-8 sm:py-9">
       <HeroScene scene="flight" shade="left" />
-      <h1 className="font-display flex items-center gap-3 text-3xl font-normal tracking-tight sm:text-4xl">
+      <h1 className="font-display flex min-w-0 items-center gap-2.5 text-3xl font-normal tracking-tight sm:gap-3 sm:text-4xl">
         <Plane className="h-6 w-6 shrink-0 text-[#ff9cc8]" aria-hidden />
         {origin} → {destination}
       </h1>
-      <ul className="mt-4 flex flex-wrap gap-2 text-xs font-semibold">
+      <ul className="mt-4 flex flex-wrap gap-1.5 text-[11px] font-semibold sm:gap-2 sm:text-xs">
         {chips.map((chip) => (
-          <li key={chip.label} className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 backdrop-blur">
+          <li key={chip.label} className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-2.5 py-1 backdrop-blur sm:px-3 sm:py-1.5">
             <chip.icon className="h-3.5 w-3.5 text-[#ffd9a0]" aria-hidden />
             {chip.label}
           </li>

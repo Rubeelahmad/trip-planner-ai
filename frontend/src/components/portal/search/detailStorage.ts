@@ -36,6 +36,15 @@ export interface SelectedFlightDetail {
 const HOTEL_KEY = "ptt_hotel_selected";
 const FLIGHT_KEY = "ptt_flight_selected";
 
+/** The hotel page's own URL, so it survives a reload and can be shared: the hotel id plus the search it came from (the page
+ * re-runs that search when its session hand-off is gone). */
+export function hotelDetailsPath(params: SelectedHotelDetail["params"], hotelId: string): string {
+  const qs = new URLSearchParams({
+    hotel: hotelId, city: params.city, check_in: params.check_in, check_out: params.check_out, adults: String(params.adults),
+  });
+  return `/hotels/details?${qs.toString()}`;
+}
+
 export function stashSelectedHotel(agencyKey: string | null, detail: SelectedHotelDetail): void {
   writeSession(`${HOTEL_KEY}:${agencyKey ?? "direct"}`, detail);
 }

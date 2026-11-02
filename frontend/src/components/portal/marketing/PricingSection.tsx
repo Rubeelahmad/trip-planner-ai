@@ -117,7 +117,8 @@ export default function PricingSection({
 
       <div
         className={clsx(
-          "mx-auto grid gap-6",
+          // phones: the plans sit in a swipeable row (one card is about a screen tall, three stacked is three screens)
+          "-mx-4 flex snap-x snap-mandatory gap-4 overflow-x-auto px-4 pb-4 [scrollbar-width:none] md:mx-auto md:grid md:snap-none md:gap-6 md:overflow-visible md:px-0 md:pb-0 [&::-webkit-scrollbar]:hidden",
           plans.length === 1 && "max-w-md",
           plans.length === 2 && "max-w-4xl md:grid-cols-2",
           plans.length >= 3 && "md:grid-cols-2 lg:grid-cols-3",
@@ -125,7 +126,7 @@ export default function PricingSection({
         )}
       >
         {plans.map((plan, i) => (
-          <Reveal key={plan.id} delay={i * 100} className="h-full">
+          <Reveal key={plan.id} delay={i * 100} className="h-full w-[86%] max-w-sm shrink-0 snap-center md:w-auto md:max-w-none">
             <PlanCard plan={plan} recommended={plan.id === recommended} />
           </Reveal>
         ))}

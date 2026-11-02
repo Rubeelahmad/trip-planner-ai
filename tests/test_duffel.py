@@ -248,12 +248,18 @@ async def test_search_hotels_transforms_duffel_result_shape():
     result = await search_hotels("Tokyo", "2027-01-01", "2027-01-08")
 
     hotel = result["hotels"][0]
+    detail = hotel.pop("detail")        # the page-only detail (see tests/test_hotel_detail.py), checked separately below
     assert hotel == {
         "name": "Tokyo Central", "hotel_id": "acc_123", "price": "150.00",
         "currency": "USD", "room_type": None, "rating": 4,
         "review_score": 8.7, "review_count": 1204, "address": "1 Shibuya Crossing",
         "latitude": 35.66, "longitude": 139.70, "amenities": ["Free WiFi", "Pool"],
         "photo_url": "https://example.com/photo.jpg", "search_result_id": None,
+    }
+    assert detail == {
+        "photos": [{"url": "https://example.com/photo.jpg"}],
+        "address": {"line_one": "1 Shibuya Crossing"},
+        "amenities": [{"type": None, "description": "Free WiFi"}, {"type": None, "description": "Pool"}],
     }
     assert "fixed demo" in result["note"]
 

@@ -2,8 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import clsx from "clsx";
 import {
   ArrowRight,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -12,6 +14,7 @@ import {
   Route,
   SearchX,
   ShieldCheck,
+  SlidersHorizontal,
 } from "lucide-react";
 import { publicApi, type FlightSearchResult } from "@/lib/b2bApi";
 import type { FlightOfferOption } from "@/lib/api";
@@ -379,7 +382,6 @@ export default function FlightsView() {
     <div className="flex-1">
       <SearchHero
         scene="flight"
-        compact={!!last}
         icon={Plane}
         highlights={[
           { icon: Radar, label: "Live airline fares" },
@@ -542,9 +544,27 @@ function FlightFiltersSidebar({
   onFilters: (f: FlightFilters) => void;
 }) {
   const carriers = carriersIn(options);
+  const [open, setOpen] = useState(false);
+  const active = hasActiveFilters(filters);
   return (
-    <aside className="space-y-4 lg:sticky lg:top-6 lg:self-start">
-      <Card className="space-y-5">
+    <aside className="min-w-0 space-y-3 lg:sticky lg:top-6 lg:self-start">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3 text-start shadow-sm lg:hidden"
+      >
+        <span className="flex min-w-0 items-center gap-2 text-sm font-bold">
+          <SlidersHorizontal className="h-4 w-4 shrink-0 text-brand" aria-hidden />
+          <span className="truncate">Sort &amp; filter</span>
+          {active && <span className="rounded-full bg-brand px-2 py-0.5 text-[10px] font-bold text-white">On</span>}
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted">
+          {SORT_OPTIONS.find((o) => o.value === sort)?.label}
+          <ChevronDown className={clsx("h-4 w-4 transition", open && "rotate-180")} aria-hidden />
+        </span>
+      </button>
+      <Card className={clsx("space-y-5", !open && "hidden lg:block")}>
         <div>
           <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-muted">Sort by</h3>
           <RadioGroup name="flight-sort" value={sort} onChange={onSort} options={SORT_OPTIONS} />
@@ -733,10 +753,10 @@ function FlightResults({
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
       <FlightFiltersSidebar options={data.options} sort={sort} onSort={onSort} filters={filters} onFilters={onFilters} />
 
-      <div className="space-y-4">
+      <div className="min-w-0 space-y-4">
         <ResultsHeader
           title={title}
           summary={
