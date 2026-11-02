@@ -112,3 +112,62 @@ def test_a_start_date_alone_is_not_enough_in_strict_mode():
 def test_no_destination_is_never_assumed():
     assert TripDetails().missing_required_fields(strict=True)[0] == "destination"
     assert TripDetails().missing_required_fields()[0] == "destination"
+
+
+# ---- grounding: the planner must never invent a destination or dates the traveler did not give ----
+from app.agents.extractor import ExtractedTripDetails, _ground_extraction  # noqa: E402
+
+
+def _ground(text, **fields):
+    return _ground_extraction(ExtractedTripDetails(**fields), text)
+
+
+@pytest.mark.parametrize("text,quote", [
+    ("I want to plan a honeymoon trip", "honeymoon"),          # a style, not a place
+    ("Plan a family holiday for us", "family holiday"),
+    ("I'd like a luxury adventure", None),                      # no quote and the place appears nowhere in their words
+])
+def test_a_trip_style_alone_never_becomes_a_destination_or_dates(text, quote):
+    out, dropped = _ground(text, destination="Maldives", destination_quote=quote, duration_days=7, start_date="2027-02-01")
+    assert out.destination is None
+    assert out.duration_days is None and out.start_date is None
+    assert len(dropped) == 2
+
+
+def test_a_named_city_and_stated_length_are_kept():
+    out, dropped = _ground("5 days in Lisbon in May for two", destination="Lisbon, Portugal", destination_quote="Lisbon", duration_days=5)
+    assert out.destination == "Lisbon, Portugal" and out.duration_days == 5 and dropped == []
+
+
+def test_lower_case_names_and_accents_still_match():
+    assert _ground("plan paris for a week", destination="Paris", duration_days=7)[0].destination == "Paris"
+    assert _ground("weekend in sao paulo", destination="São Paulo, Brazil", destination_quote="sao paulo")[0].destination == "São Paulo, Brazil"
+
+
+def test_a_typed_city_may_be_reported_as_its_country_but_a_lower_case_one_may_not():
+    assert _ground("Tokyo, for a week", destination="Japan", destination_quote="Tokyo", duration_days=7)[0].destination == "Japan"
+    assert _ground("tokyo please for 7 days", destination="Japan", destination_quote="tokyo", duration_days=7)[0].destination is None
+
+
+def test_a_made_up_quote_is_rejected():
+    out, _ = _ground("I want a beach holiday", destination="Bali", destination_quote="Bali", duration_days=None)
+    assert out.destination is None                                # "Bali" is not in what the traveler wrote
+
+
+def test_arabic_names_are_grounded_by_their_quote_and_arabic_style_words_are_not_places():
+    kept, dropped = _ground("أريد رحلة إلى اليابان لمدة 7 أيام", destination="Japan", destination_quote="اليابان", duration_days=7)
+    assert kept.destination == "Japan" and kept.duration_days == 7 and dropped == []
+    out, _ = _ground("أريد التخطيط لشهر عسل", destination="Maldives", destination_quote="شهر عسل", duration_days=7)
+    assert out.destination is None and out.duration_days is None
+
+
+@pytest.mark.parametrize("text", ["for 10 days", "next weekend", "in March", "عشرة ايام", "من 5 يناير", "around Christmas", "two weeks", "leaving 12/03", "on the 5th", "in 2027", "7-day trip"])
+def test_date_like_words_allow_dates(text):
+    out, _ = _ground(text, destination=None, duration_days=7)
+    assert out.duration_days == 7
+
+
+@pytest.mark.parametrize("text", ["plan a trip to Rome", "a luxury family holiday", "somewhere warm", "Plan a luxury trip with 5-star hotels", "a honeymoon for 2"])
+def test_without_any_date_like_word_dates_are_dropped(text):
+    out, dropped = _ground(text, destination=None, duration_days=7, end_date="2027-03-08")
+    assert out.duration_days is None and out.end_date is None and dropped == ["dates/trip length"]

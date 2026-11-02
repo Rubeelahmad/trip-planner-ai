@@ -83,6 +83,14 @@ export default function ChatWindow({
   const [pendingInterrupt, setPendingInterrupt] = useState<InterruptPayload | null>(null);
   const [latestData, setLatestData] = useState<TripData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The message box's seed. Example chips put their text here for the traveler to edit (city, dates) instead of sending it:
+  // bumping the key remounts the input with the new text.
+  const [draft, setDraft] = useState(initialDraft ?? "");
+  const [draftKey, setDraftKey] = useState(0);
+  function fillDraft(text: string) {
+    setDraft(text);
+    setDraftKey((k) => k + 1);
+  }
   const scrollRef = useRef<HTMLDivElement>(null);
   const approvalAnchorRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -455,7 +463,7 @@ export default function ChatWindow({
               ].map((c) => (
                 <button
                   key={c.text}
-                  onClick={() => handleSend(c.text)}
+                  onClick={() => fillDraft(c.text)}
                   className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 px-4 py-2 text-xs font-medium backdrop-blur transition hover:bg-white hover:text-[#1a1424]"
                 >
                   <c.icon className="h-3.5 w-3.5 text-[#ffd9a0]" aria-hidden />
@@ -566,8 +574,9 @@ export default function ChatWindow({
 
       <div className="border-t border-white/15 bg-[#0f0824]/45 p-3 backdrop-blur-md sm:p-4">
         <ChatInput
+          key={draftKey}
           onSend={handleSend}
-          initialValue={initialDraft}
+          initialValue={draft}
           disabled={sending || !!pendingInterrupt}
           placeholder={pendingInterrupt ? t("chat.answerToContinue") : t("chat.placeholder")}
         />

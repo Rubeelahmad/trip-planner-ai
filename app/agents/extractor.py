@@ -3,6 +3,7 @@
 turns in this thread."""
 import logging
 import re
+import unicodedata
 from datetime import datetime, timezone
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -45,6 +46,11 @@ class ExtractedTripDetails(BaseModel):
 
     origin: str | None = None
     destination: str | None = None
+    destination_quote: str | None = Field(
+        None,
+        description="The exact words, copied verbatim from the TRAVELER's own messages, that name the destination place. "
+        "null unless the traveler named a place (a trip style such as 'honeymoon' is not a place).",
+    )
     start_date: str | None = None
     end_date: str | None = None
     duration_days: int | None = None
@@ -57,10 +63,96 @@ class ExtractedTripDetails(BaseModel):
 def _merge(prior: TripDetails, extracted: ExtractedTripDetails) -> TripDetails:
     merged = prior.model_copy()
     for field in ExtractedTripDetails.model_fields:
+        if field not in TripDetails.model_fields:
+            continue                      # extraction-only helper fields (destination_quote)
         new_value = getattr(extracted, field)
         if new_value is not None and new_value != "":
             setattr(merged, field, new_value)
     return merged
+
+
+# --- grounding: the model may only use what the traveler actually said ----------------------------------
+# A small model asked for "the trip details" will happily fill a destination from a style word ("honeymoon" -> Maldives) or
+# invent a trip length. These checks run in code, after the model, so a hallucinated place or date can never reach the
+# searches: the destination must be quoted from the traveler's own words, and dates need a date-like word to exist at all.
+
+_COMBINING = re.compile("[̀-ًͯ-ٰٟ]")      # Latin accents and Arabic diacritics
+_LATIN_LETTER = re.compile(r"[a-z]")
+_ARABIC_LETTER = re.compile("[؀-ۿ]")
+_NOT_A_PLACE = {
+    # trip styles, occasions and filler: never a destination on their own
+    "honeymoon", "family", "corporate", "group", "solo", "friends", "luxury", "adventure", "beach", "city", "trip", "holiday",
+    "holidays", "vacation", "getaway", "retreat", "tour", "travel", "somewhere", "anywhere", "abroad", "weekend", "romantic",
+    "budget", "backpacking", "a", "an", "the", "for", "to", "in", "of", "my", "our", "plan", "me", "us",
+    "شهر", "عسل", "عائلية", "عائلة", "رحلة", "اجازة", "إجازة", "عطلة", "مغامرات", "فاخرة", "مكان", "اي", "أي",
+}
+_DATE_CUE = re.compile(
+    # real date shapes only: a bare digit ("5-star", "for 2") is not a date. Unit words ("7-day", "two weeks") are matched below.
+    r"\b\d{1,2}\s*[/.\-]\s*\d{1,2}\b|\b\d{1,2}(?:st|nd|rd|th)\b|\b(?:19|20)\d{2}\b|[٠-٩]{1,2}\s*[/.\-]\s*[٠-٩]{1,2}"
+    r"|\b(?:january|february|march|april|may|june|july|august|september|october|november|december"
+    r"|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec"
+    r"|monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+    r"|day|days|night|nights|week|weeks|weekend|weekends|month|months|year|tomorrow|tonight|today|next"
+    r"|christmas|easter|ramadan|eid|summer|winter|spring|autumn|fall)\b"
+    r"|يوم|أيام|ايام|ليلة|ليالي|ليال|أسبوع|اسبوع|الأسبوع|شهر(?!\s*عسل)|غدا|غدًا|بكرة|اليوم|رمضان|عيد|صيف|شتاء|ربيع|خريف"
+    r"|يناير|فبراير|مارس|أبريل|ابريل|مايو|يونيو|يوليو|أغسطس|اغسطس|سبتمبر|أكتوبر|اكتوبر|نوفمبر|ديسمبر",
+    re.I,
+)
+
+
+def _norm(text: str) -> str:
+    """Case-folded, accent- and punctuation-free text, so "São Paulo" matches "sao paulo" and Arabic diacritics never matter."""
+    text = _COMBINING.sub("", unicodedata.normalize("NFKD", text.casefold()))
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", text)).strip()
+
+
+def _tokens(norm: str) -> list[str]:
+    return [t for t in norm.split() if len(t) >= 3]
+
+
+def _is_latin(norm: str) -> bool:
+    return bool(_LATIN_LETTER.search(norm)) and not _ARABIC_LETTER.search(norm)
+
+
+def _typed_as_proper_noun(quote: str | None, human_text: str) -> bool:
+    """True when the traveler wrote the quoted name capitalised ("Tokyo"), as opposed to a lower-case common word."""
+    wanted = (quote or "").strip()
+    match = re.search(re.escape(wanted), human_text, re.I) if wanted else None
+    return bool(match and match.group(0)[:1].isupper())
+
+
+def _grounded_destination(destination: str | None, quote: str | None, human_text: str) -> bool:
+    """True only when `destination` is something the traveler actually wrote. The model must quote the traveler's words naming
+    it; the quote must be present in what they wrote and be more than a trip-style word. With no quote, the destination itself
+    must appear in their words (it cannot, for a translated Arabic place name, so Arabic needs the quote)."""
+    if not destination or not destination.strip():
+        return False
+    text = _norm(human_text)
+    q = _norm(quote or "")
+    if q:
+        if q not in text or all(t in _NOT_A_PLACE for t in q.split()):
+            return False
+        d = _norm(destination)
+        if _is_latin(q) and _is_latin(d):
+            # The reported destination must be, or contain, what they quoted ("Tokyo" -> "Tokyo, Japan"). A model that turns
+            # the quoted city into its country is still fine when the traveler typed the name as a proper noun ("Tokyo").
+            return any(t in q for t in _tokens(d)) or any(t in d for t in _tokens(q)) or _typed_as_proper_noun(quote, human_text)
+        return True
+    return any(t in text for t in _tokens(_norm(destination)))
+
+
+def _ground_extraction(extracted: ExtractedTripDetails, human_text: str) -> tuple[ExtractedTripDetails, list[str]]:
+    """The extraction with anything the traveler did not actually say removed, plus what was removed (for the log)."""
+    out = extracted.model_copy()
+    dropped: list[str] = []
+    if out.destination and not _grounded_destination(out.destination, out.destination_quote, human_text):
+        dropped.append(f"destination={out.destination!r}")
+        out.destination = None
+    out.destination_quote = None
+    if (out.start_date or out.end_date or out.duration_days) and not _DATE_CUE.search(human_text):
+        dropped.append("dates/trip length")
+        out.start_date = out.end_date = out.duration_days = None
+    return out, dropped
 
 
 def _destination_changed(prior: TripDetails, merged: TripDetails) -> bool:
@@ -213,6 +305,9 @@ async def extract_details(state: AgentState) -> Command:
         logger.exception("trip-detail extraction failed after retry, treating as nothing extracted")
         extracted = ExtractedTripDetails()
 
+    extracted, dropped = _ground_extraction(extracted, _all_human_text(state["messages"]))
+    if dropped:
+        logger.info("extractor ignored details the traveler never gave: %s", ", ".join(dropped))
     merged = _merge(prior, extracted)
 
     if extracted.origin:

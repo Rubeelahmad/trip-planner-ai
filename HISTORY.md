@@ -18,6 +18,12 @@ A refund for a flight paid through Paddle (before travel moved to the provider a
 
 ---
 
+## 2026-11-02 — The planner no longer picks the destination or dates for the traveler
+
+Reported: choosing an option in the trip planner window skipped the questions and planned a trip to a city the user never picked, so itineraries failed. Cause: every trip-style tile (and the agency planner's use-case tiles) sent a complete request with a destination, length and head-count already decided (Honeymoon: "7-night honeymoon for 2 in the Maldives", Family: Dubai, Corporate: Istanbul, Luxury: Paris...), and the extraction model also tends to fill gaps from style words. Fixed at both ends: the tiles now send style-only requests (no city, dates or invented numbers) so the planner asks where and when; the example chips fill the message box for editing instead of sending; and the extractor now overrules the model in code, keeping a destination only when it is quoted from the traveler's own words and dates only when the traveler gave one (logged when it drops something). Checked with the real model: the three tiles tried (Honeymoon, Luxury, Adventure) each ask for destination and dates, and a complete request, in English or Arabic, still goes straight through. Four existing graph tests had a fake model "extracting" dates the message never contained and were corrected to say them. The WhatsApp flow already behaved this way.
+
+---
+
 ## 2026-11-02 — Phone layouts, real hotel pages, a shorter agencies page with About and Contact
 
 **Flights (phone):** the results grid had no explicit column, so wide content stretched the page past the screen (cards were cut at the right edge); fixed with `grid-cols-1` and `min-w-0`. The hero banner no longer shrinks after a search (it kept its full size before, but `compact` made it a thin strip beside a large form), the filters collapse behind a "Sort & filter" bar, past searches were unreadable (white text on a light chip) and now scroll in one row, the fare page's route chips and segment lines were tidied. Cards on the list pages showed the supplier price while the next step showed the customer price (a visible jump, e.g. $79 then $81.37); they now show the customer price too.

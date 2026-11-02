@@ -73,9 +73,10 @@ async def test_explicit_no_flights_request_never_runs_flights_agent(compiled_gra
     forced through a flight search (a hotels-only mention alone no longer
     narrows the trip — see extractor._domain_scope — but an explicit
     opt-out still does)."""
+    StructuredFake.trip_details_override = {"destination": "Rome", "duration_days": 3, "adults": 1}
     config = {"configurable": {"thread_id": "t-hotels-only"}}
     seed = new_state("t-hotels-only")
-    seed["messages"] = [HumanMessage(content="find me hotels in rome, no flights needed")]
+    seed["messages"] = [HumanMessage(content="find me hotels in rome for 3 days, no flights needed")]
     seed["trip_search_id"] = 1
 
     steps = []
@@ -128,7 +129,7 @@ async def test_destination_pivot_resets_domain_scope_not_just_gathered_data(comp
     StructuredFake.trip_details_override = {"destination": "Rome", "duration_days": 3, "adults": 1}
     config = {"configurable": {"thread_id": "t-pivot-scope"}}
     seed = new_state("t-pivot-scope")
-    seed["messages"] = [HumanMessage(content="find me hotels in rome, no flights needed")]
+    seed["messages"] = [HumanMessage(content="find me hotels in rome for 3 days, no flights needed")]
     seed["trip_search_id"] = 1
 
     steps = []
@@ -139,7 +140,7 @@ async def test_destination_pivot_resets_domain_scope_not_just_gathered_data(comp
 
     StructuredFake.trip_details_override = {"destination": "Muscat, Oman", "duration_days": 4, "adults": 1}
     continuation_input = {
-        "messages": [HumanMessage(content="Plan a trip to Muscat, Oman")],
+        "messages": [HumanMessage(content="Plan a 4-day trip to Muscat, Oman")],
         "trip_search_id": 2,
         "final_response": None,
         "supervisor_hops": 0,
@@ -176,7 +177,7 @@ async def test_revise_adding_flight_to_hotels_only_trip_does_not_lock_hotels_out
     StructuredFake.trip_details_override = {"destination": "Rome", "duration_days": 3, "adults": 1}
     config = {"configurable": {"thread_id": "t-revise-add-flight"}}
     seed = new_state("t-revise-add-flight")
-    seed["messages"] = [HumanMessage(content="find me hotels in rome, no flights needed")]
+    seed["messages"] = [HumanMessage(content="find me hotels in rome for 3 days, no flights needed")]
     seed["trip_search_id"] = 1
     async for _ in compiled_graph.astream(seed, config=config, stream_mode="updates"):
         pass
@@ -334,7 +335,8 @@ async def test_clarify_answer_resumes_into_extraction(compiled_graph):
         pass
 
     # Now let the (fake) extractor "understand" the follow-up answer.
-    StructuredFake.trip_details_override = {"destination": "Japan", "duration_days": 7, "adults": 1}
+    # A model may report the country for a typed city; the quote proves the traveler named a place.
+    StructuredFake.trip_details_override = {"destination": "Japan", "destination_quote": "Tokyo", "duration_days": 7, "adults": 1}
     async for _ in compiled_graph.astream(
         Command(resume={"answer": "Tokyo, for a week"}), config=config, stream_mode="updates"
     ):
@@ -865,3 +867,22 @@ async def test_approval_reselect_rejects_out_of_range_index(compiled_graph):
     assert snapshot2.interrupts[0].value["type"] == "approval"
     assert snapshot2.interrupts[0].value.get("error")
     assert snapshot2.values["selected_hotel"] == original_hotel
+
+@pytest.mark.asyncio
+async def test_a_trip_style_alone_asks_for_destination_and_dates_instead_of_inventing_them(compiled_graph):
+    """The bug this guards: tapping a trip-style tile ("Honeymoon") planned a trip to a city the traveler never chose. A model
+    that "understands" Maldives and 7 days from a message naming only a style must be overruled: the planner asks."""
+    StructuredFake.trip_details_override = {"destination": "Maldives", "destination_quote": "honeymoon", "duration_days": 7, "adults": 2}
+    config = {"configurable": {"thread_id": "t-style-only"}}
+    seed = new_state("t-style-only")
+    seed["messages"] = [HumanMessage(content="I want to plan a honeymoon trip")]
+    seed["trip_search_id"] = 1
+    steps = []
+    async for event in compiled_graph.astream(seed, config=config, stream_mode="updates"):
+        steps.extend(event.keys())
+
+    snapshot = await compiled_graph.aget_state(config)
+    assert snapshot.next == ("clarify",)
+    assert snapshot.values["trip_request"]["destination"] is None
+    assert set(snapshot.values["missing_fields"]) == {"destination", "travel dates or trip length"}
+    assert "flights_agent" not in steps and "hotels_agent" not in steps and "itinerary_agent" not in steps
