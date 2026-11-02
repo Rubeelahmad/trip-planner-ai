@@ -55,10 +55,9 @@ export default function AgencyApprovalCard({
   const { data } = interrupt;
 
   const destination = interrupt.trip_request.destination;
-  const totalPrice =
-    data?.selected_flight && data?.selected_hotel
-      ? (Number(data.selected_flight.price) || 0) + (Number(data.selected_hotel.price) || 0)
-      : null;
+  // Only what is selected counts: a skipped flight or hotel adds nothing, and with neither selected there is no estimate.
+  const pickedItems = [data?.selected_flight, data?.selected_hotel].filter(Boolean);
+  const totalPrice = pickedItems.length > 0 ? pickedItems.reduce((sum, item) => sum + (Number(item?.price) || 0), 0) : null;
   const currency = data?.selected_flight?.currency || data?.selected_hotel?.currency || "";
 
   function submitRevision(e: React.FormEvent) {

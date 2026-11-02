@@ -245,6 +245,12 @@ _ITINERARY_REVIEW_ROWS = [
     ("new_trip", "Plan another trip", "Start a fresh plan"),
     ("not_interested", "Not interested", "No thanks, maybe another time"),
 ]
+def _has_bookable_selection(data: dict) -> bool:
+    """True when the traveler picked a flight and/or a hotel. A skipped one is simply not part of the booking, so one pick is
+    enough to offer booking (it used to need both, leaving a flight-only or hotel-only plan with no way to book)."""
+    return bool(data.get("selected_flight") or data.get("selected_hotel"))
+
+
 _BOOKING_OFFER_PROMPT = "Ready to lock this in?"
 _BOOKING_OFFER_BUTTONS = [
     ("book_now", "Book now"),
@@ -1215,14 +1221,15 @@ async def _run_ai_and_reply(
 
     reply = reply_text_from_turn_result(result, continue_url)
 
-    # A "completed" (non-interrupted) turn with both a selected flight and
-    # hotel only happens right after the traveler approves the itinerary
+    # A "completed" (non-interrupted) turn with a selected flight and/or hotel
+    # (a skipped one is simply not part of the booking) only happens right
+    # after the traveler approves the itinerary
     # (see approval.py) — the itinerary was already sent as a PDF link at
     # the approval step above, so this confirmation is short on purpose
     # rather than re-dumping the same day-by-day plan as text again.
     data = result.get("data") or {}
     if (
-        result.get("status") == "completed" and data.get("selected_flight") and data.get("selected_hotel")
+        result.get("status") == "completed" and _has_bookable_selection(data)
         and conversation["lead_id"]
     ):
         lead = await repo.get_agency_lead(agency_id, conversation["lead_id"])
@@ -1316,7 +1323,8 @@ async def _build_approval_reply(conversation: dict, agency: dict | None, payload
     if ref:
         lines.append(f"Trip reference: *{ref}* (keep this to find your trip later)")
     if attached:
-        lines.append("I've attached your itinerary PDF above with your flight, hotel and day-by-day plan.")
+        chosen = " and ".join(name for name, present in (("flight", flight), ("hotel", hotel)) if present)
+        lines.append(f"I've attached your itinerary PDF above with {'your ' + chosen + ' and ' if chosen else ''}your day-by-day plan.")
     if storage.is_publicly_reachable(url):
         lines.append(f"You can also open it here:\n{url}")
     elif not attached:

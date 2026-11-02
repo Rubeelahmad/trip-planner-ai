@@ -19,6 +19,7 @@ import LeadCaptureModal from "@/components/chat/LeadCaptureModal";
 import { useTenant } from "@/components/portal/TenantProvider";
 import { useFormatPrice } from "@/lib/useFormatPrice";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
+import TripCostSummary from "@/components/chat/TripCostSummary";
 import { getStoredLeadInfo, hasCompleteLeadInfo, setStoredLeadInfo, type LeadInfo } from "@/lib/leadInfo";
 
 export type ApprovalDecision =
@@ -63,11 +64,6 @@ export default function ApprovalCard({
   const fmtPrice = useFormatPrice();
 
   const destination = interrupt.trip_request.destination;
-  const totalPrice =
-    data?.selected_flight && data?.selected_hotel
-      ? (Number(data.selected_flight.price) || 0) + (Number(data.selected_hotel.price) || 0)
-      : null;
-  const currency = data?.selected_flight?.currency || data?.selected_hotel?.currency || "";
 
   // This trip was scoped to just one domain from how it was first asked
   // for (see extractor.py's wants_flights/wants_hotels) — offer to widen
@@ -249,11 +245,15 @@ export default function ApprovalCard({
               : `${interrupt.trip_request.duration_days} ${
                   interrupt.trip_request.duration_days === 1 ? t("approval.daySingular") : t("approval.dayPlural")
                 }`}
-            {totalPrice != null && (
-              <span className="font-medium text-foreground">· {fmtPrice(totalPrice, currency || "USD")}</span>
-            )}
           </p>
         )}
+
+        <TripCostSummary
+          flight={data?.selected_flight}
+          hotel={data?.selected_hotel}
+          wantsFlights={interrupt.trip_request.wants_flights}
+          wantsHotels={interrupt.trip_request.wants_hotels}
+        />
 
         {missingDomain && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-brand/30 bg-surface px-3 py-2 text-xs">

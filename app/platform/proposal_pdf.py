@@ -351,6 +351,15 @@ def _make_page_painter(
     return _paint
 
 
+def hero_price_parts(proposal: dict) -> tuple[str, str]:
+    """(price, label) for the hero badge. The total covers only what is in the plan, and the label names exactly those items
+    ("Total - flight", "Total - flight + hotel"); with neither a flight nor a hotel there is nothing to total, so both are empty."""
+    included = [name for name in ("flight", "hotel") if proposal.get(name)]
+    if not included:
+        return "", ""
+    return f"{proposal.get('currency', '')} {proposal.get('total_price', 0):,.2f}", "Total - " + " + ".join(included)
+
+
 def build_proposal_pdf(
     *, agency: dict, destination: str, proposal: dict, logo_bytes: bytes | None = None,
 ) -> bytes:
@@ -404,11 +413,17 @@ def build_proposal_pdf(
     # with more than ~3 digits ("2,499.99") wrapped onto a second line
     # within this column's width and visually overlapped the label
     # beneath it; 14.5 comfortably fits a realistic price on one line.
+    # The total covers only what is in the plan: a skipped flight or hotel adds nothing and is not named in the label. With
+    # neither picked there is no price to show at all.
+    price_text, label_text = hero_price_parts(proposal)
     hero_price = Paragraph(
-        f"{_escape(proposal.get('currency', ''))} {proposal.get('total_price', 0):,.2f}",
+        _escape(price_text),
         ParagraphStyle("HeroPrice", parent=styles["price_tag"], fontSize=14.5, textColor=colors.white, alignment=TA_CENTER),
     )
-    hero_price_label = Paragraph("Total - flight + hotel", ParagraphStyle("HeroPriceLabel", parent=styles["price_label"], textColor=colors.white, alignment=TA_CENTER))
+    hero_price_label = Paragraph(
+        _escape(label_text),
+        ParagraphStyle("HeroPriceLabel", parent=styles["price_label"], textColor=colors.white, alignment=TA_CENTER),
+    )
 
     hero_table = Table(
         [[[hero_kicker, hero_title], [hero_price, Spacer(1, 5), hero_price_label]]],

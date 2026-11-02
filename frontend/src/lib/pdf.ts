@@ -413,11 +413,10 @@ export function buildTripPdf({
   pdf.y = bandHeight + 26;
 
   // --- Flights ----------------------------------------------------------
-  const offers = data?.selected_flight
-    ? [data.selected_flight]
-    : data?.flights?.offers ?? data?.flights?.mock?.offers ?? [];
+  // Only the flight the traveler picked: a skipped flight must not reappear here as a list of options with prices.
+  const offers = data?.selected_flight ? [data.selected_flight] : [];
   if (offers.length > 0) {
-    pdf.sectionHeader(data?.selected_flight ? "Your flight" : "Flights", "flight");
+    pdf.sectionHeader("Your flight", "flight");
     pdf.withAccentBar(BRAND, () => {
       offers.slice(0, 6).forEach((offer) => {
         const labels = pickLabels(offer);
@@ -449,9 +448,10 @@ export function buildTripPdf({
   }
 
   // --- Hotels -------------------------------------------------------------
-  const hotels = data?.selected_hotel ? [data.selected_hotel] : data?.hotels?.hotels ?? data?.hotels?.mock?.hotels ?? [];
+  // Only the hotel the traveler picked (see the flights note above).
+  const hotels = data?.selected_hotel ? [data.selected_hotel] : [];
   if (hotels.length > 0) {
-    pdf.sectionHeader(data?.selected_hotel ? "Your hotel" : "Hotels", "hotel");
+    pdf.sectionHeader("Your hotel", "hotel");
     pdf.withAccentBar(BRAND, () => {
       hotels.slice(0, 8).forEach((hotel) => {
         const labels = pickLabels(hotel);

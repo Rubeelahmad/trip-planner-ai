@@ -45,10 +45,7 @@ inviting the user to correct it.
 ...), each followed by a short paragraph or a few `- ` bullet points \
 describing that day, weather-appropriate (use the real forecast where \
 available, otherwise general seasonal advice).
-{flight_hotel_sections}- A `## Budget` section with a rough total based on whichever of the \
-selected flight/hotel prices are available, converted to the traveler's \
-home currency if that data is present.
-
+{flight_hotel_sections}{budget_section}
 Hard rules:
 - Every day gets its OWN `## Day N: ...` heading — never combine multiple \
 days into a single table, list, or paragraph block.
@@ -124,16 +121,30 @@ def _flight_hotel_sections(flight: dict | None, hotel: dict | None) -> str:
     return ("\n".join(lines) + "\n") if lines else ""
 
 
+def _budget_section(flight: dict | None, hotel: dict | None) -> str:
+    """The cost the traveler will see is only for what they actually picked. A skipped flight or hotel adds nothing: no line,
+    no estimate, no "not included" arithmetic. With nothing picked there is no cost to show, so no Budget section at all."""
+    chosen = [name for name, present in (("flight", flight), ("hotel", hotel)) if present]
+    if not chosen:
+        return ""
+    what = " and ".join(chosen)
+    return (
+        f"- A `## Budget` section that totals ONLY the traveler's selected {what}: one line per selected item with its real "
+        "price from the data above, then the total, in the currency of that data. Do not estimate, add or mention a cost "
+        "for anything that is not selected (no other flights, hotels, transport, food or activities).\n"
+    )
+
+
 def _flight_hotel_rule(flight: dict | None, hotel: dict | None) -> str:
     missing = [name for name, present in (("flight", flight), ("hotel", hotel)) if not present]
     if not missing:
         return ""
     which = " or ".join(missing)
-    them = "it" if len(missing) == 1 else "them"
+    them, their = ("it", "its") if len(missing) == 1 else ("them", "their")
     return (
-        f"- This trip has no {which} selected — never write a \"Getting there\"/"
-        f"\"Where to stay\" section, or any sentence claiming no {which} was "
-        f"found or provided; simply don't mention {them} at all.\n"
+        f"- This trip has no {which} selected (the traveler skipped {them} or does not need {them}) — never write a "
+        f"\"Getting there\"/\"Where to stay\" section for {them}, never mention {them} or {their} price or any cost for "
+        f"{them}, and never write a sentence claiming no {which} was found or provided; simply leave {them} out.\n"
     )
 
 
@@ -163,18 +174,13 @@ def _fallback_draft(state: AgentState) -> str:
     weather = state.get("weather_result") or {}
     if weather.get("days"):
         lines += ["", "## Weather", json.dumps(weather["days"], default=str)]
+    # Only what the traveler picked: a skipped flight or hotel must not reappear here (with its price) as "found" options.
     selected_flight = state.get("selected_flight")
-    flights = state.get("flights_result") or {}
     if selected_flight:
         lines += ["", "## Getting there", json.dumps(selected_flight, default=str)]
-    elif flights.get("offers"):
-        lines += ["", "## Flights found", json.dumps(flights["offers"], default=str)]
     selected_hotel = state.get("selected_hotel")
-    hotels = state.get("hotels_result") or {}
     if selected_hotel:
         lines += ["", "## Where to stay", json.dumps(hotel_for_llm(selected_hotel), default=str)]
-    elif hotels.get("hotels"):
-        lines += ["", "## Hotels found", json.dumps([hotel_for_llm(h) for h in hotels["hotels"]], default=str)]
     return "\n".join(lines)
 
 
@@ -201,6 +207,7 @@ async def draft_itinerary_text(
         flight_hotel_data=_flight_hotel_data(flight, hotel),
         flight_hotel_sections=_flight_hotel_sections(flight, hotel),
         flight_hotel_rule=_flight_hotel_rule(flight, hotel),
+        budget_section=_budget_section(flight, hotel),
         revision_note=revision_note,
         guardrail_note=guardrail_note,
     )
@@ -232,8 +239,10 @@ async def itinerary_agent(state: AgentState) -> Command:
         else ""
     )
 
-    flight = state.get("selected_flight") or state.get("flights_result") or None
-    hotel = state.get("selected_hotel") or state.get("hotels_result") or None
+    # Only what the traveler picked. Falling back to the whole search result meant a SKIPPED flight or hotel was still written
+    # into the itinerary (and its price into the Budget) as if chosen.
+    flight = state.get("selected_flight") or None
+    hotel = state.get("selected_hotel") or None
 
     try:
         draft = await draft_itinerary_text(
