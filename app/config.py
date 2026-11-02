@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     # follow the environment (on in development, off in production); set
     # explicitly to override either way.
     legacy_tools_enabled: bool | None = None
+    # The interactive API documentation (/docs, /redoc, /openapi.json) lists every endpoint and field, so it is only served in
+    # local development. None = follow the environment (development only); never allowed on in production. Staff fetch the
+    # schema, signed in as Super Admin, from GET /api/admin/openapi.json instead.
+    api_docs_enabled: bool | None = None
     # Only honour X-Forwarded-For when this app really sits behind a
     # reverse proxy you control — otherwise any client can spoof its IP
     # and walk around every rate limit.
@@ -494,7 +498,13 @@ class Settings(BaseSettings):
     def legacy_tools_active(self) -> bool:
         if self.legacy_tools_enabled is not None:
             return self.legacy_tools_enabled
-        return self.environment != "production"
+        return self.environment == "development"
+
+    @property
+    def api_docs_active(self) -> bool:
+        if self.api_docs_enabled is not None:
+            return self.api_docs_enabled
+        return self.environment == "development"
 
     @property
     def trusted_hosts_list(self) -> list[str]:
@@ -503,6 +513,13 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_allow_origins.split(",") if o.strip()]
+
+    @model_validator(mode="after")
+    def _api_docs_stay_private(self):
+        if self.environment == "production" and self.api_docs_enabled:
+            raise ValueError("API_DOCS_ENABLED cannot be true in production: /docs and /openapi.json would be public. "
+                             "Use GET /api/admin/openapi.json (Super Admin sign-in) instead.")
+        return self
 
     @model_validator(mode="after")
     def _travel_provider_is_safe(self):

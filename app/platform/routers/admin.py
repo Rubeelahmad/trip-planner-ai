@@ -7,8 +7,8 @@ import logging
 from typing import Literal
 
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.config import settings
 from app.db import repository
@@ -36,6 +36,13 @@ from app.platform.security import create_access_token, hash_password
 from app.platform.whatsapp_gateway import WhatsAppSendError, send_text_message
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_super_admin)])
+
+
+@router.get("/openapi.json", include_in_schema=False)
+async def api_schema(request: Request):
+    """The API's OpenAPI schema for staff (QA, integrations). The public /docs, /redoc and /openapi.json are switched off outside
+    local development because they list every endpoint to anyone; this is the same schema behind the Super Admin sign-in."""
+    return JSONResponse(request.app.openapi())
 logger = logging.getLogger("trip_planner.platform.admin")
 
 

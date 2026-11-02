@@ -3,6 +3,9 @@
 	email you@plantotravel.co
 }
 
+# The interactive API docs list every endpoint to anyone, so the proxy refuses them even if the app were ever started with them on.
+# Staff get the schema from GET /api/admin/openapi.json (Super Admin sign-in).
+
 # ---- production ----
 plantotravel.co {
 	reverse_proxy 127.0.0.1:3000
@@ -11,6 +14,8 @@ www.plantotravel.co {
 	redir https://plantotravel.co{uri} permanent
 }
 api.plantotravel.co {
+	@private_docs path /docs /docs/* /redoc /redoc/* /openapi.json
+	respond @private_docs 404
 	request_body {
 		max_size 20MB
 	}
@@ -26,6 +31,8 @@ staging.plantotravel.co {
 	reverse_proxy 127.0.0.1:3100
 }
 api.staging.plantotravel.co {
+	@private_docs path /docs /docs/* /redoc /redoc/* /openapi.json
+	respond @private_docs 404
 	header X-Robots-Tag "noindex, nofollow"
 	request_body {
 		max_size 20MB

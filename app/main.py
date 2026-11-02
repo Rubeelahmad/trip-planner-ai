@@ -137,6 +137,11 @@ app = FastAPI(
     ),
     version="2.0.0",
     lifespan=lifespan,
+    # The interactive docs list every endpoint to anyone who asks, so they are served in local development only (see
+    # settings.api_docs_active); the Super Admin gets the schema from GET /api/admin/openapi.json.
+    docs_url="/docs" if settings.api_docs_active else None,
+    redoc_url="/redoc" if settings.api_docs_active else None,
+    openapi_url="/openapi.json" if settings.api_docs_active else None,
 )
 
 # allow_credentials=True (cookies/Authorization headers) combined with a

@@ -1,5 +1,7 @@
 # API Reference
 
+> The live interactive docs (`/docs`, `/redoc`, `/openapi.json`) are **off** outside local development. Super Admin can fetch the machine-readable schema at `GET /api/admin/openapi.json`. See [SECURITY.md](SECURITY.md#the-api-documentation-is-private).
+
 Catalogue of every HTTP endpoint exposed by the FastAPI backend (`app/`). Interactive OpenAPI docs are served by FastAPI at `/docs` (see [README](../README.md)). Where this file and the code disagree, the code wins.
 
 Sources: `app/main.py`, `app/routers/chat.py`, `app/platform/routers/*.py`, `app/platform/deps.py`, `app/platform/schemas.py`, `app/schemas.py`.

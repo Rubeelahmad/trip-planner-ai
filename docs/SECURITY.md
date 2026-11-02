@@ -228,3 +228,7 @@ Severity is my judgement from the code only.
 - [ ] Dependency audit (`pip-audit`, `npm audit`) run. Not found in code: no automated check exists today.
 - [ ] Log shipping reviewed for PII (G11).
 - [ ] Run the full test suite and the manual checklist in [TESTING.md](TESTING.md).
+
+## The API documentation is private
+
+FastAPI's interactive docs (`/docs`, `/redoc`) and `/openapi.json` list every endpoint and field, so they are **served in local development only** (`settings.api_docs_active`: on only when `ENVIRONMENT=development` or `API_DOCS_ENABLED=true`, and `API_DOCS_ENABLED=true` is refused at start-up in production). Staging and production return 404 for them, and the Caddyfile ([deploy/Caddyfile](../deploy/Caddyfile)) refuses the same paths on both API sites as a second layer. Staff (QA, integrations) fetch the schema signed in as Super Admin from `GET /api/admin/openapi.json` (`Authorization: Bearer <token>`); an agency or anonymous caller is refused. The written reference, [API_REFERENCE.md](API_REFERENCE.md), is a file in the private repository and is not served by the app. The unauthenticated legacy tool routes and the `/mcp` tool server follow the same rule: on only in development unless `LEGACY_TOOLS_ENABLED=true`. Pinned by `tests/test_api_docs_private.py`. Found live on 2026-11-02: staging served `/docs` to the whole internet until this was added.

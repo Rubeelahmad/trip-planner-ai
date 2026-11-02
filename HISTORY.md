@@ -18,6 +18,12 @@ A refund for a flight paid through Paddle (before travel moved to the provider a
 
 ---
 
+## 2026-11-02 — The API documentation is private
+
+Found: FastAPI's `/docs`, `/redoc` and `/openapi.json` were served to anyone on the internet, on the staging API (and production would have been the same), exposing every endpoint and field. Now they exist in local development only; production refuses to start with them enabled; the Caddyfile refuses the paths on both API sites (applied to the staging server immediately, then verified 404); and Super Admin gets the schema at `GET /api/admin/openapi.json`. The unauthenticated legacy tools and the `/mcp` server now default to development only (they previously counted as "on" for any environment that was not literally `production`, such as staging). The app change needs a deploy to reach staging; the proxy rule already protects it.
+
+---
+
 ## 2026-11-02 — A skipped flight or hotel is no longer counted, priced or written into the plan
 
 Reported: skipping the flight or the hotel still added its cost. Cause: after a skip the picked item is empty, but the itinerary writer fell back to the whole list of flights or hotels that had only been found, so the skipped item was written into the plan and its price into the Budget as if chosen; the PDF did the same ("Flights" with every option and price); the web approval card showed no total at all unless BOTH were picked and added supplier prices; the PDF's price badge always said "flight + hotel"; and on WhatsApp the booking offer appeared only when both were picked, so a flight-only or hotel-only plan could not be booked. Now everything covers only what was picked: the itinerary and its Budget (omitted when nothing is picked), the fallback draft, the approval card (new `TripCostSummary`, also used by the widget on an agency's own site, with a currency-aware total), the PDF, the WhatsApp PDF total and message, and the WhatsApp booking offer (either item is enough; the payment link already summed only what exists). Skip buttons now say nothing is added to the cost. Checked with the real model: skipping both gives an itinerary with no flight or hotel content and no Budget; skipping only the flight gives a Budget of the chosen hotel alone.
