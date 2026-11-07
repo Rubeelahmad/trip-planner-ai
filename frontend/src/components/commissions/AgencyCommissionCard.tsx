@@ -24,7 +24,7 @@ export default function AgencyCommissionCard() {
   if (!data) {
     return (
       <Card>
-        <CardHeader icon={Percent} title="Your platform fee" description="What Plan To Travel charges on the bookings you make." />
+        <CardHeader icon={Percent} title="Your rates" description="What travellers pay on top of the airline or hotel price on your bookings." />
         {error ? <ErrorNotice message={error} onRetry={reload} /> : <div className="space-y-3" aria-label="Loading platform fee"><Skeleton className="h-20 w-full" /><Skeleton className="h-12 w-full" /></div>}
       </Card>
     );
@@ -32,12 +32,13 @@ export default function AgencyCommissionCard() {
 
   const money = (minor: number) => formatMoney(minor, EXAMPLE_CURRENCY);
   const flightFee = exampleFee(EXAMPLE_SUPPLIER_MINOR, data.current.flight.platform_fee_bps);
+  const flightMarkup = exampleFee(EXAMPLE_SUPPLIER_MINOR, data.current.flight.agency_markup_bps);
 
   return (
     <Card>
       <CardHeader
         icon={Percent}
-        title="Your platform fee"
+        title="Your rates"
         description="Set by Plan To Travel. You can see these rates but not change them."
         action={<Badge tone="neutral"><Lock className="h-3 w-3" aria-hidden /> Read-only</Badge>}
       />
@@ -47,17 +48,19 @@ export default function AgencyCommissionCard() {
           return (
             <div key={product} className="rounded-2xl border border-border bg-surface p-4">
               <p className="text-xs font-semibold uppercase tracking-wide text-muted">{PRODUCT_LABEL[product]}</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums">{formatBps(r.platform_fee_bps)}</p>
-              <p className="text-xs text-muted">platform fee on the booking value</p>
+              <dl className="mt-2 space-y-1 text-sm">
+                <div className="flex justify-between"><dt className="text-muted">Your markup (your earning)</dt><dd className="font-semibold tabular-nums">{formatBps(r.agency_markup_bps)}</dd></div>
+                <div className="flex justify-between"><dt className="text-muted">Platform fee (Plan To Travel)</dt><dd className="font-semibold tabular-nums">{formatBps(r.platform_fee_bps)}</dd></div>
+              </dl>
               <p className="mt-2 text-[11px] text-muted">Calculated on {BASE_LABEL[r.fee_base] ?? r.fee_base}.</p>
             </div>
           );
         })}
       </div>
       <p className="mt-4 rounded-xl bg-foreground/4 p-3 text-xs leading-relaxed text-muted">
-        Example: on a {money(EXAMPLE_SUPPLIER_MINOR)} flight booking, the platform fee is <strong className="text-foreground">{money(flightFee)}</strong>. It is owed by your agency to
-        Plan To Travel and is not added to your customer&apos;s price. What you charge your customer, and any margin you keep, is yours. Bookings already made keep the rate they were
-        quoted at. To discuss your rates, contact Plan To Travel.
+        Example: on a {money(EXAMPLE_SUPPLIER_MINOR)} flight booking, your traveller pays the airline price plus your markup ({money(flightMarkup)}) plus Plan To Travel&apos;s platform fee
+        ({money(flightFee)}). Your markup is your earning and is refunded in proportion if the airline refunds; the platform fee is never refunded. Bookings already made keep the
+        rates they were quoted at. To discuss your rates, contact Plan To Travel.
       </p>
       <button
         type="button"

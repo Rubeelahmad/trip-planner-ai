@@ -91,13 +91,13 @@ async def test_the_price_snapshot_never_changes_when_the_policy_does(tenants, su
     from app.platform.booking_pricing import quote_for_agency
 
     quote = await quote_for_agency(a["agency"], product="hotel", provider_base=500.0, currency="USD")
-    assert (quote.markup_bps, quote.platform_fee_bps, quote.customer_facing, quote.fee_owed) == (0, 0, 500.0, 15.0)   # the traveller pays 500; the agency owes 3 % of it
+    assert (quote.markup_bps, quote.platform_fee_bps, quote.customer_facing) == (0, 300, 515.0)   # 500 + 0 % agency markup + 3 % platform fee
     first = await booking_records.record_checkout(lead=a["lead"], agency=a["agency"], transaction_id=TXN, product="hotel", quote=quote)
     assert first["policy_id"] == quote.policy_id and first["pricing"]["commission_base"] == "supplier_total" and first["pricing"]["quote_expires_at"]
     await commission_policy.create_policy(actor_id=super_admin["id"], actor_email="x", agency_id=ag, product="all", agency_bps=0, platform_bps=0, reason="exempt")
-    await repo.get_pool().execute("UPDATE leads SET status = 'booked', booking_value_cents = 50000, booking_currency = 'USD' WHERE id = $1", a["lead"]["id"])
+    await repo.get_pool().execute("UPDATE leads SET status = 'booked', booking_value_cents = 51500, booking_currency = 'USD' WHERE id = $1", a["lead"]["id"])
     later = await booking_records.sync_booking(TXN)
-    assert later["id"] == first["id"] and later["platform_fee_bps"] == 300 and later["platform_fee_minor"] == 1500 and later["total_minor"] == 50000
+    assert later["id"] == first["id"] and later["platform_commission_bps"] == 300 and later["platform_commission_minor"] == 1500 and later["total_minor"] == 51500
 
 
 async def test_a_refund_adds_a_credit_note_and_updates_the_booking_and_invoice_once(tenants, monkeypatch):
@@ -249,7 +249,7 @@ async def test_the_hotel_price_comes_from_the_server_not_the_browser(tenants, mo
     with pytest.raises(HTTPException) as moved:                                              # the page showed a cheaper price than the supplier's
         await public._revalidate_hotel_offer(_hotel_request(total_amount="20.00"), AGENCY)
     assert moved.value.status_code == 409 and moved.value.detail["new_total_amount"] == "120.00"
-    assert moved.value.detail["new_customer_amount"] == "120.00"                                # an agency traveller pays the supplier price; the fee is the agency's
+    assert moved.value.detail["new_customer_amount"] == "123.60"                                # 120 + 3 % platform fee
     with pytest.raises(HTTPException) as other_currency:
         await public._revalidate_hotel_offer(_hotel_request(currency="EUR"), AGENCY)
     assert other_currency.value.status_code == 409

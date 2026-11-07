@@ -347,6 +347,19 @@ async def send_plan_email(*, to_email: str, name: str, agency: dict, pdf_bytes: 
         return False
 
 
+async def send_booking_code(email: str, code: str, minutes: int, booking: dict) -> bool:
+    """The customer's one-time code for Manage my booking. Plain wording, no booking details beyond the reference."""
+    if not settings.smtp_enabled or not email:
+        return False
+    text = f"Your Plan To Travel verification code is {code}. It works once and expires in {minutes} minutes. If you did not ask for it, ignore this email."
+    try:
+        await email_gateway.send_email(email, f"Your verification code: {code}", text, html=email_templates.booking_code_html(code, minutes, booking))
+        return True
+    except email_gateway.EmailSendError:
+        logger.warning("booking code email failed for %s", booking.get("public_ref"), exc_info=True)
+        return False
+
+
 async def notify_itinerary_ready(lead: dict, agency: dict, *, pdf_url: str) -> None:
     """To the TRAVELER — emails a link to their downloaded itinerary as a
     durable backup, since the browser download itself can be lost (closed

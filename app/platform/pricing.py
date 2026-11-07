@@ -31,7 +31,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from app.config import settings
 
-CALC_VERSION = "4"
+CALC_VERSION = "5"
 COMMISSION_BASES = ("supplier_total", "supplier_base_excl_tax")
 _TEN_THOUSAND = Decimal(10_000)
 
@@ -157,3 +157,56 @@ def refundable_share(refund_minor: int, paid_minor: int, component_minor: int) -
     if paid_minor <= 0:
         return 0
     return int((Decimal(component_minor) * Decimal(min(refund_minor, paid_minor)) / Decimal(paid_minor)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+
+@dataclass(frozen=True)
+class CancellationBreakdown:
+    """What a cancelled booking returns to the customer and what is kept, from the booking's own snapshot and the supplier's refund."""
+    currency: str
+    method: str                        # "v5" (platform fee kept, markup in proportion) or "proportional" (bookings priced before v5)
+    supplier_paid_minor: int           # what we paid the supplier for it
+    supplier_refund_minor: int         # what the supplier confirmed it refunds
+    supplier_penalty_minor: int        # what the supplier keeps
+    agency_markup_refund_minor: int
+    tax_refund_minor: int
+    platform_fee_retained_minor: int   # Plan To Travel's fee: never refunded
+    payment_fee_retained_minor: int
+    customer_refund_minor: int
+    paid_minor: int
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+def cancellation_breakdown(*, currency: str, supplier_minor: int, supplier_refund_minor: int, agency_commission_minor: int, platform_commission_minor: int,
+                           tax_minor: int, payment_fee_minor: int, paid_minor: int, calc_version: str | int) -> CancellationBreakdown:
+    """The customer's refund for a cancellation, in exact integer minor units (Decimal for the shares, half-up).
+
+    From pricing version 5 the customer paid supplier + agency markup + platform fee (+ tax and a payment fee, when configured):
+      * the supplier's refund goes back in full (its own penalty stays with the supplier);
+      * the agency markup and the tax come back in the same proportion as the supplier refund;
+      * Plan To Travel's platform fee and any payment-processing fee are kept, whatever the supplier refunds;
+    and the total can never exceed what was paid less those two. Before version 5 the traveller paid one blended price, so the refund is
+    the same share of the whole payment as the supplier's refund is of its price (the earlier behaviour)."""
+    supplier = max(int(supplier_minor), 0)
+    refund = max(min(int(supplier_refund_minor), supplier), 0)
+    ratio = (Decimal(refund) / Decimal(supplier)) if supplier else Decimal(0)
+    half_up = lambda v: int(Decimal(v).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    try:
+        v5 = int(calc_version) >= 5
+    except (TypeError, ValueError):
+        v5 = False
+    if not v5:
+        customer = min(half_up(Decimal(int(paid_minor)) * ratio), int(paid_minor))
+        return CancellationBreakdown(currency=currency.upper(), method="proportional", supplier_paid_minor=supplier, supplier_refund_minor=refund,
+                                     supplier_penalty_minor=supplier - refund, agency_markup_refund_minor=0, tax_refund_minor=0, platform_fee_retained_minor=0,
+                                     payment_fee_retained_minor=0, customer_refund_minor=customer, paid_minor=int(paid_minor))
+    markup_refund = half_up(Decimal(int(agency_commission_minor)) * ratio)
+    subtotal = supplier + int(agency_commission_minor) + int(platform_commission_minor)
+    tax_refund = half_up(Decimal(int(tax_minor)) * Decimal(refund + markup_refund) / Decimal(subtotal)) if subtotal and tax_minor else 0
+    ceiling = max(int(paid_minor) - int(platform_commission_minor) - int(payment_fee_minor), 0)
+    customer = min(refund + markup_refund + tax_refund, ceiling)
+    return CancellationBreakdown(currency=currency.upper(), method="v5", supplier_paid_minor=supplier, supplier_refund_minor=refund, supplier_penalty_minor=supplier - refund,
+                                 agency_markup_refund_minor=markup_refund, tax_refund_minor=tax_refund, platform_fee_retained_minor=int(platform_commission_minor),
+                                 payment_fee_retained_minor=int(payment_fee_minor), customer_refund_minor=customer, paid_minor=int(paid_minor))

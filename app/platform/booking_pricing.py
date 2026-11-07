@@ -75,8 +75,10 @@ async def quote_for_agency(agency: dict | None, *, product: str, provider_base: 
 
     * Direct booking on the main website (the platform's own agency): the traveller pays the supplier price plus the direct markup
       (policy model 'direct_markup'), which is platform revenue. No agency is involved and no agency fee or commission exists.
-    * Any other agency: the traveller's price carries no platform markup; the agency owes Plan To Travel the platform fee (policy model
-      'platform_fee') on the fee base, recorded on the quote and the booking but never added to the price.
+    * Any other agency: the traveller pays the supplier price + the agency's markup (policy model 'agency_markup', set per agency by the
+      Super Admin, default 0 %) + Plan To Travel's platform fee (policy model 'platform_fee', default 3 %). The fee is non-refundable;
+      the markup is refunded in proportion to the supplier refund.
+    A booking placed by the agency's own signed-in staff (the dependency marks the agency dict) has no agency markup: supplier + platform fee.
     The rates come from the policy table, never from the browser."""
     if (agency or {}).get("is_platform_owned"):
         policy = await commission_policy.resolve_direct(product)
@@ -84,8 +86,12 @@ async def quote_for_agency(agency: dict | None, *, product: str, provider_base: 
             provider_base=provider_base, currency=currency, agency_markup_bps=0, platform_fee_bps_override=policy["platform_bps"],
             supplier_tax=supplier_tax, commission_base=policy["commission_base"], policy_id=policy["id"],
         )
-    policy = await commission_policy.resolve((agency or {}).get("id"), product)
+    fee = await commission_policy.resolve((agency or {}).get("id"), product)
+    # A booking placed by the agency's own signed-in staff for a customer the agency has already charged carries no agency markup: the
+    # agency set its own price, so only the supplier price and Plan To Travel's platform fee are payable.
+    staff_booking = bool((agency or {}).get("_booked_by_staff"))
+    markup = {"platform_bps": 0} if staff_booking else await commission_policy.resolve((agency or {}).get("id"), product, model="agency_markup")
     return quote_booking(
-        provider_base=provider_base, currency=currency, agency_markup_bps=0, platform_fee_bps_override=0,
-        supplier_tax=supplier_tax, commission_base=policy["commission_base"], policy_id=policy["id"], platform_fee_bps=policy["platform_bps"],
+        provider_base=provider_base, currency=currency, agency_markup_bps=markup["platform_bps"], platform_fee_bps_override=fee["platform_bps"],
+        supplier_tax=supplier_tax, commission_base=fee["commission_base"], policy_id=fee["id"],
     )

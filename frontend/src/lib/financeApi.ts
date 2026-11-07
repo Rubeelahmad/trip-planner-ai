@@ -7,7 +7,7 @@ export type PolicyProduct = "flight" | "hotel" | "all";
 export type CommissionBase = "supplier_total" | "supplier_base_excl_tax";
 export type PolicyState = "in_force" | "scheduled" | "ended" | "cancelled";
 
-export type FeeModel = "platform_fee" | "direct_markup" | "legacy";
+export type FeeModel = "platform_fee" | "agency_markup" | "direct_markup" | "legacy";
 
 export interface CommissionPolicy {
   id: number;
@@ -33,7 +33,7 @@ export interface CommissionPolicy {
 export interface PolicyDraft {
   agency_id?: number | null;
   product: PolicyProduct;
-  model?: "platform_fee" | "direct_markup";
+  model?: "platform_fee" | "agency_markup" | "direct_markup";
   agency_bps?: 0;                      // always 0: agencies earn no commission
   platform_bps: number;                // the fee (or direct markup) in basis points
   commission_base: CommissionBase;
@@ -45,7 +45,7 @@ export interface PolicyDraft {
 
 /** What an agency sees: its rates, read-only. `editable` is always false. */
 export interface AgencyCommissionView {
-  current: Record<"flight" | "hotel", { platform_fee_bps: number; fee_base: CommissionBase; policy_id: number | null; effective_from: string | null }>;
+  current: Record<"flight" | "hotel", { platform_fee_bps: number; agency_markup_bps: number; fee_base: CommissionBase; policy_id: number | null; effective_from: string | null }>;
   history: { id: number; product: PolicyProduct; platform_fee_bps: number; fee_base: CommissionBase;
              effective_from: string; effective_to: string | null; state: PolicyState; is_exemption: boolean }[];
   editable: false;

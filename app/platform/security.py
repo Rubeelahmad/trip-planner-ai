@@ -157,3 +157,26 @@ def visitor_ref(agency_id: int | None, visitor_id: str) -> str:
         resolve_jwt_secret().encode(), f"visitor-ref:{scope}:{visitor_id}".encode(), hashlib.sha256
     ).hexdigest()
     return digest[:24]
+
+
+
+_CUSTOMER_TOKEN_TYPE = "customer_booking"
+
+
+def create_customer_token(email: str, *, minutes: int = 60) -> str:
+    """The pass a customer gets after proving they own a booking's e-mail with a one-time code. It names an e-mail address, not a user, and
+    carries a type no dashboard route accepts (a dashboard token's `sub` is a number), so neither can be used as the other."""
+    now = datetime.now(timezone.utc)
+    return jwt.encode({"typ": _CUSTOMER_TOKEN_TYPE, "sub": email.strip().lower(), "iat": now, "exp": now + timedelta(minutes=minutes)},
+                      resolve_jwt_secret(), algorithm=_JWT_ALGORITHM)
+
+
+def decode_customer_token(token: str) -> str | None:
+    """The e-mail the pass was issued for, or None for anything invalid, expired or not a customer pass."""
+    try:
+        claims = jwt.decode(token, resolve_jwt_secret(), algorithms=[_JWT_ALGORITHM])
+    except jwt.PyJWTError:
+        return None
+    if claims.get("typ") != _CUSTOMER_TOKEN_TYPE or not isinstance(claims.get("sub"), str):
+        return None
+    return claims["sub"]

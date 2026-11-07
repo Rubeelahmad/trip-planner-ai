@@ -106,7 +106,7 @@ const NAV: Record<Area, NavItem[]> = {
     { href: "/agency/whatsapp", label: "WhatsApp leads", labelKey: "dashboard.nav.whatsapp", icon: MessageCircle, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/bookings", label: "Bookings", labelKey: "dashboard.nav.bookings", icon: Ticket, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/refunds", label: "Refunds & payments", labelKey: "dashboard.nav.refunds", icon: RotateCcw, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
-    { href: "/agency/platform-fees", label: "Platform fees", labelKey: "dashboard.nav.platformFees", icon: Wallet, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
+    { href: "/agency/platform-fees", label: "Earnings & fees", labelKey: "dashboard.nav.platformFees", icon: Wallet, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/feedback", label: "Feedback", labelKey: "dashboard.nav.feedback", icon: Star, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/proposals", label: "Proposals", labelKey: "dashboard.nav.proposals", icon: FileText, section: "Sell", sectionKey: "dashboard.nav.sectionSell" },
     { href: "/agency/trip-plans", label: "Trip plans", labelKey: "dashboard.nav.tripPlans", icon: Map, section: "Sell", sectionKey: "dashboard.nav.sectionSell" },

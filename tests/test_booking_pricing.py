@@ -143,3 +143,52 @@ def test_invalid_fee_rates_are_refused():
     for bad in (-1, 5_000_000):
         with pytest.raises(pricing.PricingError):
             pricing.build_breakdown(supplier_amount="100", currency="USD", agency_bps=0, platform_bps=0, platform_fee_bps=bad)
+
+
+# ---- cancellation: what comes back to the customer (pricing v5 keeps the platform fee) ----
+
+def _cancel(**kw):
+    base = dict(currency="EUR", supplier_minor=50_000, supplier_refund_minor=50_000, agency_commission_minor=0, platform_commission_minor=0,
+                tax_minor=0, payment_fee_minor=0, paid_minor=50_000, calc_version=5)
+    base.update(kw)
+    return pricing.cancellation_breakdown(**base)
+
+
+def test_agency_example_supplier_500_markup_30_fee_15_refunds_530_and_keeps_15():
+    b = _cancel(agency_commission_minor=3000, platform_commission_minor=1500, paid_minor=54_500)
+    assert (b.supplier_refund_minor, b.agency_markup_refund_minor, b.platform_fee_retained_minor, b.customer_refund_minor) == (50_000, 3000, 1500, 53_000)
+
+
+def test_direct_example_supplier_500_fee_15_refunds_500_and_keeps_15():
+    b = _cancel(platform_commission_minor=1500, paid_minor=51_500)
+    assert (b.agency_markup_refund_minor, b.platform_fee_retained_minor, b.customer_refund_minor) == (0, 1500, 50_000)
+
+
+def test_a_partial_supplier_refund_returns_the_markup_in_the_same_proportion_and_never_the_fee():
+    b = _cancel(supplier_refund_minor=30_000, agency_commission_minor=3000, platform_commission_minor=1500, paid_minor=54_500)       # the airline refunds 60 %
+    assert (b.agency_markup_refund_minor, b.supplier_penalty_minor, b.customer_refund_minor) == (1800, 20_000, 31_800)
+    assert b.platform_fee_retained_minor == 1500
+
+
+def test_a_non_refundable_ticket_refunds_nothing():
+    b = _cancel(supplier_refund_minor=0, agency_commission_minor=3000, platform_commission_minor=1500, paid_minor=54_500)
+    assert (b.customer_refund_minor, b.supplier_penalty_minor) == (0, 50_000)
+
+
+def test_the_refund_can_never_exceed_what_was_paid_less_the_non_refundable_amounts():
+    b = _cancel(supplier_refund_minor=999_999, agency_commission_minor=3000, platform_commission_minor=1500, payment_fee_minor=500, paid_minor=54_500)
+    assert b.supplier_refund_minor == 50_000 and b.customer_refund_minor <= 54_500 - 1500 - 500
+
+
+def test_a_payment_fee_and_tax_follow_the_rules_and_rounding_is_half_up():
+    b = _cancel(supplier_refund_minor=33_333, agency_commission_minor=1001, platform_commission_minor=1500, tax_minor=300, payment_fee_minor=200, paid_minor=52_901)
+    assert b.payment_fee_retained_minor == 200 and b.platform_fee_retained_minor == 1500
+    assert b.agency_markup_refund_minor == round(1001 * 33_333 / 50_000)
+    assert b.customer_refund_minor == b.supplier_refund_minor + b.agency_markup_refund_minor + b.tax_refund_minor
+
+
+def test_zero_decimal_currencies_work_and_an_older_booking_is_refunded_proportionally():
+    jpy = _cancel(currency="JPY", supplier_minor=100_000, supplier_refund_minor=100_000, platform_commission_minor=3000, paid_minor=103_000)
+    assert jpy.customer_refund_minor == 100_000 and jpy.platform_fee_retained_minor == 3000
+    old = _cancel(calc_version=3, supplier_minor=50_000, supplier_refund_minor=25_000, agency_commission_minor=900, platform_commission_minor=600, paid_minor=51_500)
+    assert old.method == "proportional" and old.customer_refund_minor == round(51_500 * 0.5) and old.platform_fee_retained_minor == 0

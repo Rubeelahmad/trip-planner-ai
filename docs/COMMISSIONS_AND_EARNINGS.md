@@ -1,6 +1,6 @@
 # Platform fees, pricing and earnings
 
-> **Current model (2026-11).** Agencies no longer earn a commission from Plan To Travel. Plan To Travel earns a **platform fee** from each agency, and a separate **direct markup** on bookings made on its own website. Everything below the line "Legacy: the agency-commission model" describes how bookings were priced before this change and is kept because those bookings, invoices and ledger rows still exist. Payment mechanics are in [TRAVEL_PAYMENT_ARCHITECTURE.md](TRAVEL_PAYMENT_ARCHITECTURE.md).
+> **Current model (pricing v5, 2026-11-08).** The traveller pays the supplier price + the agency's markup (set per agency by the Super Admin, default 0 %) + Plan To Travel's platform fee (default 3 %, per agency and product). The markup is the agency's earning, paid out through settlements; the fee is Plan To Travel's revenue and is **never refunded**: a cancellation returns the supplier's refund and the markup in proportion (`pricing.cancellation_breakdown`). Direct main-website bookings carry the fee and no agency. The tables below describe the first platform-fee model (the agency owes the fee, not added to the price), which applies to bookings priced with calc version 4; version 5 bookings are described here. Older commission records stay as legacy history.
 
 ## The two scenarios
 

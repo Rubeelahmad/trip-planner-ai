@@ -60,6 +60,50 @@ function PeriodTable({ title, rows, yearly }: { title: string; rows: FeePeriod[]
   );
 }
 
+/** The agency's own earning (its markup): earned, payable, paid and reversed, per currency, from the earnings ledger. Ledger figures, not a bank balance. */
+function MarkupEarnings() {
+  const earnings = useApi(() => financeApi.agencyEarnings(), []);
+  const settlements = useApi(() => financeApi.agencySettlements(), []);
+  if (earnings.error) return <ErrorNotice message={earnings.error} onRetry={earnings.reload} />;
+  if (!earnings.data) return <Skeleton className="h-32 w-full" />;
+  if (earnings.data.summary.length === 0) return null;
+  return (
+    <>
+      {earnings.data.summary.map((e) => (
+        <Card key={e.currency}>
+          <CardHeader icon={Wallet} title={`Your earnings in ${e.currency}`} description="Your markup on paid bookings. Ledger figures, not a bank balance." />
+          <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+            {([["Earned", e.accrued_minor], ["Payable now", e.payable_minor], ["Paid to you", e.paid_minor], ["Reversed by refunds", e.reversed_minor]] as const).map(([label, minor]) => (
+              <div key={label}><dt className="text-xs font-semibold uppercase tracking-wide text-muted">{label}</dt><dd className="text-lg font-semibold tabular-nums">{formatMoney(Number(minor), e.currency)}</dd></div>
+            ))}
+          </dl>
+        </Card>
+      ))}
+      {settlements.data && settlements.data.settlements.length > 0 && (
+        <Card className="p-0">
+          <div className="border-b border-border p-4"><h2 className="text-sm font-semibold">Payouts to you</h2></div>
+          <div className="overflow-x-auto">
+            <Table>
+              <THead><TH>#</TH><TH>Amount</TH><TH>Status</TH><TH>Payment reference</TH><TH>Paid on</TH></THead>
+              <tbody>
+                {settlements.data.settlements.map((x) => (
+                  <TR key={x.id}>
+                    <TD className="tabular-nums">{x.id}</TD>
+                    <TD className="font-semibold tabular-nums">{formatMoney(x.total_minor, x.currency)}</TD>
+                    <TD><Badge tone={x.status === "paid" ? "success" : x.status === "draft" ? "warning" : "neutral"}>{x.status === "draft" ? "Being prepared" : x.status === "paid" ? "Paid" : "Cancelled"}</Badge></TD>
+                    <TD className="font-mono text-xs">{x.reference ?? "—"}</TD>
+                    <TD className="text-xs">{x.paid_at ? formatDate(x.paid_at) : "—"}</TD>
+                  </TR>
+                ))}
+              </tbody>
+            </Table>
+          </div>
+        </Card>
+      )}
+    </>
+  );
+}
+
 export default function AgencyPlatformFeesPage() {
   const overview = useApi(() => financeApi.agencyPlatformFees(), []);
   const [offset, setOffset] = useState(0);
@@ -89,15 +133,17 @@ export default function AgencyPlatformFeesPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Platform Fees & Charges"
-        description="What Plan To Travel charges your agency, and where it stands. Everything here is read-only."
+        title="Earnings, Fees & Charges"
+        description="Your rates, your markup earnings and payouts, and the platform fee on each booking. Everything here is read-only."
         actions={<Button variant="secondary" icon={Download} loading={downloading} onClick={() => void download()}>Statement (CSV)</Button>}
       />
-      <Notice tone="info" icon={Wallet} title="Your customers' payments and your margin are yours">
-        You collect payment from your own customers and keep whatever margin you agree with them. Plan To Travel only charges the platform fee below, on the bookings you make through the platform.
+      <Notice tone="info" icon={Wallet} title="What you earn, and what Plan To Travel charges">
+        Travellers pay the airline or hotel price, plus your markup (your earning), plus Plan To Travel&apos;s platform fee. If a booking is cancelled, your markup is refunded in proportion to the
+        supplier refund and the platform fee is not refunded. Your earnings are paid out by Plan To Travel; each payout is listed below with its payment reference.
       </Notice>
 
       <AgencyCommissionCard />
+      <MarkupEarnings />
 
       {overview.error ? (
         <ErrorNotice message={overview.error} onRetry={overview.reload} />

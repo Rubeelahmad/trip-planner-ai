@@ -170,10 +170,15 @@ export function BookingDetailDrawer({ mode, bookingId, onClose }: { mode: Bookin
             </Section>
 
             <Section title="Price breakdown">
+              {b.booked_by === "agency_staff" && <Row label="Booked by">Agency staff for a customer they already charged: no agency markup</Row>}
               <Row label="Supplier subtotal">{money(b.supplier_minor, b.currency)}</Row>
-              {b.agency_commission_minor > 0 && <Row label={`Agency commission, legacy (${bpsLabel(b.agency_commission_bps)})`}>{money(b.agency_commission_minor, b.currency)}</Row>}
+              {b.agency_commission_minor > 0 && (
+                <Row label={Number(b.calc_version) >= 5 ? `Agency markup (${bpsLabel(b.agency_commission_bps)})` : `Agency commission, legacy (${bpsLabel(b.agency_commission_bps)})`}>
+                  {money(b.agency_commission_minor, b.currency)}
+                </Row>
+              )}
               {b.platform_commission_minor > 0 && (
-                <Row label={b.platform_fee_minor === 0 && b.is_platform_owned ? `Direct-booking markup (${bpsLabel(b.platform_commission_bps)})` : `Platform commission, legacy (${bpsLabel(b.platform_commission_bps)})`}>
+                <Row label={Number(b.calc_version) >= 5 ? `Platform fee (${bpsLabel(b.platform_commission_bps)}), not refundable` : b.platform_fee_minor === 0 && b.is_platform_owned ? `Direct-booking markup (${bpsLabel(b.platform_commission_bps)})` : `Platform commission, legacy (${bpsLabel(b.platform_commission_bps)})`}>
                   {money(b.platform_commission_minor, b.currency)}
                 </Row>
               )}

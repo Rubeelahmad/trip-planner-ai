@@ -1870,7 +1870,7 @@ CREATE INDEX IF NOT EXISTS idx_contact_messages_created ON contact_messages (cre
 -- and is never resolved for a new quote and never counted as a platform fee.
 ALTER TABLE commission_policies ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT 'legacy';
 ALTER TABLE commission_policies DROP CONSTRAINT IF EXISTS commission_policies_model_check;
-ALTER TABLE commission_policies ADD CONSTRAINT commission_policies_model_check CHECK (model IN ('legacy', 'platform_fee', 'direct_markup'));
+ALTER TABLE commission_policies ADD CONSTRAINT commission_policies_model_check CHECK (model IN ('legacy', 'platform_fee', 'direct_markup', 'agency_markup'));
 CREATE INDEX IF NOT EXISTS idx_commission_policies_model ON commission_policies (model, agency_id, product, effective_from DESC);
 INSERT INTO commission_policies (agency_id, product, agency_bps, platform_bps, commission_base, model, reason, created_by_email, effective_from)
 SELECT NULL, 'all', 0, 300, 'supplier_total', 'platform_fee', 'Default platform fee charged to agencies (3%)', 'system', '2000-01-01'
@@ -1909,3 +1909,45 @@ CREATE TABLE IF NOT EXISTS admin_notifications (
     dismissed_by BIGINT
 );
 CREATE INDEX IF NOT EXISTS idx_admin_notifications_active ON admin_notifications (created_at DESC) WHERE dismissed_at IS NULL;
+
+-- Pricing model v5: the TRAVELLER pays the platform fee (non-refundable) and, on an agency booking, the agency's markup (set per agency by the
+-- Super Admin, default 0 %, refunded in proportion to the supplier refund). 'agency_markup' joins the two earlier rate models.
+INSERT INTO commission_policies (agency_id, product, agency_bps, platform_bps, commission_base, model, reason, created_by_email, effective_from)
+SELECT NULL, 'all', 0, 0, 'supplier_total', 'agency_markup', 'Default agency markup: none until the Super Admin sets one for an agency', 'system', '2000-01-01'
+WHERE NOT EXISTS (SELECT 1 FROM commission_policies WHERE model = 'agency_markup');
+
+-- Manage my booking: one-time e-mailed codes (only a keyed hash is stored; short-lived; limited attempts) ...
+CREATE TABLE IF NOT EXISTS booking_access_codes (
+    id BIGSERIAL PRIMARY KEY,
+    email TEXT NOT NULL,
+    booking_id BIGINT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_booking_access_codes_email ON booking_access_codes (email, created_at DESC);
+
+-- ... and the cancellation quote a customer was shown. The supplier's own quote is what is confirmed; this row remembers the exact breakdown the
+-- customer accepted, so what they confirm is what they were shown, and a quote can be accepted only once.
+CREATE TABLE IF NOT EXISTS customer_cancellation_quotes (
+    id BIGSERIAL PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE,
+    booking_id BIGINT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+    supplier_cancellation_id TEXT NOT NULL,
+    supplier_refund_minor BIGINT NOT NULL,
+    currency TEXT NOT NULL,
+    breakdown JSONB NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    status TEXT NOT NULL DEFAULT 'offered' CHECK (status IN ('offered', 'accepted', 'superseded', 'failed')),
+    refund_request_id BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    accepted_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_customer_cancellation_quotes_booking ON customer_cancellation_quotes (booking_id, created_at DESC);
+
+-- Who placed a booking: the traveller themselves ('customer') or a signed-in staff member of the agency booking for a customer the agency has
+-- already charged ('agency_staff'). A staff booking carries no agency markup (the agency set its own price), only the platform fee.
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS booked_by TEXT NOT NULL DEFAULT 'customer';
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS booked_by_user_id BIGINT;

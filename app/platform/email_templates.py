@@ -716,6 +716,16 @@ def plan_email_html(name: str, agency: dict, *, destination: str, dates: str, tr
     )
 
 
+def booking_code_html(code: str, minutes: int, booking: dict) -> str:
+    """To the customer: the one-time code that proves they own the booking e-mail (see customer_portal.send_code)."""
+    body = (
+        _hero("Manage my booking", "Your verification code", f"Use this code to manage booking {_esc(booking['public_ref'])}. It works once and expires in {minutes} minutes.")
+        + f'<div style="margin:6px 0 22px 0;font:700 34px/1.1 {_SANS};letter-spacing:10px;color:{_BRAND};">{_esc(code)}</div>'
+        + _callout("<strong>Did not ask for this?</strong> You can ignore this email. Nobody can manage your booking without this code.", "info")
+    )
+    return _wrap("Your booking verification code", body, tag="Security", preheader=f"Your code is {code}", reason=_TRAVELER_REASON)
+
+
 def custom_proposal_shared_html(proposal: dict, agency: dict, *, share_url: str) -> str:
     """To the traveler — an agency-authored custom proposal (see
     notifications/routers/agency.py's send_custom_proposal_email),

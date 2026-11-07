@@ -18,7 +18,7 @@ from decimal import ROUND_HALF_UP, Decimal
 import httpx
 
 from app.config import settings
-from app.platform import finance_repo, notifications, pricing, repo
+from app.platform import admin_alerts, finance_repo, notifications, pricing, repo
 from app.platform.travel_payments import ProviderError, TravelPaymentsUnavailable, can_execute, get_provider
 from app.tools import flights as flights_tool
 
@@ -60,7 +60,8 @@ async def agency_start_refund(*, agency_id: int, user_id: int, transaction_id: s
                                actor_type="agency_user", actor_id=user_id)
 
 
-async def _open_request(ctx: dict, *, transaction_id: str, reason: str, amount_cents: int | None, requester_email: str | None, actor_type: str, actor_id: int | None) -> dict:
+async def _open_request(ctx: dict, *, transaction_id: str, reason: str, amount_cents: int | None, requester_email: str | None, actor_type: str, actor_id: int | None,
+                        force_supplier: bool = False) -> dict:
     if ctx["lead_status"] != "booked":
         raise RefundError(409, "This payment hasn't been completed, so there is nothing to refund.")
     if ctx.get("order_status") == "cancelled":
@@ -74,7 +75,7 @@ async def _open_request(ctx: dict, *, transaction_id: str, reason: str, amount_c
     requested = amount_cents if amount_cents is not None else refundable
     if requested <= 0 or requested > refundable:
         raise RefundError(422, "That refund amount isn't valid for this payment.")
-    needs_supplier = ctx.get("order_status") == "booked" and bool(ctx.get("duffel_order_id"))
+    needs_supplier = force_supplier or (ctx.get("order_status") == "booked" and bool(ctx.get("duffel_order_id")))
     refund = await finance_repo.create_refund_request(
         agency_id=ctx["agency_id"], lead_id=ctx["lead_id"], order_id=ctx.get("order_id"), transaction_id=transaction_id,
         currency=ctx.get("booking_currency") or "USD", paid_cents=paid, requested_cents=requested, reason=reason.strip()[:1000],
@@ -90,6 +91,70 @@ async def _open_request(ctx: dict, *, transaction_id: str, reason: str, amount_c
     await _notify_admin(refund, "requested")
     await _broadcast(refund)
     return refund
+
+
+async def open_self_service_request(ctx: dict, *, transaction_id: str, amount_cents: int | None, requester_email: str, manual_supplier: bool = False,
+                                    reason: str = "Cancelled by the customer (self-service).") -> dict:
+    """The customer's own cancellation, from the Manage my booking page. Same guards as any request (paid, not already refunded, one open
+    request per payment); `manual_supplier` marks a booking the supplier must cancel by hand (a hotel), so it can never be approved without that."""
+    return await _open_request(ctx, transaction_id=transaction_id, reason=reason, amount_cents=amount_cents, requester_email=requester_email.strip().lower(),
+                               actor_type="customer", actor_id=None, force_supplier=manual_supplier)
+
+
+async def run_self_service_cancellation(refund: dict, *, supplier_cancellation_id: str, supplier_refund_minor: int, approved_cents: int, order_id: str) -> dict:
+    """A customer accepted a cancellation quote: approve it on their behalf, cancel with the airline ONCE, then refund the payment.
+
+    Guards: the approval is claimed atomically; a definite refusal by the airline undoes it; an uncertain outcome (a timeout, or a reply that
+    does not confirm) is never retried blindly: the order is re-read, and if it is still unclear the case goes to a person; once the airline
+    side is confirmed it is never repeated, so a failed payment refund is retried by `decide(action="retry")` alone."""
+    approved = await finance_repo.transition_refund(
+        refund["id"], _OPEN, "approved", approved_cents=approved_cents, decision_note="Self-service cancellation: the customer accepted the airline's quote.",
+        reviewed_at=_now(), supplier_cancellation="required", supplier_refund_minor=supplier_refund_minor, suggested_cents=approved_cents,
+        supplier_quote={"id": supplier_cancellation_id, "source": "customer_self_service"})
+    if approved is None:
+        return await finance_repo.get_refund_any(refund["id"]) or refund
+    await finance_repo.audit("refund", refund["id"], "self_service_approved", agency_id=refund["agency_id"], actor_type="customer",
+                             detail={"approved_cents": approved_cents, "supplier_cancellation": supplier_cancellation_id})
+    try:
+        result = await flights_tool.confirm_order_cancellation(supplier_cancellation_id)
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code in (400, 401, 403, 404, 409, 410, 422):
+            await finance_repo.audit("refund", refund["id"], "supplier_cancellation_failed", agency_id=refund["agency_id"], detail={"status": e.response.status_code})
+            rejected = await finance_repo.transition_refund(refund["id"], ("approved",), "rejected", decision_note="The airline did not confirm the cancellation, so nothing was cancelled.")
+            if rejected:
+                await _after(rejected, "rejected")
+            return rejected or await finance_repo.get_refund_any(refund["id"]) or refund
+        return await _supplier_outcome_uncertain(approved, order_id, supplier_cancellation_id, f"HTTP {e.response.status_code}")
+    except httpx.RequestError as e:
+        return await _supplier_outcome_uncertain(approved, order_id, supplier_cancellation_id, type(e).__name__)
+    if not (result or {}).get("confirmed_at"):
+        return await _supplier_outcome_uncertain(approved, order_id, supplier_cancellation_id, "no confirmation in the airline's reply")
+    return await _after_supplier_cancelled(approved, supplier_cancellation_id)
+
+
+async def _after_supplier_cancelled(refund: dict, supplier_cancellation_id: str) -> dict:
+    confirmed = await finance_repo.transition_refund(refund["id"], ("approved",), "approved", supplier_cancellation="confirmed", supplier_cancellation_id=supplier_cancellation_id) or refund
+    await finance_repo.audit("refund", refund["id"], "supplier_cancellation_confirmed", agency_id=refund["agency_id"], detail={"cancellation": supplier_cancellation_id})
+    await _sync_booking(confirmed)
+    return await execute(refund["id"])
+
+
+async def _supplier_outcome_uncertain(refund: dict, order_id: str, supplier_cancellation_id: str, why: str) -> dict:
+    """Duffel can answer 202 or time out without telling us the cancellation's fate. Re-read the order (a read, never a second cancel): if it is
+    cancelled we continue; otherwise a person decides, and the customer is told we are confirming."""
+    cancelled = None
+    try:
+        cancelled = (await flights_tool.get_order(order_id))["cancelled"]
+    except Exception:  # noqa: BLE001 - still unknown
+        logger.warning("could not re-read Duffel order after an uncertain cancellation of refund %s", refund.get("public_ref"), exc_info=True)
+    if cancelled is True:
+        return await _after_supplier_cancelled(refund, supplier_cancellation_id)
+    await finance_repo.audit("refund", refund["id"], "supplier_cancellation_uncertain", agency_id=refund["agency_id"], detail={"why": why, "order_cancelled": cancelled})
+    held = await finance_repo.transition_refund(refund["id"], ("approved",), "under_review", failure_reason=f"The airline's answer to the cancellation was unclear ({why}). Check the order with the airline before doing anything else.") or refund
+    await admin_alerts.raise_alert(kind="cancellation_uncertain", title="Airline cancellation needs checking", body=f"{refund.get('public_ref')}: {why}. Do not repeat the cancellation until the order is checked.",
+                                   link="/admin/booking-refunds", agency_id=refund.get("agency_id"), ref_key=f"cancel_uncertain:{refund['id']}")
+    await _after(held, "under_review")
+    return held
 
 
 # --- the supplier's cancellation quote ----------------------------------------------------------------

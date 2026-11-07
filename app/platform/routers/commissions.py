@@ -22,7 +22,7 @@ admin_router = APIRouter(prefix="/api/admin", tags=["commissions"], dependencies
 class PolicyCreate(BaseModel):
     agency_id: int | None = Field(default=None, ge=1, description="Omit for a policy that applies to every agency")
     product: Literal["flight", "hotel", "all"] = "all"
-    model: Literal["platform_fee", "direct_markup"] = "platform_fee"
+    model: Literal["platform_fee", "direct_markup", "agency_markup"] = "platform_fee"
     agency_bps: int = Field(default=0, ge=0, le=0, description="Always 0: agencies no longer earn a commission")
     platform_bps: int = Field(ge=0, le=5000, description="The fee (or direct markup) in basis points; 300 = 3%")
     commission_base: Literal["supplier_total", "supplier_base_excl_tax"] = "supplier_total"
@@ -47,7 +47,7 @@ async def agency_commissions(user: CurrentUser = Depends(require_agency_user)):
 
 
 @admin_router.get("/commission-policies")
-async def list_policies(agency_id: int | None = Query(default=None, ge=1), model: Literal["platform_fee", "direct_markup", "legacy"] | None = None):
+async def list_policies(agency_id: int | None = Query(default=None, ge=1), model: Literal["platform_fee", "direct_markup", "agency_markup", "legacy"] | None = None):
     return {"policies": await commission_policy.list_policies(agency_id=agency_id, model=model)}
 
 

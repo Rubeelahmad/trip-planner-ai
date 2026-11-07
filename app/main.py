@@ -35,6 +35,7 @@ from app.platform.routers.public import router as public_router
 from app.platform.routers.public import popular_previews_cold_sweep_loop, popular_previews_warm_loop
 from app.platform.routers.bookings import admin_router as bookings_admin_router, agency_router as bookings_agency_router, public_router as bookings_public_router
 from app.platform.routers.earnings import admin_router as earnings_admin_router, agency_fee_router as earnings_agency_fee_router, agency_router as earnings_agency_router
+from app.platform.routers.manage_booking import router as manage_booking_router
 from app.platform.routers.admin_notifications import router as admin_notifications_router, ws_router as admin_notifications_ws_router
 from app.platform.routers.commissions import admin_router as commissions_admin_router, agency_router as commissions_agency_router
 from app.platform.routers.finance import admin_router as finance_admin_router, agency_router as finance_agency_router, public_router as finance_public_router
@@ -210,6 +211,7 @@ app.include_router(earnings_agency_router)
 app.include_router(earnings_agency_fee_router)
 app.include_router(earnings_admin_router)
 app.include_router(commissions_admin_router)
+app.include_router(manage_booking_router)
 app.include_router(admin_notifications_router)
 app.include_router(admin_notifications_ws_router)
 app.include_router(finance_agency_router)

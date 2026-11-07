@@ -11,7 +11,7 @@ import { formatDateTime, formatMoney } from "@/lib/format";
 import { useApi } from "@/lib/useApi";
 
 const STEP = 0.05;
-type Tab = "platform_fee" | "direct_markup" | "legacy";
+type Tab = "platform_fee" | "agency_markup" | "direct_markup" | "legacy";
 
 /** A typed percentage as basis points, or an error. Steps of 0.05 % (5 basis points), 0 to the server's cap. */
 function parsePct(raw: string): { bps: number; error: null } | { bps: null; error: string } {
@@ -28,12 +28,12 @@ function soleGlobal(p: CommissionPolicy, all: CommissionPolicy[]): boolean {
   return p.agency_id === null && p.state === "in_force" && !all.some((o) => o.id !== p.id && o.model === p.model && o.agency_id === null && o.state === "in_force" && (o.product === p.product || o.product === "all" || p.product === "all"));
 }
 
-const MODEL_NAME: Record<FeeModel, string> = { platform_fee: "platform fee", direct_markup: "direct-booking markup", legacy: "legacy commission" };
+const MODEL_NAME: Record<FeeModel, string> = { platform_fee: "platform fee", agency_markup: "agency markup", direct_markup: "direct-booking fee", legacy: "legacy commission" };
 
-function PolicyForm({ model, agencies, replacing, onClose, onCreated }: { model: "platform_fee" | "direct_markup"; agencies: { id: number; name: string; is_platform_owned: boolean }[]; replacing?: CommissionPolicy | null; onClose: () => void; onCreated: () => void }) {
+function PolicyForm({ model, agencies, replacing, onClose, onCreated }: { model: "platform_fee" | "agency_markup" | "direct_markup"; agencies: { id: number; name: string; is_platform_owned: boolean }[]; replacing?: CommissionPolicy | null; onClose: () => void; onCreated: () => void }) {
   const [agencyId, setAgencyId] = useState<string>(replacing?.agency_id ? String(replacing.agency_id) : "");
   const [product, setProduct] = useState<PolicyProduct>(replacing?.product ?? "all");
-  const [pct, setPct] = useState(replacing?.rate_bps != null ? String(replacing.rate_bps / 100) : "3");
+  const [pct, setPct] = useState(replacing?.rate_bps != null ? String(replacing.rate_bps / 100) : model === "agency_markup" ? "0" : "3");
   const [base, setBase] = useState<CommissionBase>(replacing?.commission_base ?? "supplier_total");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -81,7 +81,7 @@ function PolicyForm({ model, agencies, replacing, onClose, onCreated }: { model:
   }
 
   return (
-    <Modal open onClose={onClose} title={replacing ? `Replace #${replacing.id}` : direct ? "New direct-booking markup" : "New platform fee"} size="lg"
+    <Modal open onClose={onClose} title={replacing ? `Replace #${replacing.id}` : direct ? "New direct-booking fee" : model === "agency_markup" ? "New agency markup" : "New platform fee"} size="lg"
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={review} icon={Percent}>Review and create</Button></>}>
       <div className="space-y-4">
         {error && <ErrorNotice message={error} />}
@@ -101,14 +101,16 @@ function PolicyForm({ model, agencies, replacing, onClose, onCreated }: { model:
               <option value="hotel">Hotels only</option>
             </Select>
           </Field>
-          <Field label={direct ? "Markup (%)" : "Platform fee (%)"} htmlFor="pol-pct" error={parsed.error ?? undefined}>
+          <Field label={direct ? "Platform fee on direct bookings (%)" : model === "agency_markup" ? "Agency markup (%)" : "Platform fee (%)"} htmlFor="pol-pct" error={parsed.error ?? undefined}>
             <Input id="pol-pct" inputMode="decimal" value={pct} onChange={(e) => setPct(e.target.value)} error={parsed.error} />
           </Field>
         </div>
         <p className="rounded-xl bg-foreground/4 p-3 text-sm">
           {parsed.bps === null ? "Enter the percentage." : direct
-            ? <>On a {formatMoney(100_000, "EUR")} supplier price a direct customer pays {formatMoney(100_000 + exampleFee(100_000, parsed.bps), "EUR")}. The markup is Plan To Travel revenue.</>
-            : <>On a {formatMoney(100_000, "EUR")} booking the agency owes Plan To Travel {formatMoney(exampleFee(100_000, parsed.bps), "EUR")}. It is not added to the traveller&apos;s price.</>}
+            ? <>On a {formatMoney(100_000, "EUR")} supplier price a direct customer pays {formatMoney(100_000 + exampleFee(100_000, parsed.bps), "EUR")}. The fee is Plan To Travel revenue and is not refundable.</>
+            : model === "agency_markup"
+              ? <>On a {formatMoney(100_000, "EUR")} supplier price the traveller pays {formatMoney(exampleFee(100_000, parsed.bps), "EUR")} more for this agency&apos;s service. It is the agency&apos;s earning, shown separately, and is refunded in proportion to the airline or hotel refund.</>
+              : <>On a {formatMoney(100_000, "EUR")} booking the traveller pays Plan To Travel {formatMoney(exampleFee(100_000, parsed.bps), "EUR")}. It is not refundable when the booking is cancelled.</>}
         </p>
         <Field label="Calculated on" htmlFor="pol-base" hint={base === "supplier_total" ? "The supplier's quoted total, taxes included." : "Only used when the supplier itemises its tax; otherwise the whole total is the base."}>
           <Select id="pol-base" value={base} onChange={(e) => setBase(e.target.value as CommissionBase)}>
@@ -197,7 +199,7 @@ function Revenue() {
   if (!rev.data) return <Skeleton className="h-32 w-full" />;
   const revenueRows = rev.data.by_kind_and_product.filter((r) => r.is_revenue);
   const legacyRows = rev.data.by_kind_and_product.filter((r) => !r.is_revenue);
-  const label = (k: string) => (k === "platform_fee" ? "Platform fees (agencies)" : "Direct-booking markup");
+  const label = (k: string) => (k === "traveller_platform_fee" ? "Platform fee paid by travellers" : k === "platform_fee" ? "Platform fees owed by agencies (earlier model)" : "Direct-booking markup (earlier model)");
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2">
@@ -319,11 +321,11 @@ export default function AdminPlatformFeesPage() {
     <div>
       <PageHeader
         title="Platform fees"
-        description="What Plan To Travel charges. Each agency owes a platform fee on its bookings (default 3%, configurable per agency and product); direct bookings on the main website carry a separate markup. Agencies earn no commission, and only you can change a rate."
+        description="What a traveller pays on top of the supplier price. Plan To Travel's platform fee (default 3%, per agency and product, never refunded) applies to every booking; an agency's own markup (default 0%, set here per agency) applies to bookings made on its site; direct main-website bookings carry the platform fee only. Only you can change a rate."
         actions={
           <div className="flex gap-2">
             <Button variant="secondary" icon={Banknote} onClick={() => setPaying(true)}>Record agency payment</Button>
-            {tab !== "legacy" && <Button icon={Plus} onClick={() => setCreating(true)}>{tab === "direct_markup" ? "New markup" : "New fee"}</Button>}
+            {tab !== "legacy" && <Button icon={Plus} onClick={() => setCreating(true)}>{tab === "direct_markup" ? "New direct fee" : tab === "agency_markup" ? "New markup" : "New fee"}</Button>}
           </div>
         }
       />
@@ -338,9 +340,9 @@ export default function AdminPlatformFeesPage() {
             <Tabs<Tab>
               value={tab}
               onChange={(v) => { setTab(v); setFilter(""); }}
-              options={[{ value: "platform_fee", label: "Agency platform fees" }, { value: "direct_markup", label: "Direct-booking markup" }, { value: "legacy", label: "Legacy commissions" }]}
+              options={[{ value: "platform_fee", label: "Platform fee" }, { value: "agency_markup", label: "Agency markup" }, { value: "direct_markup", label: "Direct-booking fee" }, { value: "legacy", label: "Legacy commissions" }]}
             />
-            {tab === "platform_fee" && (
+            {(tab === "platform_fee" || tab === "agency_markup") && (
               <Field htmlFor="pol-filter" className="min-w-52">
                 <Select id="pol-filter" value={filter} onChange={(e) => setFilter(e.target.value)}>
                   <option value="">All agencies</option>

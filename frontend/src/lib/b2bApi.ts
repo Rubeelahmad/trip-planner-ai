@@ -1403,8 +1403,18 @@ export async function authJson<T>(path: string, init: RequestInit = {}): Promise
   return parseJsonBody<T>(await authRequest(path, init));
 }
 
+/** Agency staff who are signed in to their dashboard in this browser and open their agency's planner: forward the dashboard pass on flight and hotel
+ * calls so the server can see the booking is the agency's own (it decides: the user must belong to the agency whose site this is, and then no agency
+ * markup is added, only the platform fee). The browser never decides the price. */
+function staffPass(path: string): Record<string, string> {
+  if (!/^\/api\/public\/(flights|hotels|bookings)/.test(path)) return {};
+  const token = getToken();
+  const user = getStoredUser();
+  return token && user && (user.role === "agency_admin" || user.role === "agency_agent") ? { Authorization: `Bearer ${token}` } : {};
+}
+
 export async function publicJson<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await request(path, init, tenantHeaders());
+  const res = await request(path, init, { ...tenantHeaders(), ...staffPass(path) });
   if (!res.ok) throw await errorFrom(res);
   return parseJsonBody<T>(res);
 }

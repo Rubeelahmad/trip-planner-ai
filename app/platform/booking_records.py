@@ -90,13 +90,13 @@ _INSERT = """
     INSERT INTO bookings (public_ref, agency_id, lead_id, flight_order_request_id, channel, product, currency, supplier_minor,
                           agency_commission_bps, agency_commission_minor, platform_commission_bps, platform_commission_minor,
                           tax_bps, tax_minor, payment_fee_minor, total_minor, calc_version, pricing, details, customer,
-                          payment_reference, policy_id, platform_fee_bps, platform_fee_minor, platform_fee_base_minor)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+                          payment_reference, policy_id, platform_fee_bps, platform_fee_minor, platform_fee_base_minor, booked_by, booked_by_user_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
     ON CONFLICT (payment_reference) DO NOTHING RETURNING id
 """
 
 
-async def _insert(*, agency_id, lead, order_id, channel, product, currency, price: dict, details: dict, transaction_id: str) -> None:
+async def _insert(*, agency_id, lead, order_id, channel, product, currency, price: dict, details: dict, transaction_id: str, booked_by_user_id: int | None = None) -> None:
     customer = {"name": (lead or {}).get("name"), "email": (lead or {}).get("email"), "phone": (lead or {}).get("phone")}
     for _ in range(5):
         try:
@@ -106,6 +106,7 @@ async def _insert(*, agency_id, lead, order_id, channel, product, currency, pric
                 price["tax_bps"], price["tax_minor"], price["payment_fee_minor"], price["total_minor"], price["calc_version"],
                 price["pricing"], details, customer, transaction_id, price.get("policy_id"),
                 price.get("platform_fee_bps", 0), price.get("platform_fee_minor", 0), price.get("platform_fee_base_minor", 0),
+                "agency_staff" if booked_by_user_id else "customer", booked_by_user_id,
             )
             return
         except asyncpg.UniqueViolationError as e:
@@ -125,7 +126,8 @@ async def record_checkout(*, lead: dict, agency: dict, transaction_id: str, prod
             currency = quote.currency
             await _insert(agency_id=agency["id"], lead=lead, order_id=await get_pool().fetchval("SELECT id FROM flight_order_requests WHERE payment_reference = $1", transaction_id),
                           channel=_channel(agency, lead.get("source"), channel), product=_product(lead.get("source"), None, product), currency=currency,
-                          price=_from_quote(quote, snapshot_extra), details=details or {}, transaction_id=transaction_id)
+                          price=_from_quote(quote, snapshot_extra), details=details or {}, transaction_id=transaction_id,
+                          booked_by_user_id=agency.get("_booked_by_staff"))
         elif existing is None and total_cents:
             await _insert(agency_id=agency["id"], lead=lead, order_id=None, channel=_channel(agency, lead.get("source"), channel),
                           product=_product(lead.get("source"), None, product), currency=(currency or "USD").upper(),

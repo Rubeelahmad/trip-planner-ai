@@ -229,6 +229,7 @@ function PlatformFooter() {
     { label: t("nav.hotels"), href: "/hotels" },
     { label: t("nav.packages"), href: "/packages" },
     { label: t("nav.popularSearches"), href: "/popular-searches" },
+    { label: t("manageBooking.footerLink"), href: "/manage-booking" },
   ];
   const agencies: FooterLink[] = [
     { label: t("portal.linkOverview"), href: "/for-agencies" },

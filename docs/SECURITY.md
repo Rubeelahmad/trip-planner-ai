@@ -239,3 +239,9 @@ FastAPI's interactive docs (`/docs`, `/redoc`) and `/openapi.json` list every en
 - **Dependency:** the link is only e-mailed when SMTP is configured (`SMTP_HOST`, `SMTP_FROM_EMAIL`). Otherwise nothing is sent and a warning is logged.
 - **Risk to know:** whoever controls the super admin's mailbox can reset the platform owner's password. Use a mailbox with two-factor sign-in.
 - **One super admin:** the env account is only created when none exists; API roles cannot be `super_admin`; and the partial unique index `uniq_single_super_admin` rejects a second row at the database. Changing the owner's address is a deliberate database update, not a new account.
+
+## Manage my booking and agency-staff bookings
+
+- **Customer access:** reference + e-mail + a 6-digit one-time code (HMAC-hashed with the server key, 10 minutes, 5 tries, newest only, one per minute per booking, rate-limited per IP and e-mail, identical answers whether or not the booking exists). The result is a 60-minute pass whose token type no dashboard route accepts, and every action re-checks that the booking's e-mail is the verified one; a booking id from the browser is never trusted.
+- **Cancellation:** the airline quote is read live, the customer confirms that exact quote once, the airline is cancelled once and the original payment refunded through the existing guarded refund pipeline; an uncertain airline answer is never retried blindly (the order is re-read, then a person decides).
+- **Agency staff recognition:** the discount (no agency markup) is decided on the server from the dashboard token of an active agency admin or agent of the agency whose site is used; no other token, header or request field can claim it.

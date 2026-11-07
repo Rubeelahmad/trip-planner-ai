@@ -270,6 +270,19 @@ async def create_refund_request(*, agency_id: int, lead_id: int, order_id: int |
     return await get_refund_any(row["id"])
 
 
+async def open_refund_exists(transaction_id: str) -> bool:
+    """True while a refund for this payment is in flight (a second one cannot be opened; the unique index also enforces it)."""
+    return bool(await get_pool().fetchval(
+        "SELECT 1 FROM booking_refund_requests WHERE payment_reference = $1 AND status IN ('requested', 'under_review', 'needs_info', 'approved', 'processing') LIMIT 1",
+        transaction_id))
+
+
+async def list_refunds_for_transaction(transaction_id: str) -> list[dict]:
+    rows = await get_pool().fetch(
+        "SELECT status, requested_cents, approved_cents, requested_at AS created_at FROM booking_refund_requests WHERE payment_reference = $1 ORDER BY id DESC", transaction_id)
+    return [dict(r) for r in rows]
+
+
 async def get_refund_any(refund_id: int) -> dict | None:
     return _row(await get_pool().fetchrow(f"{_REFUND_SELECT} WHERE r.id = $1", refund_id))
 

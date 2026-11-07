@@ -559,6 +559,28 @@ async def pay_for_held_order(order_id: str, amount: str, currency: str) -> dict:
     return data.get("data") or {}
 
 
+async def get_order(order_id: str) -> dict:
+    """Reads the order from Duffel (GET /air/orders/{id}) and returns what cancellation needs: whether it is already cancelled, which
+    actions the airline allows (`available_actions`, None when Duffel did not say), and the refund conditions with their penalty. Raises
+    httpx errors on failure: the caller decides what that means (it never assumes an order can be cancelled)."""
+    data = await duffel_get(f"/air/orders/{order_id}", {})
+    order = data.get("data") or {}
+    conditions = order.get("conditions") or {}
+    refund = conditions.get("refund_before_departure") or {}
+    change = conditions.get("change_before_departure") or {}
+    actions = order.get("available_actions")
+    return {
+        "id": order.get("id"),
+        "booking_reference": order.get("booking_reference"),
+        "total_amount": order.get("total_amount"),
+        "currency": order.get("total_currency"),
+        "cancelled": bool(order.get("cancelled_at")) or str(order.get("status") or "").lower() == "cancelled",
+        "available_actions": list(actions) if isinstance(actions, list) else None,
+        "refund_before_departure": {"allowed": refund.get("allowed"), "penalty_amount": refund.get("penalty_amount"), "penalty_currency": refund.get("penalty_currency")} if refund else None,
+        "change_before_departure": {"allowed": change.get("allowed"), "penalty_amount": change.get("penalty_amount"), "penalty_currency": change.get("penalty_currency")} if change else None,
+    }
+
+
 async def quote_order_cancellation(order_id: str) -> dict:
     """Step 1 of Duffel's two-step cancellation flow (POST
     /air/order_cancellations) — a PREVIEW only, nothing is cancelled yet.

@@ -193,9 +193,28 @@ async def resolve_agency_key(raw_key: str | None) -> tuple[dict | None, str | No
     return agency, None
 
 
+STAFF_BOOKING_KEY = "_booked_by_staff"
+
+
+async def _agency_staff_member(agency: dict, authorization: str | None) -> "CurrentUser | None":
+    """The signed-in staff member of THIS agency behind a booking request, or None. Checked on the server from the dashboard token (the browser
+    only forwards it): the user must be active, an agency admin or agent, and belong to the agency whose site is being used, so a customer
+    cannot claim it and one agency's staff get nothing on another agency's site."""
+    if not authorization or authorization[:7].lower() != "bearer " or agency.get("is_platform_owned"):
+        return None
+    try:
+        user = await get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=authorization[7:].strip()))
+    except HTTPException:
+        return None
+    if user.role not in ("agency_admin", "agency_agent") or user.acting_super_admin or user.agency_id != agency.get("id"):
+        return None
+    return user
+
+
 async def get_widget_context(
     x_agency_key: str | None = Header(default=None),
     x_visitor_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
 ) -> WidgetContext:
     agency, problem = await resolve_agency_key(x_agency_key)
     if agency is None and problem is None:
@@ -208,6 +227,10 @@ async def get_widget_context(
             status_code=403,
             detail=f"{agency['name']}'s AI planner is currently unavailable. Please contact them directly.",
         )
+    staff = await _agency_staff_member(agency, authorization) if agency is not None else None
+    if staff is not None:
+        # The agency dict travels to the pricing code, which sees this and leaves the agency's own markup off (see quote_for_agency).
+        agency = {**agency, STAFF_BOOKING_KEY: staff.id}
     return WidgetContext(agency=agency, visitor_id=clean_visitor_id(x_visitor_id))
 
 

@@ -4,7 +4,9 @@ Two models live in the same append-only table (`model` column); the old agency-c
 never resolved for a new quote:
   * 'platform_fee'  the fee an AGENCY owes Plan To Travel on its bookings (a percentage of the supplier total, per agency and product,
                     default 3 %); it is never added to the traveller's price;
-  * 'direct_markup' the markup on a DIRECT booking made on the main website (default 3 %), independent of any agency fee.
+  * 'direct_markup' the markup on a DIRECT booking made on the main website (default 3 %), independent of any agency fee;
+  * 'agency_markup' (v5) the agency's own markup on a booking made on its site (default 0 %, set per agency by the Super Admin).
+From calc version 5 the traveller PAYS the platform fee (it is not refundable) and the agency markup, both shown in the price.
 `agency_bps` is kept for legacy rows and is always 0 on new policies: an agency earns no commission from Plan To Travel.
 
 The commission policy below this line is the original description, still true for how a policy is versioned and resolved.
@@ -26,7 +28,7 @@ from app.platform import repo
 from app.platform.pricing import COMMISSION_BASES
 
 PRODUCTS = ("flight", "hotel", "all")
-MODELS = ("platform_fee", "direct_markup")
+MODELS = ("platform_fee", "direct_markup", "agency_markup")
 
 
 class PolicyError(Exception):
@@ -95,6 +97,8 @@ async def create_policy(*, actor_id: int | None, actor_email: str | None, agency
         raise PolicyError("An exemption applies to one agency.")
     if model == "direct_markup" and agency_id is not None:
         raise PolicyError("The direct-booking markup applies to the main website, not to one agency.")
+    if model == "agency_markup" and agency_id is not None and (await repo.get_agency(agency_id) or {}).get("is_platform_owned"):
+        raise PolicyError("Plan To Travel's own site has no agency markup: use the direct-booking markup.")
     row = await repo.get_pool().fetchrow(
         """
         INSERT INTO commission_policies (agency_id, product, agency_bps, platform_bps, commission_base, is_exemption, effective_from, effective_to,
@@ -170,7 +174,9 @@ async def agency_view(agency_id: int) -> dict:
     current = {}
     for product in ("flight", "hotel"):
         p = await resolve(agency_id, product, now)
-        current[product] = {"platform_fee_bps": p["platform_bps"], "fee_base": p["commission_base"], "policy_id": p["id"], "effective_from": p.get("effective_from")}
+        markup = await resolve(agency_id, product, now, model="agency_markup")
+        current[product] = {"platform_fee_bps": p["platform_bps"], "agency_markup_bps": markup["platform_bps"], "fee_base": p["commission_base"], "policy_id": p["id"],
+                            "effective_from": p.get("effective_from")}
     history = [{"id": p["id"], "product": p["product"], "platform_fee_bps": p["platform_bps"], "fee_base": p["commission_base"],
                 "effective_from": p["effective_from"], "effective_to": p["effective_to"], "state": p["state"], "is_exemption": p["is_exemption"]}
                for p in await list_policies(agency_id=agency_id, model="platform_fee")]

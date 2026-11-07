@@ -37,6 +37,9 @@ async def accrue(booking: dict) -> int:
     if booking["payment_status"] != "succeeded":
         return 0
     if booking.get("supplier_status") in ("failed", "cancelled"):
+        if booking.get("supplier_status") == "cancelled" and await get_pool().fetchval(
+                "SELECT 1 FROM booking_refund_requests WHERE payment_reference = $1 AND supplier_cancellation = 'confirmed' LIMIT 1", booking["payment_reference"]):
+            return 0          # cancelled by a refund (the customer's own cancellation): the refund reverses what is refundable and Plan To Travel keeps its fee
         return await _void_unearned(booking)          # a booking the supplier did not confirm earns no fee
     written = 0
     # (beneficiary, amount, rate, kind, idempotency key). The platform fee is what the AGENCY owes Plan To Travel; the direct markup
@@ -46,11 +49,15 @@ async def accrue(booking: dict) -> int:
     if int(booking.get("platform_fee_minor") or 0):
         entries.append(("platform", booking["platform_fee_minor"], booking.get("platform_fee_bps"), "platform_fee", f"accrual:{booking['id']}:platform_fee"))
     legacy = booking.get("calc_version") in ("1", "2", "3")
+    v5 = str(booking.get("calc_version") or "0").isdigit() and int(booking["calc_version"]) >= 5
     if int(booking["platform_commission_minor"] or 0):
-        kind = "legacy_platform_commission" if legacy else "direct_markup"
+        # v5: the platform fee the TRAVELLER paid (non-refundable); v4: the direct-booking markup; before: the old platform commission.
+        kind = "legacy_platform_commission" if legacy else "traveller_platform_fee" if v5 else "direct_markup"
         entries.append(("platform", booking["platform_commission_minor"], booking["platform_commission_bps"], kind, f"accrual:{booking['id']}:platform"))
-    if int(booking["agency_commission_minor"] or 0) and legacy:
-        entries.append(("agency", booking["agency_commission_minor"], booking["agency_commission_bps"], "legacy_agency_commission", f"accrual:{booking['id']}:agency"))
+    if int(booking["agency_commission_minor"] or 0):
+        # v5: the agency's markup (owed to the agency, refunded in proportion); before the fee model: the old agency commission.
+        entries.append(("agency", booking["agency_commission_minor"], booking["agency_commission_bps"], "agency_markup" if v5 else "legacy_agency_commission",
+                        f"accrual:{booking['id']}:agency"))
     for beneficiary, amount, bps, kind, key in entries:
         done = await get_pool().fetchval(
             """
@@ -67,7 +74,7 @@ async def _void_unearned(booking: dict) -> int:
     pool = get_pool()
     rows = await pool.fetch(
         "SELECT beneficiary, kind, COALESCE(sum(amount_minor), 0) AS remaining FROM earnings_ledger "
-        "WHERE booking_id = $1 AND kind IN ('platform_fee', 'direct_markup') GROUP BY beneficiary, kind", booking["id"])
+        "WHERE booking_id = $1 AND kind IN ('platform_fee', 'direct_markup', 'traveller_platform_fee', 'agency_markup') GROUP BY beneficiary, kind", booking["id"])
     written = 0
     for r in rows:
         if int(r["remaining"]) <= 0:
@@ -84,10 +91,13 @@ async def reverse_for_refund(refund: dict) -> int:
     """A completed refund reverses each beneficiary's accrual in the refunded proportion (policy: proportional; the amount is never
     more than what is left of the accrual). One reversal per refund and beneficiary, however many times this runs."""
     pool = get_pool()
-    booking = await pool.fetchrow("SELECT id, paid_minor, total_minor FROM bookings WHERE payment_reference = $1", refund["payment_reference"])
+    booking = await pool.fetchrow(
+        "SELECT id, paid_minor, total_minor, platform_commission_minor, payment_fee_minor, calc_version FROM bookings WHERE payment_reference = $1", refund["payment_reference"])
     if booking is None:
         return 0
     paid = int(booking["paid_minor"] or booking["total_minor"])
+    # Pricing v5: the platform fee and the payment fee are not refundable, so the markup is reversed against what CAN be refunded.
+    refundable_base = max(paid - int(booking["platform_commission_minor"] or 0) - int(booking["payment_fee_minor"] or 0), 1) if str(booking["calc_version"]).isdigit() and int(booking["calc_version"]) >= 5 else paid
     amount = int(refund.get("approved_cents") or refund["requested_cents"])
     written = 0
     agency_id = await pool.fetchval("SELECT agency_id FROM bookings WHERE id = $1", booking["id"])
@@ -98,11 +108,14 @@ async def reverse_for_refund(refund: dict) -> int:
         beneficiary, kind, original, accrued = row["beneficiary"], row["kind"], int(row["original"]), int(row["remaining"])
         if original <= 0:
             continue
-        share = min(pricing.refundable_share(amount, paid, original), max(accrued, 0))      # never reverse more than remains
+        if kind == "traveller_platform_fee":
+            continue                                    # Plan To Travel keeps the fee the traveller paid, whatever the supplier refunds
+        base = refundable_base if kind == "agency_markup" else paid
+        share = min(pricing.refundable_share(amount, base, original), max(accrued, 0))      # never reverse more than remains
         if share <= 0:
             continue
         # The key keeps the old shape for rows that predate the platform-fee model (no kind), so a re-run never double-reverses them.
-        key = f"reversal:{refund['id']}:{beneficiary}" + (f":{kind}" if kind in ("platform_fee", "direct_markup") else "")
+        key = f"reversal:{refund['id']}:{beneficiary}" + (f":{kind}" if kind in ("platform_fee", "direct_markup", "agency_markup", "traveller_platform_fee") else "")
         done = await pool.fetchval(
             """
             INSERT INTO earnings_ledger (booking_id, agency_id, beneficiary, entry_type, amount_minor, currency, refund_request_id, idempotency_key, kind)
@@ -349,7 +362,7 @@ async def revenue_summary() -> dict:
         item = dict(r)
         item["kind"] = item["kind"] or "legacy_platform_commission"
         item["net_minor"] = int(r["accrued_minor"]) - int(r["reversed_minor"])
-        item["is_revenue"] = item["kind"] in ("platform_fee", "direct_markup")
+        item["is_revenue"] = item["kind"] in ("platform_fee", "direct_markup", "traveller_platform_fee")
         rows.append(item)
     positions = await fee_position()
     collected: dict[str, int] = {}

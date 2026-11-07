@@ -42,11 +42,11 @@ async def test_new_agencies_inherit_the_default_3_percent_fee_for_flights_and_ho
             assert (p["agency_bps"], p["platform_bps"], p["commission_base"], p["model"]) == (0, 300, "supplier_total", "platform_fee")
 
 
-async def test_an_agency_booking_is_charged_the_fee_but_the_traveller_is_not(tenants):
+async def test_an_agency_traveller_pays_the_fee_and_the_default_agency_markup_is_zero(tenants):
     a, _ = tenants
     quote = await quote_for_agency(a["agency"], product="flight", provider_base=1000.0, currency="USD")
-    assert quote.fee_owed == 30.0 and quote.fee_owed_bps == 300                      # the agency owes 3% of 1000
-    assert (quote.agency_markup, quote.platform_fee, quote.customer_facing) == (0.0, 0.0, 1000.0)   # nothing added to the traveller's price
+    assert (quote.agency_markup, quote.platform_fee, quote.customer_facing) == (0.0, 30.0, 1030.0)   # 1000 + 0% markup + 3% platform fee
+    assert quote.platform_fee_bps == 300 and quote.fee_owed == 0.0                                   # nothing is owed by the agency any more
     assert quote.policy_id is not None
 
 
@@ -87,12 +87,12 @@ async def test_company_a_1_percent_company_b_3_percent_company_c_splits_flight_a
     await commission_policy.create_policy(actor_id=super_admin["id"], actor_email="x", agency_id=ag_b, product="flight", agency_bps=0, platform_bps=200, reason="Company C flights 2%")
     await commission_policy.create_policy(actor_id=super_admin["id"], actor_email="x", agency_id=ag_b, product="hotel", agency_bps=0, platform_bps=400, reason="Company C hotels 4%")
     qa = await quote_for_agency(a["agency"], product="flight", provider_base=1000.0, currency="EUR")
-    assert qa.fee_owed == 10.0                                                                       # 1% of 1000
+    assert qa.platform_fee == 10.0                                                                   # 1% of 1000
     qa_hotel = await quote_for_agency(a["agency"], product="hotel", provider_base=2000.0, currency="EUR")
-    assert qa_hotel.fee_owed == 20.0                                                                 # 1% of 2000
+    assert qa_hotel.platform_fee == 20.0                                                             # 1% of 2000
     qb_flight = await quote_for_agency(b["agency"], product="flight", provider_base=1000.0, currency="EUR")
     qb_hotel = await quote_for_agency(b["agency"], product="hotel", provider_base=1000.0, currency="EUR")
-    assert (qb_flight.fee_owed, qb_hotel.fee_owed) == (20.0, 40.0)                                   # different rates per product
+    assert (qb_flight.platform_fee, qb_hotel.platform_fee) == (20.0, 40.0)                           # different rates per product
 
 
 async def test_changing_the_global_default_does_not_touch_an_agencys_custom_rate(tenants, super_admin):
@@ -157,13 +157,13 @@ async def test_an_exemption_and_the_fee_base_are_respected_by_new_quotes(tenants
                                           is_exemption=True, reason="Launch partner")
     qa = await quote_for_agency(a["agency"], product="flight", provider_base=1000.0, currency="USD")
     qb = await quote_for_agency(b["agency"], product="flight", provider_base=1000.0, currency="USD")
-    assert (qa.fee_owed_bps, qb.fee_owed_bps) == (60, 300)
+    assert (qa.platform_fee_bps, qb.platform_fee_bps) == (60, 300)
     await commission_policy.create_policy(actor_id=None, actor_email="x", agency_id=b["agency"]["id"], product="flight", agency_bps=0, platform_bps=300,
                                           commission_base="supplier_base_excl_tax", reason="Fee on the base fare only")
     q = await quote_for_agency(b["agency"], product="flight", provider_base=1000.0, currency="USD", supplier_tax=200.0)
-    assert q.breakdown.platform_fee_base_minor == 80_000 and q.breakdown.platform_fee_minor == 2400
+    assert q.breakdown.commission_base_minor == 80_000 and q.breakdown.platform_commission_minor == 2400
     hotel = await quote_for_agency(b["agency"], product="hotel", provider_base=1000.0, currency="USD", supplier_tax=200.0)
-    assert hotel.breakdown.platform_fee_base_minor == 100_000                                              # the flight policy does not cover hotels
+    assert hotel.breakdown.commission_base_minor == 100_000                                                # the flight policy does not cover hotels
 
 
 async def test_direct_bookings_use_their_own_markup_and_never_an_agency_fee(tenants, super_admin):
