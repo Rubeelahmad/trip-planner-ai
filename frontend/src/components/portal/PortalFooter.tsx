@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import {
-  ArrowRight,
   ArrowUp,
   Globe,
   Headset,
@@ -235,6 +234,8 @@ function PlatformFooter() {
     { label: t("portal.linkOverview"), href: "/for-agencies" },
     { label: t("portal.linkPricing"), href: "/for-agencies#pricing" },
     { label: t("portal.linkFaq"), href: "/for-agencies#faq" },
+    { label: t("contactPage.footerContact"), href: "/contact" },
+    { label: t("contactPage.footerDemo"), href: "/contact#demo" },
     { label: t("portal.linkCreateAccount"), href: "/signup" },
     { label: t("portal.linkAgencySignIn"), href: "/login" },
   ];
@@ -253,33 +254,6 @@ function PlatformFooter() {
       <div aria-hidden className="absolute inset-x-0 top-0 h-px bg-linear-to-r from-transparent via-brand/50 to-transparent" />
 
       <div className="mx-auto max-w-7xl px-5 pt-12 sm:px-6">
-        {/* Call to action */}
-        <div className="relative overflow-hidden rounded-3xl bg-linear-to-br from-[#d6136c] via-[#e0457b] to-[#ff8a3d] p-7 text-white shadow-xl shadow-brand/20 sm:p-10">
-          <div aria-hidden className="pointer-events-none absolute -end-10 -top-16 h-56 w-56 rounded-full bg-white/15 blur-3xl" />
-          <div aria-hidden className="pointer-events-none absolute -bottom-20 start-1/3 h-48 w-48 rounded-full bg-[#ffd9a0]/25 blur-3xl" />
-          <div className="relative flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
-            <div className="max-w-xl">
-              <h2 className="font-display text-2xl font-normal leading-tight tracking-tight sm:text-3xl">{t("portal.ctaTitle")}</h2>
-              <p className="mt-2 text-sm leading-relaxed text-white/85">{t("portal.ctaText")}</p>
-            </div>
-            <div className="flex flex-col gap-2.5 sm:flex-row md:shrink-0">
-              <Link
-                href="/"
-                className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-white px-5 text-sm font-semibold text-[#1a1424] shadow-md transition hover:bg-white/90"
-              >
-                {t("portal.ctaPrimary")}
-                <ArrowRight className="h-4 w-4 rtl:rotate-180" aria-hidden />
-              </Link>
-              <Link
-                href="/for-agencies"
-                className="inline-flex h-11 items-center justify-center rounded-xl border-2 border-white/60 px-5 text-sm font-semibold text-white transition hover:bg-white hover:text-[#1a1424]"
-              >
-                {t("portal.ctaSecondary")}
-              </Link>
-            </div>
-          </div>
-        </div>
-
         {/* Link grid */}
         <div className="grid grid-cols-2 gap-x-6 gap-y-10 py-12 lg:grid-cols-[minmax(0,1.5fr)_repeat(3,minmax(0,1fr))_minmax(0,1.3fr)]">
           <div className="col-span-2 lg:col-span-1">
@@ -297,9 +271,11 @@ function PlatformFooter() {
               <ContactItem icon={Mail} href={`mailto:${CONTACT_EMAIL}`}>
                 {CONTACT_EMAIL}
               </ContactItem>
-              <ContactItem icon={Phone} href={`tel:${CONTACT_PHONE.replace(/\s/g, "")}`}>
-                <span dir="ltr">{CONTACT_PHONE}</span>
-              </ContactItem>
+              {CONTACT_PHONE && (
+                <ContactItem icon={Phone} href={`tel:${CONTACT_PHONE.replace(/\s/g, "")}`}>
+                  <span dir="ltr">{CONTACT_PHONE}</span>
+                </ContactItem>
+              )}
               <ContactItem icon={MapPin}>{t("portal.location")}</ContactItem>
             </ul>
           </div>

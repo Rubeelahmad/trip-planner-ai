@@ -30,6 +30,10 @@ export interface BookingRow {
   agency_commission_minor: number;
   platform_commission_bps: number;   // PLT-C %
   platform_commission_minor: number;
+  /** What the agency owes Plan To Travel for this booking (not part of the traveller's total); 0 on bookings priced before the platform-fee model. */
+  platform_fee_bps: number;
+  platform_fee_minor: number;
+  platform_fee_base_minor: number;
   tax_bps: number;
   tax_minor: number;
   payment_fee_minor: number;

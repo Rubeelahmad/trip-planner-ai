@@ -183,6 +183,27 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE INDEX IF NOT EXISTS idx_users_agency ON users (agency_id);
 
+-- Exactly one platform owner: the database refuses a second super_admin row. Created only when the table is already
+-- clean, so an environment that somehow has several still starts (and logs it) instead of failing to boot.
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM users WHERE role = 'super_admin') <= 1 THEN
+        CREATE UNIQUE INDEX IF NOT EXISTS uniq_single_super_admin ON users ((role)) WHERE role = 'super_admin';
+    END IF;
+END $$;
+
+-- One-time "forgot password" links. Only a SHA-256 of the token is stored, so a database read can't be replayed
+-- as a reset link; a token is single-use and short-lived.
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens (user_id);
+
 -- ADD COLUMN IF NOT EXISTS for a database that already has `users` from
 -- before this column existed — see its definition above for why it exists.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ NOT NULL DEFAULT now();
@@ -1824,3 +1845,67 @@ ALTER TABLE booking_refund_requests ADD COLUMN IF NOT EXISTS supplier_cancellati
 -- The one-shot claim that guards the airline call: set atomically before an order is created or a hold is paid, so duplicate or
 -- concurrent payment events can never place two airline orders (or pay one hold twice) for the same payment.
 ALTER TABLE flight_order_requests ADD COLUMN IF NOT EXISTS ticketing_claimed_at TIMESTAMPTZ;
+
+-- Messages from the public Contact Us page (/contact). Saved before anything is e-mailed, so a mail failure never
+-- loses one. email_status records whether the team notification went out.
+CREATE TABLE IF NOT EXISTS contact_messages (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    company TEXT,
+    phone TEXT,
+    business_type TEXT,
+    interest TEXT,
+    message TEXT NOT NULL,
+    email_status TEXT NOT NULL DEFAULT 'pending' CHECK (email_status IN ('pending', 'sent', 'failed', 'disabled')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_contact_messages_created ON contact_messages (created_at DESC);
+
+-- --- Platform fee model (replaces agency commission) -----------------------------------------------------------------------
+-- Agencies no longer earn a commission from the platform. Plan To Travel charges each agency a PLATFORM FEE on the bookings it
+-- makes (a percentage of the supplier total, accrued against the agency and never added to the traveller's price), and direct
+-- bookings on the main website carry a separate DIRECT MARKUP that is platform revenue. Both rates live in commission_policies
+-- (append-only, effective-dated, audited), told apart by `model`. Every row written before this change stays as 'legacy' history
+-- and is never resolved for a new quote and never counted as a platform fee.
+ALTER TABLE commission_policies ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT 'legacy';
+ALTER TABLE commission_policies DROP CONSTRAINT IF EXISTS commission_policies_model_check;
+ALTER TABLE commission_policies ADD CONSTRAINT commission_policies_model_check CHECK (model IN ('legacy', 'platform_fee', 'direct_markup'));
+CREATE INDEX IF NOT EXISTS idx_commission_policies_model ON commission_policies (model, agency_id, product, effective_from DESC);
+INSERT INTO commission_policies (agency_id, product, agency_bps, platform_bps, commission_base, model, reason, created_by_email, effective_from)
+SELECT NULL, 'all', 0, 300, 'supplier_total', 'platform_fee', 'Default platform fee charged to agencies (3%)', 'system', '2000-01-01'
+WHERE NOT EXISTS (SELECT 1 FROM commission_policies WHERE model = 'platform_fee');
+INSERT INTO commission_policies (agency_id, product, agency_bps, platform_bps, commission_base, model, reason, created_by_email, effective_from)
+SELECT NULL, 'all', 0, 300, 'supplier_total', 'direct_markup', 'Default markup on direct bookings made on the main website (3%)', 'system', '2000-01-01'
+WHERE NOT EXISTS (SELECT 1 FROM commission_policies WHERE model = 'direct_markup');
+
+-- The platform fee a booking owes Plan To Travel, snapshotted when it is quoted. It is NOT part of total_minor: the traveller is
+-- never charged it. fee_base_minor is the amount the rate was applied to.
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS platform_fee_bps INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS platform_fee_minor BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS platform_fee_base_minor BIGINT NOT NULL DEFAULT 0;
+
+-- What an earnings_ledger row is: 'platform_fee' (owed by the agency), 'direct_markup' (revenue from a direct booking), or NULL for a
+-- row written under the old commission model ('legacy'). Reversals carry the kind of the accrual they reverse.
+ALTER TABLE earnings_ledger ADD COLUMN IF NOT EXISTS kind TEXT;
+CREATE INDEX IF NOT EXISTS idx_earnings_ledger_kind ON earnings_ledger (kind, agency_id);
+
+-- Money an agency has paid Plan To Travel towards its platform fees (agency_id set), as opposed to other platform receipts.
+ALTER TABLE platform_receipts ADD COLUMN IF NOT EXISTS agency_id BIGINT REFERENCES agencies(id);
+CREATE INDEX IF NOT EXISTS idx_platform_receipts_agency ON platform_receipts (agency_id, received_on DESC);
+
+-- The Super Admin's notification bell: every request that needs the platform team stays here until it is dismissed. ref_key makes the
+-- same event (a retried webhook, a re-clicked button) one row.
+CREATE TABLE IF NOT EXISTS admin_notifications (
+    id BIGSERIAL PRIMARY KEY,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    link TEXT,
+    agency_id BIGINT REFERENCES agencies(id) ON DELETE SET NULL,
+    ref_key TEXT UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    dismissed_at TIMESTAMPTZ,
+    dismissed_by BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_admin_notifications_active ON admin_notifications (created_at DESC) WHERE dismissed_at IS NULL;

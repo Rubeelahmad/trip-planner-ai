@@ -104,7 +104,13 @@ async def seed_super_admin() -> None:
                 "the admin dashboard is unreachable until they are."
             )
         return
-    if await repo.get_user_by_email(email) is not None:
+    if await repo.count_super_admins() > 0:
+        # There is exactly one platform owner. A different SUPER_ADMIN_EMAIL never adds a second one.
+        if await repo.get_user_by_email(email) is None:
+            logger.warning(
+                "A super admin already exists, so SUPER_ADMIN_EMAIL (%s) was NOT created. "
+                "Change the existing account's address in the database instead.", email,
+            )
         return
     if len(password) < 10:
         logger.error("SUPER_ADMIN_PASSWORD must be at least 10 characters; super admin not created.")
@@ -150,3 +156,9 @@ async def run_seed() -> None:
     await seed_plans()
     await seed_super_admin()
     await seed_platform_agency()
+    # Requests that were waiting before the notification bell existed still get their alert (idempotent; dismissed ones stay dismissed).
+    from app.platform import admin_alerts
+
+    added = await admin_alerts.backfill_pending()
+    if added:
+        logger.info("added %d admin alert(s) for requests that were already pending", added)

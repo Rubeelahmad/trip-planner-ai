@@ -73,7 +73,8 @@ def _from_quote(quote, extra: dict | None = None) -> dict:
         "supplier_minor": b.supplier_minor, "agency_commission_bps": b.agency_commission_bps, "agency_commission_minor": b.agency_commission_minor,
         "platform_commission_bps": b.platform_commission_bps, "platform_commission_minor": b.platform_commission_minor, "tax_bps": b.tax_bps,
         "tax_minor": b.tax_minor, "payment_fee_minor": b.payment_fee_minor, "total_minor": b.total_minor, "calc_version": b.version,
-        "pricing": snapshot, "policy_id": b.policy_id,
+        "pricing": snapshot, "policy_id": b.policy_id, "platform_fee_bps": b.platform_fee_bps, "platform_fee_minor": b.platform_fee_minor,
+        "platform_fee_base_minor": b.platform_fee_base_minor,
     }
 
 
@@ -89,8 +90,8 @@ _INSERT = """
     INSERT INTO bookings (public_ref, agency_id, lead_id, flight_order_request_id, channel, product, currency, supplier_minor,
                           agency_commission_bps, agency_commission_minor, platform_commission_bps, platform_commission_minor,
                           tax_bps, tax_minor, payment_fee_minor, total_minor, calc_version, pricing, details, customer,
-                          payment_reference, policy_id)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+                          payment_reference, policy_id, platform_fee_bps, platform_fee_minor, platform_fee_base_minor)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
     ON CONFLICT (payment_reference) DO NOTHING RETURNING id
 """
 
@@ -104,6 +105,7 @@ async def _insert(*, agency_id, lead, order_id, channel, product, currency, pric
                 price["agency_commission_bps"], price["agency_commission_minor"], price["platform_commission_bps"], price["platform_commission_minor"],
                 price["tax_bps"], price["tax_minor"], price["payment_fee_minor"], price["total_minor"], price["calc_version"],
                 price["pricing"], details, customer, transaction_id, price.get("policy_id"),
+                price.get("platform_fee_bps", 0), price.get("platform_fee_minor", 0), price.get("platform_fee_base_minor", 0),
             )
             return
         except asyncpg.UniqueViolationError as e:
@@ -311,7 +313,8 @@ _LIST_SELECT = """
 def _net_revenue(row: dict) -> int:
     """What the platform keeps from this booking after refunds: its own commission (plus the agency commission on the platform's
     own agency, which is the platform's revenue), reduced in the refunded proportion."""
-    earned = int(row["platform_commission_minor"]) + (int(row["agency_commission_minor"]) if row.get("is_platform_owned") else 0)
+    earned = (int(row["platform_commission_minor"]) + int(row.get("platform_fee_minor") or 0)
+              + (int(row["agency_commission_minor"]) if row.get("is_platform_owned") else 0))
     paid = int(row["paid_minor"] or 0)
     kept = 1 - min(int(row["refunded_minor"] or 0), paid) / paid if paid else 1
     return round(earned * kept) if row["payment_status"] == "succeeded" else 0

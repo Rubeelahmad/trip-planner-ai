@@ -692,6 +692,30 @@ def itinerary_ready_html(lead: dict, agency: dict, *, pdf_url: str) -> str:
     )
 
 
+def plan_email_html(name: str, agency: dict, *, destination: str, dates: str, travellers: str, pdf_url: str | None) -> str:
+    """To the traveller who pressed "Email plan": their itinerary, attached as a PDF, with the trip in one glance and a link as a backup
+    (see notifications.send_plan_email)."""
+    facts = "".join(
+        _detail_row(label, _esc(value))
+        for label, value in (("Destination", destination), ("Dates", dates), ("Travellers", travellers))
+        if value
+    )
+    table = f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 18px 0;">{facts}</table>' if facts else ""
+    link = _buttons(_button("Open your itinerary online", pdf_url)) if pdf_url else ""
+    body = (
+        _hero("Your trip plan", f"Your plan for {_esc(destination)}" if destination else "Your trip plan",
+              f"Hi {_esc(name)}, your itinerary from {_esc(agency['name'])} is attached to this email as a PDF.")
+        + table
+        + link
+        + _callout("Save the PDF to your phone so you can open it offline while you travel. Prices are indicative until the trip is booked.", "info")
+        + _reply_note(agency)
+    )
+    return _wrap(
+        f"Your trip plan from {agency['name']}", body, agency=agency, tag="Itinerary",
+        preheader="Your itinerary is attached as a PDF.", reason=_TRAVELER_REASON,
+    )
+
+
 def custom_proposal_shared_html(proposal: dict, agency: dict, *, share_url: str) -> str:
     """To the traveler — an agency-authored custom proposal (see
     notifications/routers/agency.py's send_custom_proposal_email),
@@ -977,6 +1001,17 @@ def password_changed_html(name: str, *, when: str) -> str:
         + _callout("<strong>If it wasn't you</strong>, reply to this email right away so we can secure your account.", "danger")
     )
     return _wrap("Your password was changed", body, tag="Security", preheader="Your Plan To Travel password was changed.", reason=_AGENCY_REASON)
+
+
+def password_reset_html(name: str, *, reset_url: str, minutes: int) -> str:
+    """The "forgot password" e-mail: one button, an expiry, and a plain "ignore this if it wasn't you"."""
+    body = (
+        _hero("Security", "Reset your password", f"Hi {_esc(name)}, we received a request to reset the password on your Plan To Travel account.")
+        + _buttons(_button("Choose a new password", reset_url))
+        + _p(f"This link works once and expires in {minutes} minutes.", muted=True, small=True)
+        + _callout("<strong>If you didn't ask for this</strong>, you can ignore this email. Your password stays the same.", "info")
+    )
+    return _wrap("Reset your password", body, tag="Security", preheader="Use this link to choose a new Plan To Travel password.", reason=_AGENCY_REASON)
 
 
 # --- platform-team notifications ------------------------------------------------

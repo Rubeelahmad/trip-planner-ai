@@ -768,6 +768,22 @@ class ProfileUpdate(BaseModel):
     _v_avatar = field_validator("avatar_url")(classmethod(lambda cls, v: _optional_url(v)))
 
 
+class ForgotPasswordRequest(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def _v_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
+
+    _v_new_password = field_validator("new_password")(classmethod(lambda cls, v: _password(v)))
+
+
 class ChangePasswordRequest(BaseModel):
     """Changing your OWN password — unlike PasswordReset (an admin
     resetting someone ELSE's), this requires proving you know the current
@@ -1005,6 +1021,46 @@ class HotelBookingRequest(BaseModel):
 
     _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
     _v_phone = field_validator("phone")(classmethod(lambda cls, v: _phone(v)))
+
+
+_BUSINESS_TYPES = {"travel_agency", "independent_advisor", "travel_management_company", "travel_technology", "other"}
+_INTERESTS = {
+    "ai_travel_planner", "ai_sales_agent", "whatsapp_automation", "agency_website",
+    "flight_hotel_booking", "complete_platform", "custom_automation",
+}
+
+
+class ContactMessageCreate(BaseModel):
+    """The form on /contact. Free text is length-capped; the two pick-lists only accept the values the form offers."""
+    name: str = Field(min_length=2, max_length=120)
+    email: str
+    company: str | None = Field(default=None, max_length=120)
+    phone: str | None = Field(default=None, max_length=40)
+    business_type: str | None = Field(default=None, max_length=40)
+    interest: str | None = Field(default=None, max_length=40)
+    message: str = Field(min_length=10, max_length=3000)
+    # Honeypot: real visitors never see or fill this; bots do. Anything in it is dropped silently.
+    website: str | None = Field(default=None, max_length=200)
+
+    _v_email = field_validator("email")(classmethod(lambda cls, v: _email(v)))
+
+    @field_validator("business_type")
+    @classmethod
+    def _v_business_type(cls, v: str | None) -> str | None:
+        if v in (None, ""):
+            return None
+        if v not in _BUSINESS_TYPES:
+            raise ValueError("Choose one of the listed business types.")
+        return v
+
+    @field_validator("interest")
+    @classmethod
+    def _v_interest(cls, v: str | None) -> str | None:
+        if v in (None, ""):
+            return None
+        if v not in _INTERESTS:
+            raise ValueError("Choose one of the listed interests.")
+        return v
 
 
 class DemoRequestCreate(BaseModel):

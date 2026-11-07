@@ -14,7 +14,7 @@ type TabKey = "bookings" | "invoices" | "log";
 const COPY: Record<BookingsMode, { description: string; invoicesLabel: string }> = {
   agency: { description: "Every booking your travellers make, with its payment, supplier and refund status kept separate, the price split and the invoices.", invoicesLabel: "Invoices" },
   // "Invoices" under /admin is the SaaS billing page, so this tab says what it is.
-  admin: { description: "Every booking across every agency, with the commission split, the platform's net revenue and the booking invoices.", invoicesLabel: "Booking invoices" },
+  admin: { description: "Every booking across every agency, with the platform fee, the platform's net revenue and the booking invoices.", invoicesLabel: "Booking invoices" },
 };
 
 function Hub({ mode }: { mode: BookingsMode }) {

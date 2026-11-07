@@ -48,7 +48,7 @@ function ThreadRow({
           onClick={onDelete}
           disabled={deleting}
           aria-label="Confirm delete"
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-danger text-white transition hover:brightness-95 disabled:opacity-60"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-danger text-white transition hover:brightness-95 disabled:opacity-60 md:h-6 md:w-6"
         >
           {deleting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
         </button>
@@ -56,7 +56,7 @@ function ThreadRow({
           onClick={() => setConfirming(false)}
           disabled={deleting}
           aria-label="Cancel delete"
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border text-muted transition hover:text-foreground"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted transition hover:text-foreground md:h-6 md:w-6"
         >
           <X className="h-3 w-3" />
         </button>
@@ -93,7 +93,7 @@ function ThreadRow({
         }}
         aria-label="Delete trip"
         title="Delete trip"
-        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted opacity-0 transition hover:bg-danger/10 hover:text-danger group-hover:opacity-100 focus:opacity-100"
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted transition hover:bg-danger/10 hover:text-danger focus:opacity-100 md:h-6 md:w-6 md:opacity-0 md:group-hover:opacity-100"
       >
         <Trash2 className="h-3.5 w-3.5" />
       </button>

@@ -1,4 +1,31 @@
-# Commissions, pricing and earnings
+# Platform fees, pricing and earnings
+
+> **Current model (2026-11).** Agencies no longer earn a commission from Plan To Travel. Plan To Travel earns a **platform fee** from each agency, and a separate **direct markup** on bookings made on its own website. Everything below the line "Legacy: the agency-commission model" describes how bookings were priced before this change and is kept because those bookings, invoices and ledger rows still exist. Payment mechanics are in [TRAVEL_PAYMENT_ARCHITECTURE.md](TRAVEL_PAYMENT_ARCHITECTURE.md).
+
+## The two scenarios
+
+| | Agency booking (agency site, WhatsApp, embed) | Direct booking (main website) |
+|---|---|---|
+| Who the booking belongs to | the agency | the platform-owned agency (`agencies.is_platform_owned`), visible to Super Admin only |
+| What the traveller pays | the supplier price (taxes included); no platform amount is added. What the agency charges its own customer is the agency's business and is not modelled | supplier price + the **direct markup** (default 3 %) |
+| What Plan To Travel earns | the **platform fee**: fee base x the agency's rate for that product (default 3 %) | the direct markup |
+| Who owes it | the agency, accrued in the ledger as `kind = platform_fee` | the traveller already paid it inside the price |
+| Agency commission | none | none |
+
+The fee base is the supplier's quoted total, taxes included (`supplier_total`), unless a rate's `commission_base` says `supplier_base_excl_tax` and the supplier itemised its tax (otherwise the whole total is used). Decided with the owner: the fee base is the supplier total; a partial or full refund reverses the fee in proportion to the refunded share of what was paid; a booking the supplier failed or cancelled earns no fee (the accrual is taken back by a new negative row).
+
+## Configuration (Super Admin only)
+
+`commission_policies` is still the one table, append-only and effective-dated, now with a `model` column: `platform_fee` (what an agency owes), `direct_markup` (the main-website markup) or `legacy` (history, never resolved for a new quote). `agency_bps` is always 0 on a new row. The schema seeds a global 3 % platform fee and a global 3 % direct markup. A rate for one agency (and product) beats the global default; a change is a new row that cannot start in the past, so a booking keeps the rate it was quoted at (its snapshot is `bookings.platform_fee_bps / platform_fee_minor / platform_fee_base_minor`, plus `policy_id`). Changing the global default never touches a custom rate. Every create and end is written to `admin_audit_log` (`commission_policy.create` / `.end`, with the model and reason), and the policy row records who set it and when.
+
+Screens: Super Admin, Billing, **Platform fees** (`/admin/commissions`): revenue, defaults, what each agency owes, the rate tables per model, and "Record agency payment". Agency: **Platform fees** (`/agency/platform-fees`), read-only: its rates, charged / reversed / paid / outstanding per currency, monthly and yearly totals, payments received, every fee transaction with its booking reference, and a CSV statement.
+
+## What an agency owes
+
+`earnings_ledger` rows with `kind = 'platform_fee'` are the charge (accrual when the payment succeeds; reversal on a refund or an unconfirmed supplier). What an agency has paid is `platform_receipts` rows with an `agency_id` (Super Admin records them against the bank statement). Outstanding = accrued - reversed - paid. These are ledger figures, not a bank balance, and there is no automatic collection: how the agency pays (invoice, bank transfer) is an operational arrangement, and nothing here moves money.
+
+## Legacy: the agency-commission model
+
 
 The markup on a booking, who sets it, how it is stored, and how it turns into earnings and settlements. Payment mechanics are in [TRAVEL_PAYMENT_ARCHITECTURE.md](TRAVEL_PAYMENT_ARCHITECTURE.md).
 

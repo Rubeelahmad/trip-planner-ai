@@ -419,6 +419,12 @@ async def lead_whatsapp_conversation(lead_id: int):
 
 # --- demo requests ----------------------------------------------------------------
 
+@router.get("/contact-messages")
+async def list_contact_messages(limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0)):
+    rows, total = await repo.list_contact_messages(limit=limit, offset=offset)
+    return {"messages": rows, "total": total}
+
+
 @router.get("/demo-requests")
 async def list_demo_requests(
     status: Literal["new", "contacted", "scheduled", "completed", "dismissed"] | None = None,

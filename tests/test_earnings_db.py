@@ -8,6 +8,7 @@ import pytest
 
 from app.platform import booking_records, booking_refunds as br, earnings, reconciliation, repo
 from app.platform.security import create_access_token
+from tests.super_admin_helper import borrow_super_admin, return_super_admin
 from tests.test_booking_payments_safety_db import TXN, FakePaddle, _paid, _request, sent_emails  # noqa: F401  (fixtures re-used)
 from tests.test_tenant_isolation_db import tenants  # noqa: F401
 
@@ -24,11 +25,10 @@ def _auth(t, role="agency_admin"):
 
 @pytest.fixture
 async def super_admin():
-    user = await repo.create_user(email=f"sa-{uuid.uuid4().hex[:8]}@platform.test", password_hash="x", full_name="Test Admin", role="super_admin", agency_id=None)
+    user = await borrow_super_admin(uuid.uuid4().hex[:8])
     yield user
     await repo.get_pool().execute("DELETE FROM platform_receipts WHERE reference LIKE 'TEST-%'")
-    await repo.get_pool().execute("DELETE FROM admin_audit_log WHERE admin_user_id = $1", user["id"])
-    await repo.get_pool().execute("DELETE FROM users WHERE id = $1", user["id"])
+    await return_super_admin(user)
 
 
 def _admin(sa):
@@ -70,7 +70,7 @@ async def test_an_earning_is_pending_until_the_supplier_confirms_then_payable(te
     a, _ = tenants
     ticket_failed = await _booking(a, order="failed", txn="txn_earn_failed_1")
     rows = await earnings.ledger_rows(booking_id=ticket_failed["id"])
-    assert rows and {r["status"] for r in rows} == {"pending"}                                         # paid, but the airline side failed: not payable
+    assert sum(int(r["amount_minor"]) for r in rows) == 0                                              # paid, but the airline side failed: nothing is earned
     ticketed = await _booking(a, order="booked", txn="txn_earn_ok_1")
     rows = await earnings.ledger_rows(booking_id=ticketed["id"])
     assert {r["status"] for r in rows} == {"payable"}

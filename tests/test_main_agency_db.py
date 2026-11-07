@@ -11,6 +11,7 @@ from app.platform import booking_pricing, repo
 from app.platform.deps import CurrentUser, require_agency_user
 from app.platform.seed import seed_platform_agency
 from app.platform.security import create_access_token
+from tests.super_admin_helper import borrow_super_admin, return_super_admin
 from tests.test_tenant_isolation_db import tenants  # noqa: F401  (fixture re-used)
 
 VISITOR = "visitor-main-agency-test-0001"
@@ -165,10 +166,9 @@ async def test_a_main_site_lead_belongs_to_main_and_anonymous_visits_create_no_l
 @pytest.fixture
 async def super_admin():
     pool = repo.get_pool()
-    user = await repo.create_user(email=f"sa-{uuid.uuid4().hex[:8]}@platform.test", password_hash="x", full_name="Test Admin", role="super_admin", agency_id=None)
+    user = await borrow_super_admin(uuid.uuid4().hex[:8])
     yield user
-    await pool.execute("DELETE FROM admin_audit_log WHERE admin_user_id = $1", user["id"])
-    await pool.execute("DELETE FROM users WHERE id = $1", user["id"])
+    await return_super_admin(user)
 
 
 async def test_acting_session_opens_the_main_dashboard_without_granting_admin_rights(main, tenants, super_admin):

@@ -49,9 +49,9 @@ const EVENT_LABEL: Record<string, string> = {
   supplier_cancellation_failed: "Airline cancellation failed (nothing was approved)",
   retried: "Refund retried after a failure",
   marked_refunded_manually: "Marked as refunded outside the platform",
-  earnings_reversal_failed: "Commission reversal needs attention",
+  earnings_reversal_failed: "Platform fee reversal needs attention",
   credit_note_failed: "Credit note could not be issued automatically",
-  ledger_reversal_failed: "Commission adjustment needs attention",
+  ledger_reversal_failed: "Platform fee adjustment needs attention",
 };
 
 const ACTOR_LABEL: Record<string, string> = { super_admin: "Plan To Travel team", agency_user: "Agency", customer: "Customer" };
@@ -148,7 +148,7 @@ export default function RefundDetailModal({ id, role, onClose, onChanged }: { id
           : action === "reject" ? "Request declined. The customer has been told why."
             : action === "request_info" ? "Information requested."
               : action === "retry" ? "The refund was sent to the payment provider again."
-                : action === "mark_refunded" ? "Recorded as refunded. The booking, credit note and commission were updated."
+                : action === "mark_refunded" ? "Recorded as refunded. The booking, credit note and platform fee were updated."
                 : "Review started. The customer has been told.",
       );
       setNote("");
@@ -313,7 +313,7 @@ export default function RefundDetailModal({ id, role, onClose, onChanged }: { id
             </Notice>
           )}
           {r.status === "succeeded" && (
-            <Notice tone="success" icon={CheckCircle2} title="Refunded">The payment provider confirmed the refund. Commission is adjusted and a credit note is issued automatically.</Notice>
+            <Notice tone="success" icon={CheckCircle2} title="Refunded">The payment provider confirmed the refund. The platform fee is adjusted and a credit note is issued automatically.</Notice>
           )}
           {creditNoteProblem && <Notice tone="warning" icon={AlertTriangle} title="Credit note">The credit note could not be issued automatically when this refund completed. Check the booking&apos;s invoices.</Notice>}
 

@@ -220,6 +220,7 @@ class Settings(BaseSettings):
     travel_payments_settlement_verified: bool = False
     # Policy defaults for the Super Admin's commission policy (basis points): agency 1.8 %, platform 1.2 %, combined 3 %.
     # Used only to seed the first policy row; after that the policy table is the single source of truth.
+    platform_fee_default_bps: int = 300           # the platform fee / direct markup if the policy table were ever empty
     commission_default_agency_bps: int = 180
     commission_default_platform_bps: int = 120
     # The highest single rate (agency or platform, basis points) the pricing engine accepts: a guard against a mistyped policy.

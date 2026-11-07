@@ -214,3 +214,17 @@ async def resume_past_selection(compiled_graph, config, *, stop_before: frozense
         option_id = snapshot.interrupts[0].value["options"][0]["option_id"]
         async for event in compiled_graph.astream(Command(resume={"option_id": option_id}), config=config, stream_mode="updates"):
             steps.extend(event.keys())
+
+
+@pytest.fixture(autouse=True)
+def _no_admin_alerts_from_other_tests(request, monkeypatch):
+    """The test database is the developer's own: tests that trigger refunds, bookings or sign-ups would otherwise fill the Super Admin's
+    notification bell with fake alerts. Only the notification tests themselves raise real ones."""
+    if request.module.__name__.endswith("test_admin_notifications_db"):
+        return
+    from app.platform import admin_alerts
+
+    async def _no_alert(**kwargs):
+        return None
+
+    monkeypatch.setattr(admin_alerts, "raise_alert", _no_alert)

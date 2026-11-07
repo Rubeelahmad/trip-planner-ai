@@ -14,6 +14,7 @@ from app.platform import arrangement, booking_records, commission_policy, earnin
 from app.platform.deps import CurrentUser, require_agency_user, require_super_admin
 
 agency_router = APIRouter(prefix="/api/agency/earnings", tags=["earnings"])
+agency_fee_router = APIRouter(prefix="/api/agency/platform-fees", tags=["platform-fees"])
 admin_router = APIRouter(prefix="/api/admin/finance", tags=["finance"], dependencies=[Depends(require_super_admin)])
 
 Status = Literal["pending", "payable", "in_settlement", "paid"]
@@ -77,7 +78,57 @@ async def agency_statement(settlement_id: int | None = None, user: CurrentUser =
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="commission-statement.csv"', "Cache-Control": "no-store"})
 
 
+# --- agency: platform fees & charges (read-only) -----------------------------------------------------------
+
+@agency_fee_router.get("")
+async def agency_platform_fees(user: CurrentUser = Depends(require_agency_user)):
+    """What Plan To Travel charges this agency: the fee rates that apply (read-only), what has accrued, what the agency has paid and what
+    is outstanding, per currency, plus monthly and yearly totals. The agency's own customer payments and margin are not here and are never
+    Plan To Travel revenue."""
+    return {
+        "rates": await commission_policy.agency_view(user.agency_id),
+        "position": await earnings.fee_position(user.agency_id),
+        "monthly": await earnings.fee_periods(agency_id=user.agency_id, unit="month"),
+        "yearly": await earnings.fee_periods(agency_id=user.agency_id, unit="year"),
+        "payments": await earnings.fee_receipts(user.agency_id),
+        "read_only": True,
+    }
+
+
+@agency_fee_router.get("/entries")
+async def agency_fee_entries(limit: int = Query(default=25, ge=1, le=100), offset: int = Query(default=0, ge=0), user: CurrentUser = Depends(require_agency_user)):
+    items, total = await earnings.fee_entries(agency_id=user.agency_id, limit=limit, offset=offset)
+    for item in items:
+        item.pop("agency_name", None)
+    return {"total": total, "items": items}
+
+
+@agency_fee_router.get("/statement.csv")
+async def agency_fee_statement(user: CurrentUser = Depends(require_agency_user)):
+    """The platform-fee statement as a spreadsheet: every fee transaction with the booking it belongs to."""
+    items, _ = await earnings.fee_entries(agency_id=user.agency_id, limit=100_000)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["booking_reference", "date", "product", "type", "currency", "amount", "rate_percent"])
+    for r in items:
+        w.writerow([r["public_ref"], r["created_at"].date().isoformat(), r["product"], r["entry_type"], r["currency"], f"{int(r['amount_minor']) / 100:.2f}", f"{(r['rate_bps'] or 0) / 100:g}"])
+    return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="platform-fee-statement.csv"', "Cache-Control": "no-store"})
+
+
 # --- Super Admin ---------------------------------------------------------------------------------------
+
+@admin_router.get("/platform-fees")
+async def platform_fee_revenue():
+    """Plan To Travel's own revenue from platform fees and direct markups, by product, agency and period, with collected and outstanding
+    fees. Agency customer payments and margins are not in it; the old agency commissions are listed apart as legacy."""
+    return await earnings.revenue_summary()
+
+
+@admin_router.get("/platform-fees/entries")
+async def platform_fee_entries(agency_id: int | None = Query(default=None, ge=1), limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)):
+    items, total = await earnings.fee_entries(agency_id=agency_id, limit=limit, offset=offset)
+    return {"total": total, "items": items}
+
 
 @admin_router.get("/agencies")
 async def finance_agencies():
@@ -164,15 +215,18 @@ class ReceiptCreate(BaseModel):
     reference: str = Field(min_length=3, max_length=200)
     note: str | None = Field(default=None, max_length=500)
     received_on: date | None = None
+    agency_id: int | None = Field(default=None, ge=1, description="Set when the money is an agency paying its platform fees")
 
 
 @admin_router.post("/receipts", status_code=201)
 async def record_receipt(req: ReceiptCreate, admin: CurrentUser = Depends(require_super_admin)):
     """Records money the platform actually received for its commission (against a bank statement). This is what turns expected
     platform earnings into reconciled ones."""
+    if req.agency_id is not None and await repo.get_agency(req.agency_id) is None:
+        raise HTTPException(status_code=404, detail="Agency not found.")
     receipt = await earnings.record_receipt(currency=req.currency, amount_minor=req.amount_minor, reference=req.reference, note=req.note,
-                                            received_on=req.received_on, actor_id=admin.id)
-    await repo.record_admin_action(admin_user_id=admin.id, admin_email=admin.email, agency_id=None, action="platform_receipt.record",
+                                            received_on=req.received_on, actor_id=admin.id, agency_id=req.agency_id)
+    await repo.record_admin_action(admin_user_id=admin.id, admin_email=admin.email, agency_id=req.agency_id, action="platform_receipt.record",
                                    details={"receipt_id": receipt["id"], "amount_minor": req.amount_minor, "currency": req.currency.upper(), "reference": req.reference})
     return receipt
 

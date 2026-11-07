@@ -98,7 +98,7 @@ function SupplierCommissionEditor({ booking, onSaved }: { booking: BookingRow; o
   );
 }
 
-/** The ledger rows behind this booking's commissions (Super Admin sees both beneficiaries). */
+/** The ledger rows behind this booking's fees (Super Admin sees them all; older bookings also show legacy commission rows). */
 function EarningsForBooking({ bookingId }: { bookingId: number }) {
   const rows = useApi(() => financeApi.entries({ booking_id: bookingId, limit: 50 }), [bookingId]);
   if (rows.error) return <ErrorNotice message={rows.error} onRetry={rows.reload} />;
@@ -171,45 +171,52 @@ export function BookingDetailDrawer({ mode, bookingId, onClose }: { mode: Bookin
 
             <Section title="Price breakdown">
               <Row label="Supplier subtotal">{money(b.supplier_minor, b.currency)}</Row>
-              <Row label={`Agency commission (${bpsLabel(b.agency_commission_bps)})`}>{money(b.agency_commission_minor, b.currency)}</Row>
-              <Row label={`Platform commission (${bpsLabel(b.platform_commission_bps)})`}>{money(b.platform_commission_minor, b.currency)}</Row>
+              {b.agency_commission_minor > 0 && <Row label={`Agency commission, legacy (${bpsLabel(b.agency_commission_bps)})`}>{money(b.agency_commission_minor, b.currency)}</Row>}
+              {b.platform_commission_minor > 0 && (
+                <Row label={b.platform_fee_minor === 0 && b.is_platform_owned ? `Direct-booking markup (${bpsLabel(b.platform_commission_bps)})` : `Platform commission, legacy (${bpsLabel(b.platform_commission_bps)})`}>
+                  {money(b.platform_commission_minor, b.currency)}
+                </Row>
+              )}
               <Row label={`Taxes (${bpsLabel(b.tax_bps)})`}>{money(b.tax_minor, b.currency)}</Row>
               <Row label="Payment fee">{money(b.payment_fee_minor, b.currency)}</Row>
               <div className="my-1 border-t border-border" />
               <Row label="Total charged" strong>{money(b.total_minor, b.currency)}</Row>
+              {b.platform_fee_minor > 0 && (
+                <Row label={`Platform fee owed by the agency (${bpsLabel(b.platform_fee_bps)}) — not charged to the traveller`}>{money(b.platform_fee_minor, b.currency)}</Row>
+              )}
               <Row label="Paid">{money(b.paid_minor, b.currency)}</Row>
               <Row label="Refunded">{money(b.refunded_minor, b.currency)}</Row>
               {admin && (
                 <>
                   <Row label="Outstanding">{money(b.outstanding_minor, b.currency)}</Row>
-                  <Row label={b.is_platform_owned ? "Platform revenue, net of refunds (main website: includes agency commission)" : "Platform revenue, net of refunds"} strong>
+                  <Row label={b.is_platform_owned ? "Platform revenue, net of refunds (platform fee or direct markup)" : "Platform revenue, net of refunds"} strong>
                     {money(b.net_revenue_minor, b.currency)}
                   </Row>
                 </>
               )}
             </Section>
 
-            <Section title="Commission and earnings">
-              <Row label="Commission policy">{b.policy_id != null ? `#${b.policy_id}` : "Legacy pricing (before policies)"}</Row>
+            <Section title="Platform fee and ledger">
+              <Row label="Fee policy">{b.policy_id != null ? `#${b.policy_id}` : "Legacy pricing (before policies)"}</Row>
               {admin && b.pricing && (
                 <>
-                  <Row label="Commission base">{String(b.pricing.commission_base ?? "supplier_total") === "supplier_total" ? "Supplier total" : "Base fare excluding supplier tax"}</Row>
+                  <Row label="Fee base">{String(b.pricing.commission_base ?? "supplier_total") === "supplier_total" ? "Supplier total" : "Base fare excluding supplier tax"}</Row>
                   <Row label="Quoted at">{b.pricing.quote_created_at ? formatDateTime(String(b.pricing.quote_created_at)) : "—"}</Row>
                   <Row label="Quote valid until">{b.pricing.quote_expires_at ? formatDateTime(String(b.pricing.quote_expires_at)) : "—"}</Row>
                   <Row label="Supplier offer">{mono(b.pricing.offer_reference ? String(b.pricing.offer_reference) : null)}</Row>
                   <Row label="Supplier price check">{b.pricing.validation === "revalidated" ? "Re-checked with the supplier before payment" : String(b.pricing.validation ?? "—")}</Row>
                 </>
               )}
-              <Row label="Agency earned">{money(b.agency_earned_minor, b.currency)}</Row>
-              {admin && <Row label="Platform earned">{money(b.platform_earned_minor ?? 0, b.currency)}</Row>}
+              {b.agency_earned_minor > 0 && <Row label="Agency commission earned (legacy)">{money(b.agency_earned_minor, b.currency)}</Row>}
+              <Row label={b.platform_fee_minor > 0 ? "Platform fee charged" : "Platform revenue accrued"}>{money(b.platform_earned_minor ?? 0, b.currency)}</Row>
               <Row label="Reversed by refunds">{money(b.commission_reversed_minor, b.currency)}</Row>
-              <Row label="Settlement">{SETTLEMENT_LABEL[b.settlement_status] ?? b.settlement_status}</Row>
-              <p className="mt-1 text-[11px] text-muted">Earned means calculated from the policy; it is not cash until a settlement is marked paid.</p>
+              {b.agency_earned_minor > 0 && <Row label="Legacy settlement">{SETTLEMENT_LABEL[b.settlement_status] ?? b.settlement_status}</Row>}
+              <p className="mt-1 text-[11px] text-muted">Charged means calculated from the fee policy; the agency pays it to Plan To Travel, and Super Admin records each payment.</p>
               {admin && <div className="mt-3"><EarningsForBooking bookingId={b.id} /></div>}
             </Section>
 
             {admin && (
-              <Section title="Supplier commission">
+              <Section title="Supplier commission (hotel)">
                 <SupplierCommissionEditor booking={b} onSaved={detail.reload} />
               </Section>
             )}

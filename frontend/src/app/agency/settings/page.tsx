@@ -1,6 +1,7 @@
 "use client";
 
-import { Clock, ExternalLink, ShieldAlert } from "lucide-react";
+import Link from "next/link";
+import { Clock, ExternalLink, MessageCircle, ShieldAlert } from "lucide-react";
 import { Card, ErrorNotice, Notice, PageHeader, Skeleton } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { useDashboard } from "@/components/dashboard/DashboardShell";
@@ -11,7 +12,6 @@ import EmbedSection from "@/components/agency/manage/settings/EmbedSection";
 import PublicKeySection from "@/components/agency/manage/settings/PublicKeySection";
 import BrandingSection from "@/components/agency/manage/settings/BrandingSection";
 import LeadNotificationsSection from "@/components/agency/manage/settings/LeadNotificationsSection";
-import WhatsAppSection from "@/components/agency/manage/settings/WhatsAppSection";
 import AgencyCommissionCard from "@/components/commissions/AgencyCommissionCard";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
@@ -119,7 +119,10 @@ export default function AgencySettingsPage() {
             }}
           />
 
-          <WhatsAppSection canManage={isAgencyAdmin} />
+          <Notice tone="info" icon={MessageCircle} title={t("waIntegration.movedTitle")}>
+            {t("waIntegration.movedBody")}{" "}
+            <Link href="/agency/whatsapp" className="font-semibold text-brand hover:underline">{t("waIntegration.movedLink")}</Link>
+          </Notice>
 
           <AgencyCommissionCard />
 

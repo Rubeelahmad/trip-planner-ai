@@ -22,6 +22,7 @@ import AgencyHeader from "@/components/admin/core/detail/AgencyHeader";
 import BillingCard from "@/components/admin/core/detail/BillingCard";
 import CreditsCard from "@/components/admin/core/detail/CreditsCard";
 import FeaturesCard from "@/components/admin/core/detail/FeaturesCard";
+import PlatformFeeCard from "@/components/admin/core/detail/PlatformFeeCard";
 import ProfileCard from "@/components/admin/core/detail/ProfileCard";
 import { PackagesCard, PublicKeyCard } from "@/components/admin/core/detail/SideCards";
 import AdminWhatsAppCard from "@/components/admin/core/detail/WhatsAppCard";
@@ -194,6 +195,8 @@ export default function AdminAgencyDetailPage() {
             </Card>
 
             <CreditsCard agency={agency} transactions={data.transactions} onChanged={reload} />
+
+            <PlatformFeeCard agencyId={agency.id} isPlatformOwned={Boolean(agency.is_platform_owned)} />
 
             <BillingCard
               agency={agency}

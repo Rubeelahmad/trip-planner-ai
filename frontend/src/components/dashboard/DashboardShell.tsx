@@ -26,6 +26,7 @@ import {
   Receipt,
   Percent,
   RotateCcw,
+  Mail,
   Scale,
   ShieldCheck,
   Star,
@@ -41,6 +42,7 @@ import {
 import Logo from "@/components/Logo";
 import LanguageToggle from "@/components/LanguageToggle";
 import ThemeToggle from "@/components/ThemeToggle";
+import AdminNotificationBell from "@/components/dashboard/AdminNotificationBell";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { Avatar, Notice, Spinner, Tooltip } from "@/components/ui";
 import PaymentResultHost from "@/components/payment/PaymentResultHost";
@@ -104,7 +106,7 @@ const NAV: Record<Area, NavItem[]> = {
     { href: "/agency/whatsapp", label: "WhatsApp leads", labelKey: "dashboard.nav.whatsapp", icon: MessageCircle, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/bookings", label: "Bookings", labelKey: "dashboard.nav.bookings", icon: Ticket, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/refunds", label: "Refunds & payments", labelKey: "dashboard.nav.refunds", icon: RotateCcw, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
-    { href: "/agency/earnings", label: "Earnings", labelKey: "dashboard.nav.earnings", icon: Wallet, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
+    { href: "/agency/platform-fees", label: "Platform fees", labelKey: "dashboard.nav.platformFees", icon: Wallet, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/feedback", label: "Feedback", labelKey: "dashboard.nav.feedback", icon: Star, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/proposals", label: "Proposals", labelKey: "dashboard.nav.proposals", icon: FileText, section: "Sell", sectionKey: "dashboard.nav.sectionSell" },
     { href: "/agency/trip-plans", label: "Trip plans", labelKey: "dashboard.nav.tripPlans", icon: Map, section: "Sell", sectionKey: "dashboard.nav.sectionSell" },
@@ -119,6 +121,7 @@ const NAV: Record<Area, NavItem[]> = {
     { href: "/admin/agencies", label: "Agencies", icon: Building2, section: "Growth" },
     { href: "/admin/leads", label: "Inquiries", icon: MessageCircle, section: "Growth" },
     { href: "/admin/demo-requests", label: "Demo requests", icon: CalendarClock, section: "Growth" },
+    { href: "/admin/contact-messages", label: "Contact messages", icon: Mail, section: "Growth" },
     { href: "/admin/packages", label: "Package requests", icon: Megaphone, section: "Growth" },
     { href: "/admin/bookings", label: "Bookings", icon: Ticket, section: "Billing" },
     { href: "/admin/invoices", label: "Sales & invoices", icon: Receipt, section: "Billing" },
@@ -126,7 +129,7 @@ const NAV: Record<Area, NavItem[]> = {
     { href: "/admin/booking-refunds", label: "Customer refunds", icon: RotateCcw, section: "Billing" },
     { href: "/admin/refunds", label: "Plan refunds", icon: RotateCcw, section: "Billing" },
     { href: "/admin/finance", label: "Finance", icon: Wallet, section: "Billing" },
-    { href: "/admin/commissions", label: "Commission policy", icon: Percent, section: "Billing" },
+    { href: "/admin/commissions", label: "Platform fees", icon: Percent, section: "Billing" },
     { href: "/admin/plans", label: "Plans & pricing", icon: Tags, section: "Billing" },
     { href: "/admin/legal", label: "Legal documents", icon: Scale, section: "Platform" },
     { href: "/admin/providers", label: "Provider status", icon: Plug, section: "Platform" },
@@ -134,7 +137,7 @@ const NAV: Record<Area, NavItem[]> = {
   ],
 };
 
-const SUPPORT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? "dev.rubeel@gmail.com";
+const SUPPORT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL || "admin@plantotravel.co";
 
 const ROLE_LABELS: Record<SessionUser["role"], string> = {
   super_admin: "Super admin",
@@ -558,6 +561,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
               )}
             </div>
             <div className="flex items-center gap-2">
+              {area === "admin" && <AdminNotificationBell />}
               {area === "admin" && <OpenMainDashboardButton compact />}
               <LanguageToggle />
               <ThemeToggle />
@@ -583,6 +587,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
+                  <AdminNotificationBell />
                   <OpenMainDashboardButton />
                   <LanguageToggle />
                   <ThemeToggle />

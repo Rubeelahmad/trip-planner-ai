@@ -14,6 +14,10 @@ The formula (every percentage is in basis points, 100 bps = 1 %):
   + payment fee                  disclosed processing fee            (configured, default 0)
   = total                        what the customer is charged
 
+Platform-fee model (agency bookings): the agency's own price to its customer is the agency's business and is not modelled here;
+Plan To Travel's fee is `platform_fee = fee base x platform fee rate` (default 3 %, per agency and product), recorded beside the price and
+owed by the agency. Direct bookings on the main site instead carry a platform markup in `platform_commission` (default 3 %).
+
 Both commissions are a share of the commission base (not of each other and not compounded): by default the supplier's quoted
 total, or, where a policy says so and the supplier itemises it, the base fare without the supplier's own taxes. Changing one
 rate never moves the other, and the combined markup is exactly the sum (1.8 % + 1.2 % = 3.0 %, never 3 % twice). The payment fee is grossed up (so the fee is paid out of itself): with a fee rate r and a fixed part f,
@@ -27,7 +31,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from app.config import settings
 
-CALC_VERSION = "3"
+CALC_VERSION = "4"
 COMMISSION_BASES = ("supplier_total", "supplier_base_excl_tax")
 _TEN_THOUSAND = Decimal(10_000)
 
@@ -83,6 +87,10 @@ class PriceBreakdown:
     total_minor: int
     policy_id: int | None = None
     version: str = CALC_VERSION
+    # The platform fee owed by the agency (never part of the total) and what it was applied to.
+    platform_fee_bps: int = 0
+    platform_fee_minor: int = 0
+    platform_fee_base_minor: int = 0
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -97,7 +105,8 @@ def validate_commission_bps(bps: int | None, label: str) -> int:
 
 def build_breakdown(*, supplier_amount, currency: str, agency_bps: int | None, platform_bps: int | None, supplier_tax_amount=None,
                     commission_base: str = "supplier_total", policy_id: int | None = None,
-                    tax_bps: int | None = None, fee_bps: int | None = None, fee_fixed_minor: int | None = None) -> PriceBreakdown:
+                    tax_bps: int | None = None, fee_bps: int | None = None, fee_fixed_minor: int | None = None,
+                    platform_fee_bps: int | None = None) -> PriceBreakdown:
     """`supplier_amount` must be a server-revalidated provider price (taxes the supplier already includes are part of it), never a
     client-submitted one. `supplier_tax_amount` is the part of it that is the supplier's own tax, used only when the policy's
     commission base excludes it."""
@@ -122,6 +131,10 @@ def build_breakdown(*, supplier_amount, currency: str, agency_bps: int | None, p
     # otherwise the whole total is the base, so a missing breakdown never silently shrinks (or inflates) the commission.
     base = supplier - supplier_tax if commission_base == "supplier_base_excl_tax" and supplier_tax else supplier
     agency_c, platform_c = _share(base, a_bps), _share(base, p_bps)
+    # Agency booking under the platform-fee model: the fee is a share of the same base, owed by the agency and recorded beside the
+    # price, never inside it (the traveller is not charged it).
+    fee_rate = validate_commission_bps(platform_fee_bps, "platform fee") if platform_fee_bps is not None else 0
+    platform_fee_minor = _share(base, fee_rate) if platform_fee_bps is not None else 0
     subtotal = supplier + agency_c + platform_c
     tax = _share(subtotal, t_bps)
     before_fee = subtotal + tax
@@ -135,6 +148,7 @@ def build_breakdown(*, supplier_amount, currency: str, agency_bps: int | None, p
         agency_commission_bps=a_bps, agency_commission_minor=agency_c, platform_commission_bps=p_bps, platform_commission_minor=platform_c,
         subtotal_minor=subtotal, tax_bps=t_bps, tax_minor=tax, payment_fee_bps=f_bps, payment_fee_fixed_minor=f_fixed, payment_fee_minor=fee,
         total_minor=before_fee + fee, policy_id=policy_id,
+        platform_fee_bps=fee_rate, platform_fee_minor=platform_fee_minor, platform_fee_base_minor=base if platform_fee_bps is not None else 0,
     )
 
 

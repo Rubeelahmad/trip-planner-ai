@@ -40,6 +40,14 @@ function sanitizePdfText(text: string): string {
     .replace(/[‘’‚‛]/g, "'") // single-quote variants
     .replace(/[“”„‟]/g, '"') // double-quote variants
     .replace(/…/g, "...") // ellipsis
+    .replace(/€/g, "EUR ") // currency symbols outside Latin-1 would otherwise vanish, leaving a bare number
+    .replace(/₹/g, "INR ")
+    .replace(/₺/g, "TRY ")
+    .replace(/₪/g, "ILS ")
+    .replace(/₩/g, "KRW ")
+    .replace(/฿/g, "THB ")
+    .replace(/₫/g, "VND ")
+    .replace(/₽/g, "RUB ")
     .replace(/[→⇒]/g, "->") // rightward arrows (e.g. "Islamabad -> Murree")
     .replace(/[  ]/g, " ") // non-breaking / narrow no-break space
     .replace(/[^\t\n\r\x20-\x7E¡-ÿ•°]/gu, "") // drop everything else non-Latin1
@@ -120,9 +128,11 @@ class PdfBuilder {
         this.doc.circle(cx, cy, r * 0.45, "F");
         break;
       case "budget":
+        this.doc.setTextColor(...WHITE);
         this.doc.setFont("helvetica", "bold");
         this.doc.setFontSize(r * 1.25);
         this.doc.text("$", cx, cy, { align: "center", baseline: "middle" });
+        this.doc.setTextColor(...INK);
         break;
       case "itinerary":
         this.doc.roundedRect(cx - r * 0.5, cy - r * 0.55, r, r * 0.3, 0.6, 0.6, "F");
@@ -280,20 +290,75 @@ class PdfBuilder {
   }
 
   /** Draws the footer + page number on every page. Call once, last. */
-  paintFooters(brandName: string) {
+  paintFooters(brandName: string, contact: string, prepared: string) {
     const pageCount = this.doc.getNumberOfPages();
     for (let p = 1; p <= pageCount; p++) {
       this.doc.setPage(p);
-      this.doc.setDrawColor(...LINE);
-      this.doc.setLineWidth(0.6);
-      this.doc.line(this.marginX, this.pageHeight - 40, this.pageWidth - this.marginX, this.pageHeight - 40);
-      this.doc.setFont("helvetica", "normal");
+      this.doc.setDrawColor(...BRAND);
+      this.doc.setLineWidth(1);
+      this.doc.line(this.marginX, this.pageHeight - 50, this.pageWidth - this.marginX, this.pageHeight - 50);
+      this.doc.setFont("helvetica", "bold");
       this.doc.setFontSize(8.5);
+      this.doc.setTextColor(...INK);
+      this.doc.text(sanitizePdfText(brandName), this.marginX, this.pageHeight - 36);
+      this.doc.setFont("helvetica", "normal");
       this.doc.setTextColor(...MUTED);
-      this.doc.text(brandName, this.marginX, this.pageHeight - 26);
-      this.doc.text(`Page ${p} of ${pageCount}`, this.pageWidth - this.marginX, this.pageHeight - 26, {
-        align: "right",
-      });
+      if (contact) this.doc.text(sanitizePdfText(contact), this.marginX, this.pageHeight - 25);
+      this.doc.setFontSize(7.5);
+      this.doc.text(`Prepared ${prepared}. Prices are indicative and subject to availability until booked.`, this.marginX, this.pageHeight - 14);
+      this.doc.setFontSize(8.5);
+      this.doc.text(`Page ${p} of ${pageCount}`, this.pageWidth - this.marginX, this.pageHeight - 36, { align: "right" });
+    }
+  }
+
+  /** A row of labelled facts in one soft panel ("Trip at a glance"). */
+  glance(cells: { label: string; value: string }[]) {
+    const h = 48;
+    this.ensureSpace(h + 14);
+    const y = this.y;
+    this.doc.setFillColor(253, 240, 246);
+    this.doc.roundedRect(this.marginX - 8, y - 6, this.contentWidth + 16, h, 8, 8, "F");
+    const colW = (this.contentWidth + 16) / cells.length;
+    cells.forEach((cell, i) => {
+      const x = this.marginX - 8 + i * colW + 14;
+      this.doc.setFont("helvetica", "bold");
+      this.doc.setFontSize(7.5);
+      this.doc.setTextColor(...MUTED);
+      this.doc.text(cell.label.toUpperCase(), x, y + 8);
+      this.doc.setFontSize(10);
+      this.doc.setTextColor(...INK);
+      const value = sanitizePdfText(cell.value);
+      this.doc.text(this.doc.splitTextToSize(value, colW - 20)[0] ?? "", x, y + 26);
+    });
+    this.y = y + h + 12;
+  }
+
+  /** The cost summary: one row per picked item, a muted line for a skipped one, and a total only when it can be added honestly. */
+  costTable(rows: { label: string; value: string; muted?: boolean }[], total: string | null) {
+    this.ensureSpace(rows.length * 22 + (total ? 34 : 14));
+    for (const row of rows) {
+      this.doc.setFont("helvetica", "normal");
+      this.doc.setFontSize(10.5);
+      this.doc.setTextColor(...(row.muted ? MUTED : INK));
+      this.doc.text(sanitizePdfText(row.label), this.marginX, this.y);
+      this.doc.setFont("helvetica", row.muted ? "italic" : "bold");
+      this.doc.text(sanitizePdfText(row.value), this.pageWidth - this.marginX, this.y, { align: "right" });
+      this.y += 8;
+      this.doc.setDrawColor(...LINE);
+      this.doc.setLineWidth(0.5);
+      this.doc.line(this.marginX, this.y, this.pageWidth - this.marginX, this.y);
+      this.y += 14;
+    }
+    if (total) {
+      this.doc.setFillColor(...BRAND);
+      this.doc.roundedRect(this.marginX - 8, this.y - 12, this.contentWidth + 16, 26, 6, 6, "F");
+      this.doc.setFont("helvetica", "bold");
+      this.doc.setFontSize(11.5);
+      this.doc.setTextColor(...WHITE);
+      this.doc.text("Estimated total", this.marginX + 4, this.y + 5);
+      this.doc.text(sanitizePdfText(total), this.pageWidth - this.marginX - 4, this.y + 5, { align: "right" });
+      this.doc.setTextColor(...INK);
+      this.y += 30;
     }
   }
 
@@ -349,6 +414,7 @@ export function buildTripPdf({
   itinerary,
   travelerName,
   formatPrice = formatPriceRaw,
+  brand,
 }: {
   tripRequest?: TripRequestData | null;
   data?: TripData | null;
@@ -358,8 +424,13 @@ export function buildTripPdf({
    * return value from the calling component to show prices in the
    * agency's display currency instead (see lib/useFormatPrice.ts). */
   formatPrice?: PriceFormatter;
+  /** Whose plan this is: the agency's name and contact details on an agency site, Plan To Travel on the main site. */
+  brand?: { name?: string | null; contact?: string[] };
 }): jsPDF {
   const pdf = new PdfBuilder();
+  const brandName = sanitizePdfText(brand?.name || "Plan To Travel");
+  const contactLine = (brand?.contact ?? []).map((c) => sanitizePdfText(c)).filter(Boolean).join("   |   ");
+  const prepared = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
   const destination = sanitizePdfText(tripRequest?.destination || "Your trip");
   const safeTravelerName = travelerName ? sanitizePdfText(travelerName) : null;
 
@@ -383,10 +454,10 @@ export function buildTripPdf({
   pdf.doc.setTextColor(...WHITE);
   pdf.doc.setFont("helvetica", "bold");
   pdf.doc.setFontSize(9.5);
-  pdf.doc.text("PLAN TO TRAVEL", logoX + 18, logoY - 2);
+  pdf.doc.text(brandName.toUpperCase().slice(0, 40), logoX + 18, logoY - 2);
   pdf.doc.setFont("helvetica", "normal");
   pdf.doc.setFontSize(7.5);
-  pdf.doc.text("Agentic trip planner", logoX + 18, logoY + 9);
+  pdf.doc.text("Personal trip plan", logoX + 18, logoY + 9);
 
   pdf.doc.setFont("helvetica", "bold");
   pdf.doc.setFontSize(21);
@@ -411,6 +482,32 @@ export function buildTripPdf({
 
   pdf.doc.setTextColor(...INK);
   pdf.y = bandHeight + 26;
+
+  // Trip at a glance: the facts and (only when it can be added honestly) the estimated total.
+  const pickedFlight = data?.selected_flight ?? null;
+  const pickedHotel = data?.selected_hotel ?? null;
+  const picked = [pickedFlight, pickedHotel]
+    .filter((x): x is NonNullable<typeof x> => Boolean(x))
+    .map((x) => ({ amount: Number(x.price), currency: x.currency || "USD" }))
+    .filter((a) => Number.isFinite(a.amount));
+  const sameCurrency = picked.length > 0 && picked.every((a) => a.currency === picked[0].currency);
+  const totalLabel = sameCurrency ? formatPrice(picked.reduce((sum, a) => sum + a.amount, 0), picked[0].currency) : null;
+  const nights =
+    tripRequest?.start_date && tripRequest?.end_date
+      ? Math.max(0, Math.round((new Date(tripRequest.end_date).getTime() - new Date(tripRequest.start_date).getTime()) / 86_400_000))
+      : null;
+  const dayFmt = (iso: string, year = false) =>
+    new Date(`${iso}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}) });
+  const rangeLabel =
+    tripRequest?.start_date && tripRequest?.end_date
+      ? `${dayFmt(tripRequest.start_date)} - ${dayFmt(tripRequest.end_date, true)}${nights ? ` (${nights}n)` : ""}`
+      : "To be confirmed";
+  pdf.glance([
+    { label: "Destination", value: destination },
+    { label: "Dates", value: rangeLabel },
+    { label: "Travellers", value: tripRequest?.adults ? `${tripRequest.adults} adult${tripRequest.adults === 1 ? "" : "s"}` : "-" },
+    { label: "Estimated total", value: totalLabel ? sanitizePdfText(totalLabel) : picked.length ? "See cost summary" : "Not priced" },
+  ]);
 
   // --- Flights ----------------------------------------------------------
   // Only the flight the traveler picked: a skipped flight must not reappear here as a list of options with prices.
@@ -482,6 +579,27 @@ export function buildTripPdf({
         pdf.spacer(10);
       });
     });
+    pdf.rule();
+  }
+
+  // --- Cost summary: only what the traveller picked; a skipped flight or hotel adds nothing ----------------------------------------
+  const wantsFlights = tripRequest?.wants_flights !== false;
+  const wantsHotels = tripRequest?.wants_hotels !== false;
+  const costRows: { label: string; value: string; muted?: boolean }[] = [];
+  const money = (x: { price?: string | number | null; currency?: string | null }) => {
+    const amount = Number(x.price);
+    return Number.isNaN(amount) ? `${x.currency ?? ""} ${x.price ?? ""}`.trim() : formatPrice(amount, x.currency || "USD");
+  };
+  if (pickedFlight) costRows.push({ label: "Flight", value: money(pickedFlight) });
+  else if (wantsFlights) costRows.push({ label: "Flight", value: "Skipped - not included", muted: true });
+  if (pickedHotel) costRows.push({ label: "Hotel", value: money(pickedHotel) });
+  else if (wantsHotels) costRows.push({ label: "Hotel", value: "Skipped - not included", muted: true });
+  if (costRows.length > 0) {
+    pdf.sectionHeader("Cost summary", "budget");
+    pdf.costTable(costRows, picked.length > 0 ? totalLabel : null);
+    if (picked.length > 1 && !sameCurrency) {
+      pdf.body("The flight and hotel are priced in different currencies, so no combined total is shown.", { muted: true });
+    }
     pdf.rule();
   }
 
@@ -562,7 +680,7 @@ export function buildTripPdf({
     }
   }
 
-  pdf.paintFooters("Plan To Travel");
+  pdf.paintFooters(brandName, contactLine, prepared);
   return pdf.doc;
 }
 
@@ -571,7 +689,16 @@ export function buildTripPdf({
  * without generating it twice. */
 export function downloadTripPdf(args: Parameters<typeof buildTripPdf>[0]): Blob {
   const doc = buildTripPdf(args);
-  const slug = args.tripRequest?.destination?.replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "trip";
-  doc.save(`${slug}-itinerary.pdf`);
+  doc.save(`${tripPdfFilename(args.tripRequest)}`);
   return doc.output("blob");
+}
+
+export function tripPdfFilename(tripRequest?: TripRequestData | null): string {
+  const slug = tripRequest?.destination?.replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "trip";
+  return `${slug}-itinerary.pdf`;
+}
+
+/** The same PDF as a Blob without downloading it, for "Email plan". */
+export function tripPdfBlob(args: Parameters<typeof buildTripPdf>[0]): Blob {
+  return buildTripPdf(args).output("blob");
 }

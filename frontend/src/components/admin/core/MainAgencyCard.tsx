@@ -74,7 +74,7 @@ export function MainAgencyCard({ block, days }: { block: NonNullable<PlatformOve
       <div className="mt-3 rounded-xl bg-background px-3 py-2 text-xs">
         <p className="font-semibold">Booking revenue on the main website</p>
         {block.bookings.by_currency.length === 0 ? (
-          <p className="mt-0.5 text-muted">No bookings yet. Every booking&apos;s commission is your revenue; no credits are used on this site.</p>
+          <p className="mt-0.5 text-muted">No bookings yet. Every direct booking&apos;s markup is your revenue; no credits are used on this site.</p>
         ) : (
           <ul className="mt-1 space-y-0.5">
             {block.bookings.by_currency.map((b) => (

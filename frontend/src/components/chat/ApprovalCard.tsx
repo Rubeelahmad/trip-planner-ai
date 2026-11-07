@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, Calendar, Download, Hotel, Loader2, MessageCircle, PenLine, Plane, ScrollText, Sparkles, UserRoundCheck } from "lucide-react";
+import { AlertTriangle, Calendar, CircleCheck, Download, Hotel, Loader2, Mail, MessageCircle, PenLine, Plane, ScrollText, Sparkles, UserRoundCheck } from "lucide-react";
 import { submitLead, type ApprovalInterrupt, type RecommendationContext } from "@/lib/chatApi";
 import { publicApi } from "@/lib/b2bApi";
 import type { FlightOfferOption, HotelOfferOption } from "@/lib/api";
@@ -16,6 +16,7 @@ import { FlightOptionsGrid } from "@/components/chat/FlightSelectionCard";
 import { HotelOptionsGrid } from "@/components/chat/HotelSelectionCard";
 import ItineraryView from "@/components/chat/ItineraryView";
 import LeadCaptureModal from "@/components/chat/LeadCaptureModal";
+import VoiceMicButton from "@/components/chat/VoiceMicButton";
 import { useTenant } from "@/components/portal/TenantProvider";
 import { useFormatPrice } from "@/lib/useFormatPrice";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
@@ -26,6 +27,33 @@ export type ApprovalDecision =
   | { decision: "approve" }
   | { decision: "revise"; feedback: string }
   | { decision: "reselect"; domain: "flight" | "hotel"; index: number };
+
+/** Shown instead of the read-only "found" list when the traveller skipped a flight or hotel but options were fetched: it says so and
+ * lets them add one now (the options open as a selectable list, the same one used to change a pick). */
+function SkippedStepCard({ icon: Icon, title, body, cta, onAdd, disabled }: {
+  icon: typeof Plane;
+  title: string;
+  body: string;
+  cta: string;
+  onAdd: () => void;
+  disabled: boolean;
+}) {
+  return (
+    <div className="flex flex-col items-start gap-2 rounded-xl border border-dashed border-border bg-surface p-3.5">
+      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand/10 text-brand"><Icon className="h-4 w-4" aria-hidden /></span>
+      <p className="text-sm font-semibold">{title}</p>
+      <p className="text-xs text-muted">{body}</p>
+      <button
+        type="button"
+        onClick={onAdd}
+        disabled={disabled}
+        className="mt-1 rounded-lg bg-brand px-3.5 py-2 text-xs font-semibold text-brand-foreground shadow-sm transition hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        {cta}
+      </button>
+    </div>
+  );
+}
 
 export default function ApprovalCard({
   interrupt,
@@ -56,7 +84,10 @@ export default function ApprovalCard({
   // a human follow up than self-serve a download. Both bill the same
   // credit_cost_plan_download (same /api/leads endpoint either way) — the
   // agency gets a lead out of this regardless of which one the traveler picks.
-  const [captureMode, setCaptureMode] = useState<"book" | "enquire" | null>(null);
+  const [captureMode, setCaptureMode] = useState<"book" | "enquire" | "email" | null>(null);
+  const [emailing, setEmailing] = useState(false);
+  const [emailedTo, setEmailedTo] = useState<string | null>(null);
+  const [emailError, setEmailError] = useState<string | null>(null);
   const [enquirySent, setEnquirySent] = useState(false);
   const [enquireError, setEnquireError] = useState(false);
   const { data } = interrupt;
@@ -64,6 +95,8 @@ export default function ApprovalCard({
   const fmtPrice = useFormatPrice();
 
   const destination = interrupt.trip_request.destination;
+  // Whose plan it is: the agency's name and contact details on an agency site, Plan To Travel on the main site.
+  const pdfBrand = { name: agency?.name, contact: [agency?.contact_email, agency?.contact_phone, agency?.website].filter((x): x is string => Boolean(x)) };
 
   // This trip was scoped to just one domain from how it was first asked
   // for (see extractor.py's wants_flights/wants_hotels) — offer to widen
@@ -106,6 +139,7 @@ export default function ApprovalCard({
         itinerary: interrupt.itinerary,
         travelerName: lead.name,
         formatPrice: fmtPrice,
+        brand: pdfBrand,
       });
       if (interrupt.trip_search_id != null) {
         // Awaited (not fire-and-forget): uploads the same PDF to file
@@ -166,9 +200,52 @@ export default function ApprovalCard({
     handleEnquireClick();
   }
 
-  async function handleLeadSubmit(lead: LeadInfo, mode: "book" | "enquire" | null = captureMode) {
+  function handleEmailClick() {
+    setEmailError(null);
+    const stored = getStoredLeadInfo();
+    if (hasCompleteLeadInfo(stored)) {
+      void runEmailPlan(stored);
+      return;
+    }
+    setCaptureMode("email");
+  }
+
+  /** Builds the PDF in the browser, has the server e-mail it as an attachment, and says so only when it really went out. The plan is not
+   * approved or closed: the traveller can keep changing it afterwards. */
+  async function runEmailPlan(lead: LeadInfo) {
+    if (interrupt.trip_search_id == null) {
+      setEmailError(t("approval.emailPlanError"));
+      return;
+    }
+    setEmailing(true);
+    setEmailedTo(null);
+    setEmailError(null);
+    try {
+      const { tripPdfBlob } = await import("@/lib/pdf");
+      const pdf = tripPdfBlob({ tripRequest: interrupt.trip_request, data, itinerary: interrupt.itinerary, travelerName: lead.name, formatPrice: fmtPrice, brand: pdfBrand });
+      const result = await publicApi.emailPlan(interrupt.trip_search_id, pdf, { email: lead.email, name: lead.name });
+      setEmailedTo(result.email);
+      // The traveller gave their details, so the agency gets the lead (no second email: no PDF link is passed).
+      try {
+        await submitLead({ ...lead, trip_search_id: interrupt.trip_search_id });
+      } catch {
+        // Non-critical: the plan was emailed either way.
+      }
+    } catch (e) {
+      setEmailError(e instanceof Error && e.message ? e.message : t("approval.emailPlanError"));
+    } finally {
+      setEmailing(false);
+    }
+  }
+
+  async function handleLeadSubmit(lead: LeadInfo, mode: "book" | "enquire" | "email" | null = captureMode) {
     setStoredLeadInfo(lead);
     setCaptureMode(null);
+
+    if (mode === "email") {
+      await runEmailPlan(lead);
+      return;
+    }
 
     if (mode === "book") {
       const pdfUrl = await runDownload(lead);
@@ -332,6 +409,15 @@ export default function ApprovalCard({
                       : undefined
                   }
                 />
+              ) : (data?.all_flight_options?.length ?? 0) > 0 ? (
+                <SkippedStepCard
+                  icon={Plane}
+                  title={t("approval.noFlightTitle")}
+                  body={t("approval.noFlightBody")}
+                  cta={t("approval.addFlight")}
+                  onAdd={() => setEditingDomain((d) => (d === "flight" ? null : "flight"))}
+                  disabled={sending}
+                />
               ) : (
                 data?.flights && <FlightsSection result={data.flights} />
               )}
@@ -344,6 +430,15 @@ export default function ApprovalCard({
                       : undefined
                   }
                 />
+              ) : (data?.all_hotel_options?.length ?? 0) > 0 ? (
+                <SkippedStepCard
+                  icon={Hotel}
+                  title={t("approval.noHotelTitle")}
+                  body={t("approval.noHotelBody")}
+                  cta={t("approval.addHotel")}
+                  onAdd={() => setEditingDomain((d) => (d === "hotel" ? null : "hotel"))}
+                  disabled={sending}
+                />
               ) : (
                 data?.hotels && <HotelsSection result={data.hotels} />
               )}
@@ -352,7 +447,7 @@ export default function ApprovalCard({
 
           {editingDomain === "flight" && data?.all_flight_options && (
             <div className="space-y-2 rounded-2xl border border-dashed border-brand/30 bg-brand/5 p-3.5">
-              <p className="text-xs font-medium text-muted">{t("approval.pickDifferentFlight")}</p>
+              <p className="text-xs font-medium text-muted">{data.selected_flight ? t("approval.pickDifferentFlight") : t("approval.pickAFlight")}</p>
               <FlightOptionsGrid
                 options={data.all_flight_options}
                 onSelect={handleReselectFlight}
@@ -363,7 +458,7 @@ export default function ApprovalCard({
           )}
           {editingDomain === "hotel" && data?.all_hotel_options && (
             <div className="space-y-2 rounded-2xl border border-dashed border-brand/30 bg-brand/5 p-3.5">
-              <p className="text-xs font-medium text-muted">{t("approval.pickDifferentHotel")}</p>
+              <p className="text-xs font-medium text-muted">{data.selected_hotel ? t("approval.pickDifferentHotel") : t("approval.pickAHotel")}</p>
               <HotelOptionsGrid
                 options={data.all_hotel_options}
                 onSelect={handleReselectHotel}
@@ -392,6 +487,14 @@ export default function ApprovalCard({
             {t("approval.downloadPdf")}
           </button>
           <button
+            onClick={handleEmailClick}
+            disabled={sending || downloading || emailing}
+            className="flex items-center gap-1.5 rounded-lg border border-brand/40 bg-brand/5 px-4 py-2 text-sm font-semibold text-brand transition hover:bg-brand/10 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {emailing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+            {t("approval.emailPlan")}
+          </button>
+          <button
             onClick={() => setRevising(true)}
             disabled={sending}
             className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-4 py-2 text-sm font-medium transition hover:border-brand/50 disabled:cursor-not-allowed disabled:opacity-60"
@@ -400,6 +503,15 @@ export default function ApprovalCard({
             {t("approval.changeEdit")}
           </button>
         </div>
+      )}
+      {showItinerary && emailedTo && (
+        <p role="status" className="flex items-center gap-1.5 text-xs font-medium text-success">
+          <CircleCheck className="h-3.5 w-3.5" aria-hidden />
+          {t("approval.emailPlanSent")} {emailedTo}
+        </p>
+      )}
+      {showItinerary && emailError && (
+        <p role="alert" className="text-xs font-medium text-danger">{emailError}</p>
       )}
       {showItinerary && revising && (
         <form onSubmit={submitRevision} className="flex flex-col gap-2 sm:flex-row">
@@ -410,7 +522,8 @@ export default function ApprovalCard({
             placeholder={t("approval.revisePlaceholder")}
             className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-brand/20"
           />
-          <div className="flex gap-2">
+          <div className="flex items-center gap-2">
+            <VoiceMicButton value={feedback} onText={setFeedback} disabled={sending} />
             <button
               type="submit"
               disabled={sending || !feedback.trim()}
@@ -434,9 +547,9 @@ export default function ApprovalCard({
           initial={getStoredLeadInfo()}
           onCancel={() => setCaptureMode(null)}
           onSubmit={handleLeadSubmit}
-          title={captureMode === "book" ? t("leadCapture.title") : t("leadCapture.agentTitle")}
-          description={captureMode === "book" ? t("leadCapture.description") : t("leadCapture.agentDescription")}
-          submitLabel={captureMode === "book" ? t("leadCapture.submit") : t("leadCapture.agentSubmit")}
+          title={captureMode === "book" ? t("leadCapture.title") : captureMode === "email" ? t("leadCapture.emailTitle") : t("leadCapture.agentTitle")}
+          description={captureMode === "book" ? t("leadCapture.description") : captureMode === "email" ? t("leadCapture.emailDescription") : t("leadCapture.agentDescription")}
+          submitLabel={captureMode === "book" ? t("leadCapture.submit") : captureMode === "email" ? t("leadCapture.emailSubmit") : t("leadCapture.agentSubmit")}
         />
       )}
     </div>

@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import httpx
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 
 from app.agents.selection import (
     flight_offers_from_result,
@@ -36,7 +36,7 @@ from app.platform.deps import (
     resolve_agency_key,
 )
 from app.platform.travel_payments import TravelPaymentsUnavailable, service as tp_service
-from app.platform.schemas import DemoRequestCreate, EnquiryRequest, FlightBookingRequest, HotelBookingRequest, PriceAlertCreate
+from app.platform.schemas import ContactMessageCreate, DemoRequestCreate, EnquiryRequest, FlightBookingRequest, HotelBookingRequest, PriceAlertCreate
 from app.tools import currency
 from app.tools.duffel_client import DuffelNotConfigured, resolve_place, suggest_places
 from app.tools.flights import create_order, get_fare_options, get_offer, search_flights
@@ -63,6 +63,9 @@ _trip_combo_limiter = SlidingWindowLimiter(max_events=30, window_seconds=10 * 60
 # A demo request is a low-frequency, deliberate action (unlike a search),
 # so a tighter cap is plenty and makes the endpoint a poor spam target.
 _demo_request_limiter = SlidingWindowLimiter(max_events=5, window_seconds=60 * 60)
+# Voice typing on phones: a few short clips per minute is normal use; this stops it being used as a free transcription service.
+_transcribe_limiter = SlidingWindowLimiter(max_events=20, window_seconds=10 * 60)
+_TRANSCRIBE_MAX_BYTES = 5 * 1024 * 1024
 
 _ISO_DATE = r"^\d{4}-\d{2}-\d{2}$"
 
@@ -334,6 +337,63 @@ async def request_demo(req: DemoRequestCreate, request: Request):
     except Exception:  # noqa: BLE001 — same contract as above, for the requester-facing copy
         logger.exception("demo request confirmation email failed for request_id=%s", created["id"])
     return {"ok": True}
+
+
+_contact_limiter = SlidingWindowLimiter(max_events=5, window_seconds=60 * 60)
+
+
+@router.post("/contact", status_code=201)
+async def contact_us(req: ContactMessageCreate, request: Request):
+    """The Contact Us form. Saved first, e-mailed second: a mail failure is recorded on the row but never fails the call
+    or loses the message. Bots that fill the hidden `website` field get the same answer and nothing is stored."""
+    ip = client_ip(request)
+    if _contact_limiter.hit_and_check(ip):
+        raise HTTPException(status_code=429, detail="Too many messages - please try again later.")
+    if req.website:
+        return {"ok": True}
+    saved = await repo.create_contact_message(
+        name=req.name.strip(),
+        email=req.email,
+        company=(req.company or "").strip() or None,
+        phone=(req.phone or "").strip() or None,
+        business_type=req.business_type,
+        interest=req.interest,
+        message=req.message.strip(),
+    )
+    try:
+        status = await notifications.notify_contact_message(saved)
+    except Exception:  # noqa: BLE001 - the message is already saved
+        logger.exception("contact message notification crashed for message_id=%s", saved["id"])
+        status = "failed"
+    await repo.set_contact_message_email_status(saved["id"], status)
+    return {"ok": True}
+
+
+@router.post("/transcribe")
+async def transcribe_audio(request: Request, audio: UploadFile = File(...), language: str | None = Query(default=None, max_length=5)):
+    """Voice typing for the planner on phones, where the browser's own speech recognition is missing or unreliable: the page records a
+    short clip and this turns it into text (the same Whisper helper WhatsApp voice notes use). The audio is not stored. Small clips only,
+    rate-limited per visitor, and a missing key or a failed transcription answers plainly so the page can say so."""
+    ip = client_ip(request)
+    if _transcribe_limiter.hit_and_check(ip):
+        raise HTTPException(status_code=429, detail="Too many voice messages - please wait a moment.")
+    content_type = (audio.content_type or "").split(";")[0].strip().lower()
+    if not content_type.startswith(("audio/", "video/webm", "video/mp4")):
+        raise HTTPException(status_code=415, detail="That does not look like an audio recording.")
+    if not settings.groq_api_key:
+        raise HTTPException(status_code=503, detail="Voice typing is not available right now. Please type your message.")
+    data = await audio.read(_TRANSCRIBE_MAX_BYTES + 1)
+    if not data:
+        raise HTTPException(status_code=422, detail="The recording was empty.")
+    if len(data) > _TRANSCRIBE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="That recording is too long. Keep it under a minute or two.")
+    from app.platform.whatsapp_gateway import transcribe_voice_note
+
+    lang = language if language in ("en", "ar") else None
+    text = await transcribe_voice_note(audio_bytes=data, mime_type=content_type or "audio/webm", language=lang)
+    if not text:
+        raise HTTPException(status_code=422, detail="We could not make out that recording. Please try again or type your message.")
+    return {"text": text[:2000]}
 
 
 # --- flight & hotel search tabs ---------------------------------------------------
@@ -1656,6 +1716,54 @@ async def upload_itinerary_pdf(
 
     await repository.update_trip_search(trip_search_id, pdf_url=url)
     return {"url": url}
+
+
+_plan_email_limiter = SlidingWindowLimiter(max_events=5, window_seconds=60 * 60)
+
+
+@router.post("/plans/{trip_search_id}/email", dependencies=[Depends(require_service("download"))])
+async def email_plan(
+    trip_search_id: int, request: Request, ctx: WidgetContext = Depends(get_widget_context),
+    file: UploadFile = File(...), email: str = Form(...), name: str = Form(default="")):
+    """The "Email plan" button: saves the PDF the browser built, then e-mails it to the address given, as an attachment. Same proof of
+    ownership as the PDF upload (this visitor's own trip), at most 5 a hour per visitor, and the answer says whether it really went out."""
+    owner = await repository.get_trip_search_owner(trip_search_id)
+    if owner is None or owner["visitor_id"] != ctx.visitor_id or owner["agency_id"] != ctx.agency_id:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    if _plan_email_limiter.hit_and_check(f"{client_ip(request)}|{ctx.visitor_id}"):
+        raise HTTPException(status_code=429, detail="You have emailed a few plans already. Please try again later.")
+    address = email.strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address) or len(address) > 254:
+        raise HTTPException(status_code=422, detail="Enter a valid email address.")
+    if not settings.smtp_enabled:
+        raise HTTPException(status_code=503, detail="Emailing is not available right now. Please download the PDF instead.")
+    data = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
+    if not data.startswith(b"%PDF") or len(data) > settings.max_upload_mb * 1024 * 1024:
+        raise HTTPException(status_code=422, detail="That is not a valid PDF.")
+    try:
+        url = storage.save_bytes(data, content_type="application/pdf", category=f"itinerary-{trip_search_id}", filename_hint="itinerary.pdf")
+    except (storage.UploadRejected, storage.StorageError) as e:
+        logger.error("emailed plan upload failed for trip_search_id=%s: %s", trip_search_id, e)
+        raise HTTPException(status_code=502, detail="Could not save the plan. Please try again.")
+    await repository.update_trip_search(trip_search_id, pdf_url=url)
+
+    search = await repository.get_trip_search(trip_search_id) or {}
+    trip = search.get("trip_request") or {}
+    if isinstance(trip, str):
+        import json as _json
+        trip = _json.loads(trip or "{}")
+    destination = str(trip.get("destination") or owner.get("destination") or "")
+    dates = f"{trip['start_date']} to {trip['end_date']}" if trip.get("start_date") and trip.get("end_date") else ""
+    adults = trip.get("adults")
+    travellers = f"{adults} traveller{'s' if adults and int(adults) != 1 else ''}" if adults else ""
+    slug = re.sub(r"[^a-z0-9]+", "-", destination.lower()).strip("-") or "trip"
+    full_url = url if url.startswith("http") else (f"{settings.public_api_base_url.rstrip('/')}{url}" if settings.public_api_base_url else None)
+    sent = await notifications.send_plan_email(
+        to_email=address, name=(name.strip() or "there")[:120], agency=ctx.agency or {"name": "Plan To Travel"}, pdf_bytes=data,
+        filename=f"{slug}-itinerary.pdf", destination=destination, dates=dates, travellers=travellers, pdf_url=full_url)
+    if not sent:
+        raise HTTPException(status_code=502, detail="We saved your plan but could not send the email. Please try again or download the PDF.")
+    return {"ok": True, "email": address}
 
 
 # --- custom proposal share links (see routers/agency.py's custom-proposal editor) ---

@@ -36,17 +36,46 @@ async def accrue(booking: dict) -> int:
     """Records what a paid booking earned: one accrual per beneficiary with a non-zero amount, once (idempotent)."""
     if booking["payment_status"] != "succeeded":
         return 0
+    if booking.get("supplier_status") in ("failed", "cancelled"):
+        return await _void_unearned(booking)          # a booking the supplier did not confirm earns no fee
     written = 0
-    for beneficiary, amount, bps in (("agency", booking["agency_commission_minor"], booking["agency_commission_bps"]),
-                                     ("platform", booking["platform_commission_minor"], booking["platform_commission_bps"])):
-        if not amount:
-            continue
+    # (beneficiary, amount, rate, kind, idempotency key). The platform fee is what the AGENCY owes Plan To Travel; the direct markup
+    # is revenue on a main-site booking; the two 'legacy' kinds only occur on bookings priced before the platform-fee model, so an
+    # old booking that is synced again is not turned into a platform fee and not duplicated (its keys are unchanged).
+    entries = []
+    if int(booking.get("platform_fee_minor") or 0):
+        entries.append(("platform", booking["platform_fee_minor"], booking.get("platform_fee_bps"), "platform_fee", f"accrual:{booking['id']}:platform_fee"))
+    legacy = booking.get("calc_version") in ("1", "2", "3")
+    if int(booking["platform_commission_minor"] or 0):
+        kind = "legacy_platform_commission" if legacy else "direct_markup"
+        entries.append(("platform", booking["platform_commission_minor"], booking["platform_commission_bps"], kind, f"accrual:{booking['id']}:platform"))
+    if int(booking["agency_commission_minor"] or 0) and legacy:
+        entries.append(("agency", booking["agency_commission_minor"], booking["agency_commission_bps"], "legacy_agency_commission", f"accrual:{booking['id']}:agency"))
+    for beneficiary, amount, bps, kind, key in entries:
         done = await get_pool().fetchval(
             """
-            INSERT INTO earnings_ledger (booking_id, agency_id, beneficiary, entry_type, amount_minor, currency, rate_bps, policy_id, idempotency_key)
-            VALUES ($1, $2, $3, 'accrual', $4, $5, $6, $7, $8) ON CONFLICT (idempotency_key) DO NOTHING RETURNING 1
-            """, booking["id"], booking["agency_id"], beneficiary, int(amount), booking["currency"], int(bps or 0), booking.get("policy_id"),
-            f"accrual:{booking['id']}:{beneficiary}")
+            INSERT INTO earnings_ledger (booking_id, agency_id, beneficiary, entry_type, amount_minor, currency, rate_bps, policy_id, idempotency_key, kind)
+            VALUES ($1, $2, $3, 'accrual', $4, $5, $6, $7, $8, $9) ON CONFLICT (idempotency_key) DO NOTHING RETURNING 1
+            """, booking["id"], booking["agency_id"], beneficiary, int(amount), booking["currency"], int(bps or 0), booking.get("policy_id"), key, kind)
+        written += 1 if done else 0
+    return written
+
+
+async def _void_unearned(booking: dict) -> int:
+    """Takes back (a negative row, never a delete) any fee or markup already accrued on a booking whose supplier side failed or was
+    cancelled, so it is not counted as earned. Once per kind; a refund that follows finds nothing left to reverse."""
+    pool = get_pool()
+    rows = await pool.fetch(
+        "SELECT beneficiary, kind, COALESCE(sum(amount_minor), 0) AS remaining FROM earnings_ledger "
+        "WHERE booking_id = $1 AND kind IN ('platform_fee', 'direct_markup') GROUP BY beneficiary, kind", booking["id"])
+    written = 0
+    for r in rows:
+        if int(r["remaining"]) <= 0:
+            continue
+        done = await pool.fetchval(
+            "INSERT INTO earnings_ledger (booking_id, agency_id, beneficiary, entry_type, amount_minor, currency, idempotency_key, kind) "
+            "VALUES ($1, $2, $3, 'reversal', $4, $5, $6, $7) ON CONFLICT (idempotency_key) DO NOTHING RETURNING 1",
+            booking["id"], booking["agency_id"], r["beneficiary"], -int(r["remaining"]), booking["currency"], f"void:{booking['id']}:{r['kind']}", r["kind"])
         written += 1 if done else 0
     return written
 
@@ -61,22 +90,24 @@ async def reverse_for_refund(refund: dict) -> int:
     paid = int(booking["paid_minor"] or booking["total_minor"])
     amount = int(refund.get("approved_cents") or refund["requested_cents"])
     written = 0
-    for beneficiary in ("agency", "platform"):
-        accrued = int(await pool.fetchval(
-            "SELECT COALESCE(sum(amount_minor), 0) FROM earnings_ledger WHERE booking_id = $1 AND beneficiary = $2", booking["id"], beneficiary))
-        original = int(await pool.fetchval(
-            "SELECT COALESCE(sum(amount_minor), 0) FROM earnings_ledger WHERE booking_id = $1 AND beneficiary = $2 AND entry_type = 'accrual'", booking["id"], beneficiary))
+    agency_id = await pool.fetchval("SELECT agency_id FROM bookings WHERE id = $1", booking["id"])
+    accrual_rows = await pool.fetch(
+        "SELECT beneficiary, kind, COALESCE(sum(amount_minor) FILTER (WHERE entry_type = 'accrual'), 0) AS original, COALESCE(sum(amount_minor), 0) AS remaining "
+        "FROM earnings_ledger WHERE booking_id = $1 GROUP BY beneficiary, kind", booking["id"])
+    for row in accrual_rows:
+        beneficiary, kind, original, accrued = row["beneficiary"], row["kind"], int(row["original"]), int(row["remaining"])
         if original <= 0:
             continue
         share = min(pricing.refundable_share(amount, paid, original), max(accrued, 0))      # never reverse more than remains
         if share <= 0:
             continue
-        agency_id = await pool.fetchval("SELECT agency_id FROM bookings WHERE id = $1", booking["id"])
+        # The key keeps the old shape for rows that predate the platform-fee model (no kind), so a re-run never double-reverses them.
+        key = f"reversal:{refund['id']}:{beneficiary}" + (f":{kind}" if kind in ("platform_fee", "direct_markup") else "")
         done = await pool.fetchval(
             """
-            INSERT INTO earnings_ledger (booking_id, agency_id, beneficiary, entry_type, amount_minor, currency, refund_request_id, idempotency_key)
-            VALUES ($1, $2, $3, 'reversal', $4, $5, $6, $7) ON CONFLICT (idempotency_key) DO NOTHING RETURNING 1
-            """, booking["id"], agency_id, beneficiary, -share, refund["currency"], refund["id"], f"reversal:{refund['id']}:{beneficiary}")
+            INSERT INTO earnings_ledger (booking_id, agency_id, beneficiary, entry_type, amount_minor, currency, refund_request_id, idempotency_key, kind)
+            VALUES ($1, $2, $3, 'reversal', $4, $5, $6, $7, $8) ON CONFLICT (idempotency_key) DO NOTHING RETURNING 1
+            """, booking["id"], agency_id, beneficiary, -share, refund["currency"], refund["id"], key, kind)
         written += 1 if done else 0
     return written
 
@@ -226,11 +257,114 @@ async def list_settlements(*, agency_id: int | None = None, limit: int = 100) ->
     return [dict(r) for r in rows]
 
 
-async def record_receipt(*, currency: str, amount_minor: int, reference: str, note: str | None, received_on: date | None, actor_id: int) -> dict:
+async def record_receipt(*, currency: str, amount_minor: int, reference: str, note: str | None, received_on: date | None, actor_id: int,
+                         agency_id: int | None = None) -> dict:
+    """Money Plan To Travel actually received. With `agency_id` it is a payment of that agency's platform fees (it reduces what the
+    agency owes); without, it is a general platform receipt."""
     row = await get_pool().fetchrow(
-        "INSERT INTO platform_receipts (currency, amount_minor, reference, note, received_on, created_by) VALUES ($1, $2, $3, $4, COALESCE($5, CURRENT_DATE), $6) RETURNING *",
-        currency.upper(), amount_minor, reference.strip()[:200], (note or "")[:500] or None, received_on, actor_id)
+        "INSERT INTO platform_receipts (currency, amount_minor, reference, note, received_on, created_by, agency_id) "
+        "VALUES ($1, $2, $3, $4, COALESCE($5, CURRENT_DATE), $6, $7) RETURNING *",
+        currency.upper(), amount_minor, reference.strip()[:200], (note or "")[:500] or None, received_on, actor_id, agency_id)
     return dict(row)
+
+
+# --- platform fees (what agencies owe Plan To Travel) -----------------------------------------------------
+
+_FEE_KIND = "platform_fee"
+
+
+async def fee_position(agency_id: int | None = None) -> list[dict]:
+    """Per agency and currency: platform fee accrued, reversed (refunds), paid by the agency (receipts recorded against it) and the
+    outstanding balance. Ledger figures, not a bank balance; legacy commission rows are not part of it."""
+    rows = await get_pool().fetch(
+        """
+        SELECT l.agency_id, a.name AS agency_name, l.currency,
+               COALESCE(sum(l.amount_minor) FILTER (WHERE l.entry_type = 'accrual'), 0) AS accrued_minor,
+               COALESCE(-sum(l.amount_minor) FILTER (WHERE l.entry_type = 'reversal'), 0) AS reversed_minor
+        FROM earnings_ledger l JOIN agencies a ON a.id = l.agency_id
+        WHERE l.kind = $2 AND ($1::bigint IS NULL OR l.agency_id = $1)
+        GROUP BY l.agency_id, a.name, l.currency ORDER BY a.name, l.currency
+        """, agency_id, _FEE_KIND)
+    paid = {(r["agency_id"], r["currency"]): int(r["total"]) for r in await get_pool().fetch(
+        "SELECT agency_id, currency, sum(amount_minor) AS total FROM platform_receipts WHERE agency_id IS NOT NULL "
+        "AND ($1::bigint IS NULL OR agency_id = $1) GROUP BY agency_id, currency", agency_id)}
+    out = []
+    for r in rows:
+        item = dict(r)
+        item["paid_minor"] = paid.get((r["agency_id"], r["currency"]), 0)
+        item["outstanding_minor"] = int(r["accrued_minor"]) - int(r["reversed_minor"]) - item["paid_minor"]
+        out.append(item)
+    return out
+
+
+async def fee_entries(*, agency_id: int | None = None, limit: int = 100, offset: int = 0) -> tuple[list[dict], int]:
+    """Fee transactions (accruals and reversals) with the booking they belong to, newest first."""
+    pool = get_pool()
+    total = await pool.fetchval("SELECT count(*) FROM earnings_ledger WHERE kind = $2 AND ($1::bigint IS NULL OR agency_id = $1)", agency_id, _FEE_KIND)
+    rows = await pool.fetch(
+        """
+        SELECT l.id, l.booking_id, b.public_ref, b.product, l.agency_id, a.name AS agency_name, l.entry_type, l.amount_minor, l.currency, l.rate_bps,
+               l.created_at, b.channel
+        FROM earnings_ledger l JOIN bookings b ON b.id = l.booking_id JOIN agencies a ON a.id = l.agency_id
+        WHERE l.kind = $3 AND ($1::bigint IS NULL OR l.agency_id = $1) ORDER BY l.id DESC LIMIT $2 OFFSET $4
+        """, agency_id, limit, _FEE_KIND, offset)
+    return [dict(r) for r in rows], int(total)
+
+
+async def fee_periods(*, agency_id: int | None = None, unit: str = "month") -> list[dict]:
+    """Fee accrued and reversed per month or year and currency (net = accrued - reversed)."""
+    trunc = "year" if unit == "year" else "month"
+    rows = await get_pool().fetch(
+        f"""
+        SELECT date_trunc('{trunc}', l.created_at) AS period, l.currency,
+               COALESCE(sum(l.amount_minor) FILTER (WHERE l.entry_type = 'accrual'), 0) AS accrued_minor,
+               COALESCE(-sum(l.amount_minor) FILTER (WHERE l.entry_type = 'reversal'), 0) AS reversed_minor
+        FROM earnings_ledger l WHERE l.kind = $2 AND ($1::bigint IS NULL OR l.agency_id = $1)
+        GROUP BY 1, 2 ORDER BY 1 DESC, 2
+        """, agency_id, _FEE_KIND)
+    return [{**dict(r), "net_minor": int(r["accrued_minor"]) - int(r["reversed_minor"])} for r in rows]
+
+
+async def fee_receipts(agency_id: int, limit: int = 100) -> list[dict]:
+    rows = await get_pool().fetch(
+        "SELECT id, currency, amount_minor, reference, note, received_on, created_at FROM platform_receipts WHERE agency_id = $1 ORDER BY id DESC LIMIT $2",
+        agency_id, limit)
+    return [dict(r) for r in rows]
+
+
+async def revenue_summary() -> dict:
+    """Plan To Travel's own revenue from fees and direct markups, never agency-collected money: per currency and product, per
+    agency (fees), and the collected / outstanding split of the platform fees. Legacy commission rows are shown apart, not as revenue."""
+    pool = get_pool()
+    by_product = await pool.fetch(
+        """
+        SELECT l.kind, b.product, l.currency,
+               COALESCE(sum(l.amount_minor) FILTER (WHERE l.entry_type = 'accrual'), 0) AS accrued_minor,
+               COALESCE(-sum(l.amount_minor) FILTER (WHERE l.entry_type = 'reversal'), 0) AS reversed_minor
+        FROM earnings_ledger l JOIN bookings b ON b.id = l.booking_id
+        WHERE l.beneficiary = 'platform' GROUP BY l.kind, b.product, l.currency ORDER BY l.currency, l.kind, b.product
+        """)
+    rows = []
+    for r in by_product:
+        item = dict(r)
+        item["kind"] = item["kind"] or "legacy_platform_commission"
+        item["net_minor"] = int(r["accrued_minor"]) - int(r["reversed_minor"])
+        item["is_revenue"] = item["kind"] in ("platform_fee", "direct_markup")
+        rows.append(item)
+    positions = await fee_position()
+    collected: dict[str, int] = {}
+    outstanding: dict[str, int] = {}
+    for p in positions:
+        collected[p["currency"]] = collected.get(p["currency"], 0) + p["paid_minor"]
+        outstanding[p["currency"]] = outstanding.get(p["currency"], 0) + p["outstanding_minor"]
+    return {
+        "by_kind_and_product": rows,
+        "fee_by_agency": positions,
+        "fee_collected_minor": collected,
+        "fee_outstanding_minor": outstanding,
+        "monthly": await fee_periods(unit="month"),
+        "yearly": await fee_periods(unit="year"),
+    }
 
 
 async def platform_position() -> list[dict]:

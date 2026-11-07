@@ -325,6 +325,8 @@ function ChatPlanner() {
               // shouldn't silently resume stale context. The old thread
               // (with its recommendations send-off) stays in the sidebar.
               onIdleTimeout={handleNewTrip}
+              onNewTrip={handleNewTrip}
+              creatingTrip={creating}
               initialDraft={prefill && prefillThreadId === activeThreadId ? prefill : undefined}
             />
           )}

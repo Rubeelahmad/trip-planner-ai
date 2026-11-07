@@ -163,7 +163,7 @@ function ActionMenu({ label, items, open, onOpenChange }: { label: string; items
   );
 }
 
-export function WhatsAppInbox() {
+export function WhatsAppInbox({ heightClassName = "h-[calc(100dvh-6.5rem)]" }: { heightClassName?: string } = {}) {
   const { t, locale } = useLanguage();
   const [filter, setFilter] = useState<WhatsAppInboxFilter>("all");
   const [search, setSearch] = useState("");
@@ -507,7 +507,7 @@ export function WhatsAppInbox() {
   const listLabels = { today: t("waInbox.today"), yesterday: t("waInbox.yesterday") };
 
   return (
-    <div className="flex h-[calc(100dvh-6.5rem)] min-h-[480px] overflow-hidden rounded-2xl border border-border bg-surface shadow-sm">
+    <div className={clsx("flex min-h-[480px] overflow-hidden rounded-2xl border border-border bg-surface shadow-sm", heightClassName)}>
       {/* Customer list */}
       <aside className={clsx("flex w-full flex-col border-border md:w-[270px] md:shrink-0 md:border-e lg:w-[300px]", selectedId != null && "hidden md:flex")}>
         <div className="space-y-2 border-b border-border p-2.5">

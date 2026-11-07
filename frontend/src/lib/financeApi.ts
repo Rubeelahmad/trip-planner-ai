@@ -1,4 +1,4 @@
-// Commission policy, earnings, settlements, reconciliation and the payment arrangement statement: the client for
+// Platform fees (the old agency commission is retired), earnings, settlements, reconciliation and the payment arrangement statement: the client for
 // app/platform/routers/commissions.py and earnings.py. Money is integer minor units (cents): format with formatMoney(minor, currency).
 // Only a Super Admin can change a commission policy or touch a settlement; an agency can only READ its rates and earnings.
 import { authJson, json, qs } from "./b2bApi";
@@ -7,8 +7,12 @@ export type PolicyProduct = "flight" | "hotel" | "all";
 export type CommissionBase = "supplier_total" | "supplier_base_excl_tax";
 export type PolicyState = "in_force" | "scheduled" | "ended" | "cancelled";
 
+export type FeeModel = "platform_fee" | "direct_markup" | "legacy";
+
 export interface CommissionPolicy {
   id: number;
+  model: FeeModel;                     // 'platform_fee' (owed by an agency), 'direct_markup' (main website), or 'legacy' history
+  rate_bps: number | null;             // the fee / markup for a non-legacy policy (300 = 3 %)
   agency_id: number | null;            // null: applies to every agency
   agency_name: string | null;
   product: PolicyProduct;
@@ -29,8 +33,9 @@ export interface CommissionPolicy {
 export interface PolicyDraft {
   agency_id?: number | null;
   product: PolicyProduct;
-  agency_bps: number;
-  platform_bps: number;
+  model?: "platform_fee" | "direct_markup";
+  agency_bps?: 0;                      // always 0: agencies earn no commission
+  platform_bps: number;                // the fee (or direct markup) in basis points
   commission_base: CommissionBase;
   is_exemption?: boolean;
   effective_from?: string | null;      // ISO; omit = now. Never in the past.
@@ -40,12 +45,68 @@ export interface PolicyDraft {
 
 /** What an agency sees: its rates, read-only. `editable` is always false. */
 export interface AgencyCommissionView {
-  current: Record<"flight" | "hotel", {
-    agency_bps: number; platform_bps: number; combined_bps: number; commission_base: CommissionBase; policy_id: number | null; effective_from: string | null;
-  }>;
-  history: { id: number; product: PolicyProduct; agency_bps: number; platform_bps: number; combined_bps: number; commission_base: CommissionBase;
+  current: Record<"flight" | "hotel", { platform_fee_bps: number; fee_base: CommissionBase; policy_id: number | null; effective_from: string | null }>;
+  history: { id: number; product: PolicyProduct; platform_fee_bps: number; fee_base: CommissionBase;
              effective_from: string; effective_to: string | null; state: PolicyState; is_exemption: boolean }[];
   editable: false;
+}
+
+/** What an agency owes Plan To Travel, per currency: ledger figures, not a bank balance. */
+export interface FeePosition {
+  agency_id: number;
+  agency_name: string;
+  currency: string;
+  accrued_minor: number;
+  reversed_minor: number;
+  paid_minor: number;
+  outstanding_minor: number;
+}
+
+export interface FeePeriod { period: string; currency: string; accrued_minor: number; reversed_minor: number; net_minor: number }
+
+export interface FeeEntry {
+  id: number;
+  booking_id: number;
+  public_ref: string;
+  product: "flight" | "hotel" | "combined";
+  channel: string;
+  entry_type: "accrual" | "reversal";
+  amount_minor: number;                // accrual positive, reversal negative
+  currency: string;
+  rate_bps: number | null;
+  created_at: string;
+  agency_id?: number;
+  agency_name?: string;
+}
+
+export interface AgencyPlatformFees {
+  rates: AgencyCommissionView;
+  position: FeePosition[];
+  monthly: FeePeriod[];
+  yearly: FeePeriod[];
+  payments: { id: number; currency: string; amount_minor: number; reference: string; note: string | null; received_on: string; created_at: string }[];
+  read_only: true;
+}
+
+export interface PlatformRevenue {
+  by_kind_and_product: { kind: string; product: string; currency: string; accrued_minor: number; reversed_minor: number; net_minor: number; is_revenue: boolean }[];
+  fee_by_agency: FeePosition[];
+  fee_collected_minor: Record<string, number>;
+  fee_outstanding_minor: Record<string, number>;
+  monthly: FeePeriod[];
+  yearly: FeePeriod[];
+}
+
+export interface AgencyFeeConfig {
+  agency_id: number;
+  current: Record<"flight" | "hotel", { rate_bps: number; policy_id: number | null; uses_default: boolean; fee_base: CommissionBase; effective_from: string | null; set_by: string | null; reason: string | null; updated_at: string | null }>;
+  history: CommissionPolicy[];
+  position: FeePosition[];
+}
+
+export interface FeeDefaults {
+  platform_fee: Record<"flight" | "hotel", { rate_bps: number; policy_id: number | null; set_by: string | null; effective_from: string | null }>;
+  direct_markup: Record<"flight" | "hotel", { rate_bps: number; policy_id: number | null; set_by: string | null; effective_from: string | null }>;
 }
 
 export interface EarningsSummary {
@@ -159,6 +220,9 @@ export interface PaymentArrangement {
 export const financeApi = {
   // read-only for everyone signed in to an agency
   agencyCommissions: () => authJson<AgencyCommissionView>("/api/agency/commissions"),
+  agencyPlatformFees: () => authJson<AgencyPlatformFees>("/api/agency/platform-fees"),
+  agencyFeeEntries: (p: { limit?: number; offset?: number } = {}) => authJson<{ total: number; items: FeeEntry[] }>(`/api/agency/platform-fees/entries${qs(p)}`),
+  agencyFeeStatementPath: () => "/api/agency/platform-fees/statement.csv",
   agencyEarnings: () => authJson<AgencyEarnings>("/api/agency/earnings"),
   agencyEntries: (p: { status?: EarningStatus | ""; limit?: number; offset?: number } = {}) =>
     authJson<{ total: number; items: EarningEntry[] }>(`/api/agency/earnings/entries${qs(p)}`),
@@ -167,7 +231,11 @@ export const financeApi = {
   agencyStatementPath: (settlementId?: number) => `/api/agency/earnings/statement.csv${qs({ settlement_id: settlementId })}`,
 
   // Super Admin only
-  policies: (agencyId?: number) => authJson<{ policies: CommissionPolicy[] }>(`/api/admin/commission-policies${qs({ agency_id: agencyId })}`),
+  policies: (agencyId?: number, model?: FeeModel) => authJson<{ policies: CommissionPolicy[] }>(`/api/admin/commission-policies${qs({ agency_id: agencyId, model })}`),
+  feeDefaults: () => authJson<FeeDefaults>("/api/admin/platform-fees/defaults"),
+  agencyFeeConfig: (agencyId: number) => authJson<AgencyFeeConfig>(`/api/admin/platform-fees/agencies/${agencyId}`),
+  platformRevenue: () => authJson<PlatformRevenue>("/api/admin/finance/platform-fees"),
+  feeEntries: (p: { agency_id?: number; limit?: number; offset?: number } = {}) => authJson<{ total: number; items: FeeEntry[] }>(`/api/admin/finance/platform-fees/entries${qs(p)}`),
   effectivePolicy: (agencyId: number, product: "flight" | "hotel") =>
     authJson<{ id: number | null; agency_bps: number; platform_bps: number; commission_base: CommissionBase }>(`/api/admin/commission-policies/effective${qs({ agency_id: agencyId, product })}`),
   createPolicy: (body: PolicyDraft) => authJson<CommissionPolicy>("/api/admin/commission-policies", { method: "POST", body: json(body) }),
@@ -182,7 +250,7 @@ export const financeApi = {
   markSettlementPaid: (id: number, reference: string) =>
     authJson<Settlement>(`/api/admin/finance/settlements/${id}/paid`, { method: "POST", body: json({ reference }) }),
   cancelSettlement: (id: number) => authJson<Settlement>(`/api/admin/finance/settlements/${id}/cancel`, { method: "POST" }),
-  recordReceipt: (body: { currency: string; amount_minor: number; reference: string; note?: string; received_on?: string }) =>
+  recordReceipt: (body: { currency: string; amount_minor: number; reference: string; note?: string; received_on?: string; agency_id?: number }) =>
     authJson<{ id: number }>("/api/admin/finance/receipts", { method: "POST", body: json(body) }),
   reconciliation: () => authJson<{ count: number; findings: ReconciliationFinding[]; checks: { check: string; severity: string; title: string }[] }>("/api/admin/finance/reconciliation"),
   arrangement: () => authJson<PaymentArrangement>("/api/admin/finance/arrangement"),

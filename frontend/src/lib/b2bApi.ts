@@ -660,6 +660,30 @@ export type DemoRequestStatus = "new" | "contacted" | "scheduled" | "completed" 
 
 /** The "Request a demo" form on /for-agencies — not tied to any agency,
  * since whoever submits it doesn't have an account yet. */
+/** One thing waiting for the platform team (an agency's request, a refund, a signup...). It stays until dismissed. */
+export interface AdminNotification {
+  id: number;
+  kind: string;
+  title: string;
+  body: string;
+  link: string | null;
+  agency_id: number | null;
+  created_at: string;
+}
+
+export interface ContactMessage {
+  id: number;
+  name: string;
+  email: string;
+  company: string | null;
+  phone: string | null;
+  business_type: string | null;
+  interest: string | null;
+  message: string;
+  email_status: "pending" | "sent" | "failed" | "disabled";
+  created_at: string;
+}
+
 export interface DemoRequest {
   id: number;
   name: string;
@@ -1295,6 +1319,12 @@ export function homeForRole(role: Role): string {
 
 /** ws(s):// URL for the agency realtime channel (see ws_manager.py) — null
  * when there's no signed-in session to authenticate the connection with. */
+export function adminWebSocketUrl(): string | null {
+  const token = getToken();
+  if (!token) return null;
+  return `${API_BASE_URL.replace(/^http/, "ws")}/api/admin/notifications/ws?token=${encodeURIComponent(token)}`;
+}
+
 export function agencyWebSocketUrl(): string | null {
   const token = getToken();
   if (!token) return null;
@@ -1398,6 +1428,16 @@ export async function login(email: string, password: string): Promise<Session> {
   const session = (await res.json()) as Session;
   saveSession(session);
   return session;
+}
+
+export async function forgotPassword(email: string): Promise<void> {
+  const res = await request("/api/auth/forgot-password", { method: "POST", body: json({ email }) });
+  if (!res.ok) throw await errorFrom(res);
+}
+
+export async function resetPassword(token: string, newPassword: string): Promise<void> {
+  const res = await request("/api/auth/reset-password", { method: "POST", body: json({ token, new_password: newPassword }) });
+  if (!res.ok) throw await errorFrom(res);
 }
 
 export async function signup(body: {
@@ -1882,6 +1922,11 @@ export const adminApi = {
     totals: (agencyId?: number | null) => authJson<BookingTotals>(`/api/admin/bookings/totals${qs({ agency_id: agencyId })}`),
   },
 
+  notifications: () => authJson<{ items: AdminNotification[]; count: number }>("/api/admin/notifications"),
+  dismissNotification: (id: number) => authJson<{ ok: true; count: number }>(`/api/admin/notifications/${id}/dismiss`, { method: "POST" }),
+  dismissAllNotifications: () => authJson<{ dismissed: number; count: number }>("/api/admin/notifications/dismiss-all", { method: "POST" }),
+  contactMessages: (p: { limit?: number; offset?: number } = {}) =>
+    authJson<{ messages: ContactMessage[]; total: number }>(`/api/admin/contact-messages${qs(p)}`),
   demoRequests: (p: { status?: DemoRequestStatus | null; limit?: number; offset?: number } = {}) =>
     authJson<{ requests: DemoRequest[]; total: number }>(`/api/admin/demo-requests${qs(p)}`),
   demoRequest: (id: number) => authJson<DemoRequest>(`/api/admin/demo-requests/${id}`),
@@ -2102,6 +2147,30 @@ export const publicApi = {
    * publicly reachable. Never throws meaningfully to the caller (the status poll is the real source of truth); errors are swallowed. */
   syncPayment: (reference: string) =>
     publicJson<{ ok: true }>(`/api/public/bookings/sync-payment${qs({ reference })}`, { method: "POST" }).catch(() => undefined),
+  /** "Email plan": uploads the PDF and e-mails it (as an attachment) to the address. Rejects unless it really went out. */
+  emailPlan: (tripSearchId: number, pdf: Blob, to: { email: string; name: string }): Promise<{ ok: true; email: string }> => {
+    const form = new FormData();
+    form.append("file", pdf, "itinerary.pdf");
+    form.append("email", to.email);
+    form.append("name", to.name);
+    return publicJson<{ ok: true; email: string }>(`/api/public/plans/${tripSearchId}/email`, { method: "POST", body: form });
+  },
+  /** Voice typing on phones: a short recorded clip in, the text out (the audio is not kept). */
+  transcribe: (audio: Blob, language: "en" | "ar"): Promise<{ text: string }> => {
+    const form = new FormData();
+    form.append("audio", audio, `voice.${(audio.type.split("/")[1] || "webm").split(";")[0]}`);
+    return publicJson<{ text: string }>(`/api/public/transcribe${qs({ language })}`, { method: "POST", body: form });
+  },
+  sendContactMessage: (body: {
+    name: string;
+    email: string;
+    company?: string | null;
+    phone?: string | null;
+    business_type?: string | null;
+    interest?: string | null;
+    message: string;
+    website?: string | null;
+  }) => publicJson<{ ok: true }>("/api/public/contact", { method: "POST", body: json(body) }),
   requestDemo: (body: {
     name: string;
     email: string;

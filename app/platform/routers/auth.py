@@ -1,10 +1,13 @@
 """Dashboard sign-in for agency staff and the platform super admin, plus
 self-serve agency signup (lands as a *pending* agency until a super admin
 approves it)."""
+import hashlib
 import logging
+import secrets
+from datetime import timedelta
 
 import asyncpg
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 
 from app.config import settings
 from app.platform import notifications, repo, storage
@@ -16,7 +19,14 @@ from app.platform.deps import (
     login_limiter,
     signup_limiter,
 )
-from app.platform.schemas import ChangePasswordRequest, LoginRequest, ProfileUpdate, SignupRequest
+from app.platform.schemas import (
+    ChangePasswordRequest,
+    ForgotPasswordRequest,
+    LoginRequest,
+    ProfileUpdate,
+    ResetPasswordRequest,
+    SignupRequest,
+)
 from app.platform.security import burn_verify_time, create_access_token, hash_password, verify_password
 
 logger = logging.getLogger("trip_planner.platform.auth")
@@ -24,6 +34,8 @@ logger = logging.getLogger("trip_planner.platform.auth")
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 _BAD_LOGIN = "Incorrect email or password."
+_RESET_MINUTES = 30
+_BAD_RESET = "This reset link is invalid or has expired. Request a new one."
 
 
 def _public_user(user: dict) -> dict:
@@ -154,6 +166,52 @@ async def upload_avatar(request: Request, current: CurrentUser = Depends(get_cur
         raise HTTPException(status_code=502, detail="Could not upload the photo — please try again.")
     user = await repo.update_own_profile(current.id, avatar_url=url)
     return {"user": _public_user(user)}
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def _issue_password_reset(email: str) -> None:
+    try:
+        user = await repo.get_user_by_email(email)
+        if user is None or not user.get("is_active"):
+            return
+        token = secrets.token_urlsafe(32)
+        if not await repo.create_password_reset(user["id"], _token_hash(token), repo.utcnow() + timedelta(minutes=_RESET_MINUTES)):
+            return  # a link went out within the last minute
+        url = f"{settings.frontend_base_url.rstrip('/')}/reset-password?token={token}"
+        if not await notifications.send_password_reset(user["email"], user.get("full_name") or "there", url, _RESET_MINUTES):
+            logger.warning("password reset requested for user_id=%s but no email was sent (SMTP not configured or failed)", user["id"])
+    except Exception:  # noqa: BLE001 — never surface a failure to the requester
+        logger.exception("password reset request failed")
+
+
+@router.post("/forgot-password")
+async def forgot_password(req: ForgotPasswordRequest, background: BackgroundTasks):
+    """E-mails a one-time reset link. The answer is identical, and sent before any lookup happens, whether or not the
+    address has an account, so neither the content nor the timing reveals who is registered. Rate-limited by the
+    shared password policy (see ratelimit.py) and by a 60-second cooldown per account."""
+    background.add_task(_issue_password_reset, req.email)
+    return {"ok": True}
+
+
+@router.post("/reset-password")
+async def reset_password(req: ResetPasswordRequest):
+    """Spends the e-mailed link and sets the new password. Setting it bumps password_changed_at, which ends every
+    session issued before now (same mechanism as a normal password change)."""
+    user_id = await repo.consume_password_reset(_token_hash(req.token.strip()))
+    if user_id is None:
+        raise HTTPException(status_code=400, detail=_BAD_RESET)
+    user = await repo.get_user(user_id)
+    if user is None or not user.get("is_active"):
+        raise HTTPException(status_code=400, detail=_BAD_RESET)
+    await repo.set_user_password(user_id, await hash_password(req.new_password))
+    try:
+        await notifications.notify_password_changed(user["email"], user.get("full_name") or "there")
+    except Exception:  # noqa: BLE001 — the password is already changed; a notice failure must not fail the call
+        logger.exception("password reset notice failed for user_id=%s", user_id)
+    return {"ok": True}
 
 
 @router.post("/me/password")

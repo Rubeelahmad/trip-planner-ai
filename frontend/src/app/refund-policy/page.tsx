@@ -83,8 +83,8 @@ export default function RefundPolicyPage() {
         <Section title={t("authPages.refundPolicy.section7Title")}>
           <p>
             {t("authPages.refundPolicy.section7Prefix")}{" "}
-            <a href="mailto:dev.rubeel@gmail.com" className="font-semibold text-brand hover:underline">
-              dev.rubeel@gmail.com
+            <a href="mailto:admin@plantotravel.co" className="font-semibold text-brand hover:underline">
+              admin@plantotravel.co
             </a>
             .
           </p>

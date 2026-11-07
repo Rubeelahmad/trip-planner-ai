@@ -109,3 +109,37 @@ def test_refundable_share_is_proportional_and_never_exceeds_the_component():
     assert refundable_share(10_000, 10_000, 3000) == 3000
     assert refundable_share(99_999, 10_000, 3000) == 3000
     assert refundable_share(100, 0, 3000) == 0
+
+
+# ---- platform fee model (agency bookings): the fee is beside the price, never in it ----
+
+def test_the_platform_fee_is_a_share_of_the_supplier_total_and_not_added_to_the_price():
+    b = pricing.build_breakdown(supplier_amount="1000.00", currency="EUR", agency_bps=0, platform_bps=0, platform_fee_bps=300)
+    assert (b.platform_fee_bps, b.platform_fee_minor, b.platform_fee_base_minor) == (300, 3000, 100_000)
+    assert b.total_minor == 100_000 and b.agency_commission_minor == 0 and b.platform_commission_minor == 0
+
+
+def test_fee_examples_from_the_business_rules():
+    flight = pricing.build_breakdown(supplier_amount="1000", currency="EUR", agency_bps=0, platform_bps=0, platform_fee_bps=300)
+    hotel = pricing.build_breakdown(supplier_amount="2000", currency="EUR", agency_bps=0, platform_bps=0, platform_fee_bps=100)
+    assert (flight.platform_fee_minor, hotel.platform_fee_minor) == (3000, 2000)           # EUR 30 on 1,000 at 3 %; EUR 20 on 2,000 at 1 %
+
+
+def test_fee_rounding_is_half_up_and_currency_exponents_are_respected():
+    assert pricing.build_breakdown(supplier_amount="1000.50", currency="USD", agency_bps=0, platform_bps=0, platform_fee_bps=300).platform_fee_minor == 3002   # 30.015 -> 30.02
+    assert pricing.build_breakdown(supplier_amount="10000", currency="JPY", agency_bps=0, platform_bps=0, platform_fee_bps=300).platform_fee_minor == 300        # no decimals
+    assert pricing.build_breakdown(supplier_amount="10.000", currency="KWD", agency_bps=0, platform_bps=0, platform_fee_bps=250).platform_fee_minor == 250      # 3 decimals: 0.250
+
+
+def test_the_fee_base_can_exclude_the_suppliers_tax_and_falls_back_when_it_is_not_itemised():
+    excl = pricing.build_breakdown(supplier_amount="1000", currency="USD", agency_bps=0, platform_bps=0, platform_fee_bps=300,
+                                   supplier_tax_amount="200", commission_base="supplier_base_excl_tax")
+    assert (excl.platform_fee_base_minor, excl.platform_fee_minor) == (80_000, 2400)
+    fallback = pricing.build_breakdown(supplier_amount="1000", currency="USD", agency_bps=0, platform_bps=0, platform_fee_bps=300, commission_base="supplier_base_excl_tax")
+    assert fallback.platform_fee_minor == 3000                                              # tax not itemised: the whole total is the base
+
+
+def test_invalid_fee_rates_are_refused():
+    for bad in (-1, 5_000_000):
+        with pytest.raises(pricing.PricingError):
+            pricing.build_breakdown(supplier_amount="100", currency="USD", agency_bps=0, platform_bps=0, platform_fee_bps=bad)

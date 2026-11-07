@@ -14,6 +14,7 @@ from app.platform import (
 )
 from app.platform.security import create_access_token
 from app.platform.travel_payments import ProviderError, sandbox, service as tp_service
+from tests.super_admin_helper import borrow_super_admin, return_super_admin
 from tests.test_booking_payments_safety_db import TXN, _unpaid, sent_emails  # noqa: F401  (fixtures re-used)
 from tests.test_tenant_isolation_db import tenants  # noqa: F401
 
@@ -290,7 +291,7 @@ async def test_live_checkout_is_disabled_by_default_and_the_blockers_are_stated(
     assert by_id["duffel_payments"]["status"] == "closed_to_new_customers" and by_id["duffel_balance"]["needs_prefunded_balance"] is True
     assert by_id["duffel_cards"]["supports_our_markup"] is False                                       # no markup on a card payment to the supplier
     assert statement["blockers"] and statement["next_steps"] and statement["hotels"]["status"] == "not_integrated"
-    sa = await repo.create_user(email=f"sa-{uuid.uuid4().hex[:8]}@platform.test", password_hash="x", full_name="SA", role="super_admin", agency_id=None)
+    sa = await borrow_super_admin(uuid.uuid4().hex[:8])
     try:
         a, _ = tenants
         async with _client() as c:
@@ -299,7 +300,7 @@ async def test_live_checkout_is_disabled_by_default_and_the_blockers_are_stated(
             ok = await c.get("/api/admin/finance/arrangement", headers={"Authorization": f"Bearer {create_access_token(sa['id'], 'super_admin', None)}"})
             assert ok.status_code == 200 and ok.json()["blockers"]
     finally:
-        await repo.get_pool().execute("DELETE FROM users WHERE id = $1", sa["id"])
+        await return_super_admin(sa)
 
 
 def test_the_supplier_payment_method_is_declared_not_hidden():

@@ -489,6 +489,38 @@ async def set_agency_user_active(agency_id: int, user_id: int, is_active: bool) 
     ))
 
 
+async def create_password_reset(user_id: int, token_hash: str, expires_at: datetime) -> bool:
+    """Issues a reset link and retires any earlier unused one, so only the newest e-mail works. Returns False (and
+    issues nothing) when a link was already issued for this account in the last minute."""
+    async with get_pool().acquire() as conn:
+        async with conn.transaction():
+            recent = await conn.fetchval(
+                "SELECT 1 FROM password_reset_tokens WHERE user_id = $1 AND created_at > $2 LIMIT 1",
+                user_id, utcnow() - timedelta(seconds=60),
+            )
+            if recent:
+                return False
+            await conn.execute(
+                "UPDATE password_reset_tokens SET used_at = $2 WHERE user_id = $1 AND used_at IS NULL",
+                user_id, utcnow(),
+            )
+            await conn.execute(
+                "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)",
+                user_id, token_hash, expires_at,
+            )
+            return True
+
+
+async def consume_password_reset(token_hash: str) -> int | None:
+    """Atomically spends a valid, unexpired, unused link and returns its user id (None if it can't be used)."""
+    row = await get_pool().fetchrow(
+        "UPDATE password_reset_tokens SET used_at = $2 "
+        "WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2 RETURNING user_id",
+        token_hash, utcnow(),
+    )
+    return row["user_id"] if row else None
+
+
 async def set_user_password(user_id: int, password_hash: str) -> bool:
     # password_changed_at is what makes any already-issued token for this
     # user stop working immediately — see get_user_auth_state. Stamped from
@@ -3915,6 +3947,36 @@ _DEMO_REQUEST_SELECT = """
 """
 
 _DEMO_REQUEST_STATUSES = {"new", "contacted", "scheduled", "completed", "dismissed"}
+
+
+async def create_contact_message(
+    *, name: str, email: str, company: str | None, phone: str | None, business_type: str | None,
+    interest: str | None, message: str,
+) -> dict:
+    row = await get_pool().fetchrow(
+        """
+        INSERT INTO contact_messages (name, email, company, phone, business_type, interest, message)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        RETURNING id, name, email, company, phone, business_type, interest, message, email_status, created_at
+        """,
+        name, email, company, phone, business_type, interest, message,
+    )
+    return _row(row)
+
+
+async def set_contact_message_email_status(message_id: int, status: str) -> None:
+    await get_pool().execute("UPDATE contact_messages SET email_status = $2 WHERE id = $1", message_id, status)
+
+
+async def list_contact_messages(*, limit: int = 25, offset: int = 0) -> tuple[list[dict], int]:
+    pool = get_pool()
+    total = await pool.fetchval("SELECT count(*) FROM contact_messages")
+    rows = await pool.fetch(
+        "SELECT id, name, email, company, phone, business_type, interest, message, email_status, created_at "
+        "FROM contact_messages ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2",
+        limit, offset,
+    )
+    return [_row(r) for r in rows], total
 
 
 async def create_demo_request(

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, BedDouble, Backpack, Briefcase, CloudSun, Compass, FileText, Gem, Heart, Landmark, Loader2, Mountain, PartyPopper, Plane, UserRound, Users, UsersRound } from "lucide-react";
+import { AlertTriangle, BedDouble, Backpack, Briefcase, CloudSun, Compass, FileText, Gem, Heart, Landmark, Loader2, MessageSquarePlus, Mountain, PartyPopper, Plane, UserRound, Users, UsersRound } from "lucide-react";
 import PlannerMark from "@/components/chat/PlannerMark";
 import HeroScene from "@/components/portal/HeroScene";
 import {
@@ -65,6 +65,8 @@ export default function ChatWindow({
   onTurnComplete,
   onIdleTimeout,
   initialDraft,
+  onNewTrip,
+  creatingTrip = false,
 }: {
   threadId: string | null;
   onTurnComplete?: () => void;
@@ -74,6 +76,9 @@ export default function ChatWindow({
   onIdleTimeout?: () => void;
   /** Pre-fills the message box (not sent) — see the `?q=` hand-off in app/page.tsx. */
   initialDraft?: string;
+  /** Starts a brand-new trip from the end of this conversation, even while this one is mid-plan. */
+  onNewTrip?: () => void;
+  creatingTrip?: boolean;
 }) {
   const { t, locale } = useLanguage();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -567,6 +572,20 @@ export default function ChatWindow({
           <div className="ml-11 flex items-start gap-2 rounded-lg border border-danger/30 bg-danger/5 p-3 text-sm text-danger">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
+          </div>
+        )}
+
+        {onNewTrip && (
+          <div className="flex justify-center border-t border-border/60 pt-4">
+            <button
+              type="button"
+              onClick={onNewTrip}
+              disabled={creatingTrip}
+              className="inline-flex items-center gap-2 rounded-full border border-dashed border-brand/40 bg-brand/5 px-5 py-2.5 text-sm font-medium text-brand transition hover:bg-brand/10 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <MessageSquarePlus className="h-4 w-4" aria-hidden />
+              {t("chat.newTrip")}
+            </button>
           </div>
         )}
         </div>

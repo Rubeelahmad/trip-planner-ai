@@ -228,8 +228,10 @@ function LoginForm() {
           {busy ? t("authPages.login.signingIn") : t("nav.signIn")}
         </Button>
 
-        <p className="text-center text-xs text-muted">
-          {t("authPages.login.forgotPassword")}
+        <p className="text-center text-sm">
+          <Link href="/forgot-password" className="font-semibold text-brand hover:underline hover:underline-offset-4">
+            {t("authPages.login.forgotPassword")}
+          </Link>
         </p>
       </form>
 

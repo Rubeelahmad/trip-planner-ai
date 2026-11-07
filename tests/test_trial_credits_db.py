@@ -7,6 +7,7 @@ import httpx
 from app.config import Settings
 from app.platform import notifications, repo
 from app.platform.security import create_access_token
+from tests.super_admin_helper import borrow_super_admin, return_super_admin
 from tests.test_tenant_isolation_db import tenants  # noqa: F401  (fixture: initialises the DB pool)
 
 
@@ -27,7 +28,7 @@ async def test_approval_grants_the_trial_credits_once(tenants, monkeypatch):
     pool = repo.get_pool()
     tag = uuid.uuid4().hex[:8]
     email = f"trial-{tag}@platform.test"
-    admin = await repo.create_user(email=f"trial-admin-{tag}@platform.test", password_hash="x", full_name="Trial Admin", role="super_admin", agency_id=None)
+    admin = await borrow_super_admin(tag)
     token = create_access_token(admin["id"], "super_admin", None)
     auth = {"Authorization": f"Bearer {token}"}
     agency_id = None
@@ -59,6 +60,7 @@ async def test_approval_grants_the_trial_credits_once(tenants, monkeypatch):
         grants = await pool.fetchval("SELECT count(*) FROM credit_transactions WHERE agency_id = $1 AND reason = 'trial_grant' AND delta = 25", agency_id)
         assert grants == 1
     finally:
-        await pool.execute("DELETE FROM users WHERE email = $1 OR id = $2", email, admin["id"])
+        await pool.execute("DELETE FROM users WHERE email = $1", email)
+        await return_super_admin(admin)
         if agency_id:
             await pool.execute("DELETE FROM agencies WHERE id = $1", agency_id)

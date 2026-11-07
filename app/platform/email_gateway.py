@@ -8,6 +8,7 @@ this is even attempted."""
 import asyncio
 import logging
 import smtplib
+from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
@@ -23,6 +24,7 @@ class EmailSendError(Exception):
 
 def _send_sync(
     to_email: str, subject: str, body: str, html: str | None, from_name: str | None, reply_to: str | None,
+    attachments: list[tuple[str, bytes, str]] | None = None,
 ) -> None:
     if html:
         # multipart/alternative: mail clients that can render HTML show
@@ -33,6 +35,16 @@ def _send_sync(
         msg.attach(MIMEText(html, "html"))
     else:
         msg = MIMEText(body)
+    if attachments:
+        # multipart/mixed: the message (plain or alternative) first, then each file as a download.
+        outer = MIMEMultipart("mixed")
+        outer.attach(msg)
+        for filename, data, mime in attachments:
+            maintype, _, subtype = mime.partition("/")
+            part = MIMEApplication(data, _subtype=subtype or "octet-stream") if maintype == "application" else MIMEApplication(data)
+            part.add_header("Content-Disposition", "attachment", filename=filename)
+            outer.attach(part)
+        msg = outer
     msg["Subject"] = subject
     # The envelope/auth sender is always our own verified address — never
     # the agency's own email in the From header itself, which would be
@@ -54,9 +66,11 @@ def _send_sync(
 
 async def send_email(
     to_email: str, subject: str, body: str, html: str | None = None,
-    *, from_name: str | None = None, reply_to: str | None = None,
+    *, from_name: str | None = None, reply_to: str | None = None, attachments: list[tuple[str, bytes, str]] | None = None,
 ) -> None:
-    """`body` is the plain-text version (required — also the fallback for
+    """`attachments` is a list of (filename, bytes, mime type), sent as downloads under the message.
+
+    `body` is the plain-text version (required — also the fallback for
     non-HTML mail clients); pass `html` to additionally send a styled
     version most clients will prefer.
 
@@ -66,7 +80,7 @@ async def send_email(
     anything sent on the platform's own behalf (demo requests, refund
     emails to the platform team, etc.)."""
     try:
-        await asyncio.to_thread(_send_sync, to_email, subject, body, html, from_name, reply_to)
+        await asyncio.to_thread(_send_sync, to_email, subject, body, html, from_name, reply_to, attachments)
     except Exception as e:  # noqa: BLE001 — smtplib raises many distinct exception types
         logger.error("Email send failed: %s", e)
         raise EmailSendError(str(e)) from e

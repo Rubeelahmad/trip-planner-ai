@@ -34,6 +34,9 @@ class BookingQuote:
     policy_id: int | None = None
     quote_created_at: datetime | None = None
     quote_expires_at: datetime | None = None
+    # Platform-fee model: what the agency owes Plan To Travel for this booking (NOT in `customer_facing`).
+    fee_owed_bps: int = 0
+    fee_owed: float = 0.0
 
     def to_dict(self) -> dict:
         """A JSON-safe copy (the WhatsApp booking draft stores the quote): datetimes become ISO strings."""
@@ -46,13 +49,14 @@ class BookingQuote:
 def quote_booking(
     *, provider_base: float, currency: str, agency_markup_bps: int | None, platform_fee_bps_override: int | None = None,
     supplier_tax: float | None = None, commission_base: str = "supplier_total", policy_id: int | None = None,
+    platform_fee_bps: int | None = None,
 ) -> BookingQuote:
     """`provider_base` must be a server-revalidated Duffel / hotel price, never a client-submitted total. The rates are passed in
     explicitly (use `quote_for_agency` to get them from the policy). Raises PricingError for an invalid rate or amount:
     checkout must not proceed on one."""
     b = pricing.build_breakdown(
         supplier_amount=provider_base, currency=currency, agency_bps=agency_markup_bps, platform_bps=platform_fee_bps_override,
-        supplier_tax_amount=supplier_tax, commission_base=commission_base, policy_id=policy_id,
+        supplier_tax_amount=supplier_tax, commission_base=commission_base, policy_id=policy_id, platform_fee_bps=platform_fee_bps,
     )
     major = lambda minor: float(pricing.from_minor(minor, b.currency))
     created = datetime.now(timezone.utc)
@@ -62,13 +66,26 @@ def quote_booking(
         platform_fee=major(b.platform_commission_minor), customer_facing=major(b.total_minor), tax=major(b.tax_minor),
         payment_fee=major(b.payment_fee_minor), breakdown=b, policy_id=policy_id,
         quote_created_at=created, quote_expires_at=created + timedelta(minutes=settings.quote_ttl_minutes),
+        fee_owed_bps=b.platform_fee_bps, fee_owed=major(b.platform_fee_minor),
     )
 
 
 async def quote_for_agency(agency: dict | None, *, product: str, provider_base: float, currency: str, supplier_tax: float | None = None) -> BookingQuote:
-    """The quote for an agency's booking: the policy in force for that agency and product decides both commissions and the base."""
+    """The quote for a booking.
+
+    * Direct booking on the main website (the platform's own agency): the traveller pays the supplier price plus the direct markup
+      (policy model 'direct_markup'), which is platform revenue. No agency is involved and no agency fee or commission exists.
+    * Any other agency: the traveller's price carries no platform markup; the agency owes Plan To Travel the platform fee (policy model
+      'platform_fee') on the fee base, recorded on the quote and the booking but never added to the price.
+    The rates come from the policy table, never from the browser."""
+    if (agency or {}).get("is_platform_owned"):
+        policy = await commission_policy.resolve_direct(product)
+        return quote_booking(
+            provider_base=provider_base, currency=currency, agency_markup_bps=0, platform_fee_bps_override=policy["platform_bps"],
+            supplier_tax=supplier_tax, commission_base=policy["commission_base"], policy_id=policy["id"],
+        )
     policy = await commission_policy.resolve((agency or {}).get("id"), product)
     return quote_booking(
-        provider_base=provider_base, currency=currency, agency_markup_bps=policy["agency_bps"], platform_fee_bps_override=policy["platform_bps"],
-        supplier_tax=supplier_tax, commission_base=policy["commission_base"], policy_id=policy["id"],
+        provider_base=provider_base, currency=currency, agency_markup_bps=0, platform_fee_bps_override=0,
+        supplier_tax=supplier_tax, commission_base=policy["commission_base"], policy_id=policy["id"], platform_fee_bps=policy["platform_bps"],
     )

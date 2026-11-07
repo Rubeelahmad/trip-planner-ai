@@ -1,5 +1,6 @@
 "use client";
 
+import { useTenant } from "@/components/portal/TenantProvider";
 import { useState } from "react";
 import { Download, User } from "lucide-react";
 import PlannerMark from "@/components/chat/PlannerMark";
@@ -43,6 +44,7 @@ export default function MessageBubble({
 }) {
   const { t } = useLanguage();
   const fmtPrice = useFormatPrice();
+  const { agency } = useTenant();
   const isUser = message.role === "user";
   const [showLeadCapture, setShowLeadCapture] = useState(false);
 
@@ -95,6 +97,7 @@ export default function MessageBubble({
         itinerary: message.content,
         travelerName: lead.name,
         formatPrice: fmtPrice,
+        brand: { name: agency?.name, contact: [agency?.contact_email, agency?.contact_phone, agency?.website].filter((x): x is string => Boolean(x)) },
       });
       const tripSearchId = message.metadata?.trip_search_id;
       let pdfUrl: string | undefined;

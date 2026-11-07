@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from app.config import Settings
 from app.platform import repo
 from app.platform.security import create_access_token
+from tests.super_admin_helper import borrow_super_admin, return_super_admin
 from tests.test_tenant_isolation_db import tenants  # noqa: F401  (fixture: initialises the DB pool)
 
 
@@ -51,7 +52,7 @@ async def test_the_schema_endpoint_is_for_the_super_admin_only(tenants):
 
     pool = repo.get_pool()
     tag = uuid.uuid4().hex[:8]
-    admin = await repo.create_user(email=f"docs-admin-{tag}@platform.test", password_hash="x", full_name="Docs Admin", role="super_admin", agency_id=None)
+    admin = await borrow_super_admin(tag)
     a, _ = tenants
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
@@ -67,4 +68,4 @@ async def test_the_schema_endpoint_is_for_the_super_admin_only(tenants):
             schema = ok.json()
             assert schema["info"]["title"] and "/health" in schema["paths"] and "/api/admin/openapi.json" not in schema["paths"]
     finally:
-        await pool.execute("DELETE FROM users WHERE id = $1", admin["id"])
+        await return_super_admin(admin)

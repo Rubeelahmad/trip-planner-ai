@@ -112,6 +112,9 @@ Source: `app/platform/routers/public.py`. Prefix `/api/public`. Serves both the 
 | GET | `/api/public/packages` | Widget; feature `packages` | Live promoted packages (agency-scoped, or marketplace). | `destination?` (max 100) |
 | GET | `/api/public/packages/{package_id}` | Widget | One live package (404 if not visible on this tenant). | `package_id` int |
 | POST | `/api/public/packages/{package_id}/enquiry` | Widget; 10/h/IP | Package enquiry, creates a lead (201). | Body `EnquiryRequest`: `name` (2-120), `email`, `phone` (5-40), `travelers?` (1-50), `travel_date?` (max 40), `message?` (max 2000) |
+| POST | `/api/public/transcribe` | None; 20 per 10 min per visitor | Voice typing on phones: a recorded clip (audio, max 5 MB, optional `language=en|ar`) in, `{text}` out. 503 if no speech key, 415 not audio, 413 too big, 422 unintelligible. Audio is not stored. | multipart `audio` |
+| POST | `/api/public/plans/{trip_search_id}/email` | Widget visitor who owns the trip; 5 per hour | "Email plan": saves the PDF and e-mails it as an attachment, branded as the agency. 503 if mail is not configured, 502 if sending failed (never a false success). | multipart `file` (PDF), `email`, `name` |
+| POST | `/api/public/contact` | None; 5/h/IP; hidden `website` honeypot | Saves a Contact Us message (201), then e-mails the team; a mail failure never fails the call. | `ContactMessageCreate`: `name`, `email`, `message` (10-3000), optional `company`, `phone`, `business_type`, `interest` |
 | POST | `/api/public/demo-request` | None; 5/h/IP | "Request a demo" from the landing page (201). Sends notifications and optional Google Meet link. | Body `DemoRequestCreate`: `name`, `email`, `phone`, `agency_name?`, `preferred_slots[]` (max 10), `preferred_at?`, `timezone?`, `notes?` (max 1000) |
 | GET | `/api/public/popular-searches` | Widget; feature `popular_searches` | Top routes, hotel cities and trips (last 30 days) with live prices attached. Sets `Cache-Control` and `Vary: X-Agency-Key`. | none |
 | POST | `/api/public/trip-combo-viewed` | Widget; 30/10 min/IP | Fire-and-forget analytics event (204, cost 0). | `origin`, `destination` (query, 2-80) |
@@ -157,6 +160,11 @@ Source: `app/platform/routers/auth.py`.
 | Method | Path | Auth | Purpose | Body |
 |---|---|---|---|---|
 | POST | `/api/auth/login` | None; rate limited (see table) | Returns `{access_token, token_type:"bearer", user, agency}`. 401 bad credentials, 403 deactivated, 429 too many attempts. | `LoginRequest`: `email`, `password` |
+| POST | `/api/auth/forgot-password` | None; `password` rate-limit policy plus 1 link/min/account | Always `{ok:true}` (no account enumeration). E-mails a one-time reset link valid 30 minutes when the address belongs to an active user and SMTP is configured. | `ForgotPasswordRequest`: `email` |
+| POST | `/api/auth/reset-password` | None; the e-mailed token is the credential | Spends the link, sets the password, ends all earlier sessions. 400 if the link is invalid, used or expired; 422 if the password is too weak. | `ResetPasswordRequest`: `token`, `new_password` (10+ chars, mixed) |
+| GET | `/api/agency/platform-fees` | Agent or admin; own agency only | The agency's fee rates (read-only), charged / reversed / paid / outstanding per currency, monthly and yearly totals and payments received. | none |
+| GET | `/api/agency/platform-fees/entries` | Same | Fee transactions with booking references. | `limit`, `offset` |
+| GET | `/api/agency/platform-fees/statement.csv` | Same | The fee statement as a spreadsheet. | none |
 | POST | `/api/auth/signup` | None; 15/h/IP | Self-serve agency signup (201). Creates a `pending` agency plus owner user and returns a session. 409 if email or agency name taken. | `SignupRequest`: `agency_name` (2-120), `website` (3-500), `contact_phone` (5-40), `full_name` (2-120), `email`, `password` |
 | GET | `/api/auth/me` | User | Current user and agency. | none |
 | PATCH | `/api/auth/me` | User | Update own name/avatar. | `ProfileUpdate`: `full_name?` (2-120), `avatar_url?` |
@@ -364,6 +372,15 @@ Source: `app/platform/routers/admin.py`. The router has `dependencies=[Depends(r
 | GET | `/api/admin/leads/{lead_id}/whatsapp` | WhatsApp transcript. | path |
 | GET | `/api/admin/bookings` | Cross-agency bookings. | `agency_id?`, `status?`, `channel?`, `q?`, `limit`, `offset` |
 | GET | `/api/admin/bookings/totals` | Totals. | `agency_id?` |
+| GET | `/api/admin/platform-fees/defaults` | The default platform fee (new agencies) and the direct-booking markup in force, per product. | none |
+| GET | `/api/admin/platform-fees/agencies/{agency_id}` | One agency's fee per product (default or custom, who set it, when), its fee history and what it owes. | path |
+| GET | `/api/admin/finance/platform-fees` | Platform revenue from fees and direct markups by product, agency and month, with collected and outstanding fees. Legacy commissions are listed apart. | none |
+| GET | `/api/admin/finance/platform-fees/entries` | Fee transactions with booking references. | `agency_id?`, `limit`, `offset` |
+| GET | `/api/admin/notifications` | Super Admin: the notification bell. Alerts still waiting, newest first, and how many (`items`, `count`). | `limit` |
+| POST | `/api/admin/notifications/{id}/dismiss` | Dismisses one alert (404 if already gone); returns the new `count`. | path |
+| POST | `/api/admin/notifications/dismiss-all` | Dismisses everything waiting. | none |
+| WS | `/api/admin/notifications/ws?token=` | Live push for the bell (Super Admin token, re-checked in the database): `admin_notification` for a new alert, `admin_notification_count` after a dismissal. | query `token` |
+| GET | `/api/admin/contact-messages` | Contact Us messages, newest first; each carries `email_status` (`sent`\|`failed`\|`disabled`). | `limit`, `offset` |
 | GET | `/api/admin/demo-requests` | Demo requests. | `status?` (`new`\|`contacted`\|`scheduled`\|`completed`\|`dismissed`), `limit`, `offset` |
 | GET | `/api/admin/demo-requests/{request_id}` | Detail. | path |
 | PATCH | `/api/admin/demo-requests/{request_id}` | Update status. | `DemoRequestUpdate`: `status` |

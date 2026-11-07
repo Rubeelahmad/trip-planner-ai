@@ -12,7 +12,7 @@ import { closePaymentResult, getPaymentResult, showPaymentResult, subscribePayme
 import { downloadReceiptPdf } from "@/lib/receiptPdf";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
-const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? "dev.rubeel@gmail.com";
+const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL || "admin@plantotravel.co";
 
 const TONE = {
   success: { bar: "from-emerald-500 to-teal-400", ring: "bg-emerald-500/10 text-emerald-500 ring-emerald-500/20", Icon: CheckCircle2 },

@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from app.config import settings
-from app.platform import email_gateway, email_templates, google_calendar, whatsapp_gateway
+from app.platform import admin_alerts, email_gateway, email_templates, google_calendar, whatsapp_gateway
 
 logger = logging.getLogger("trip_planner.platform.notifications")
 
@@ -141,6 +141,32 @@ def _demo_request_body(request: dict, *, preferred_label: str | None, meet_link:
     return "\n".join(lines)
 
 
+async def notify_contact_message(message: dict) -> str:
+    """To the team (settings.resolved_demo_notify_email, i.e. admin@): a Contact Us form was submitted. Replies go straight
+    to the visitor. Returns the status to store: 'sent', 'failed' or 'disabled' (no SMTP)."""
+    await admin_alerts.contact_message(message)
+    if not settings.smtp_enabled:
+        return "disabled"
+    lines = [
+        f"New Contact Us message from {message['name']}",
+        "",
+        f"Email: {message['email']}",
+    ]
+    for label, key in (("Company", "company"), ("Phone", "phone"), ("Business type", "business_type"), ("Interest", "interest")):
+        if message.get(key):
+            lines.append(f"{label}: {message[key]}")
+    lines += ["", message["message"], "", f"Saved as contact message #{message['id']} in the admin dashboard."]
+    subject = f"New Contact Us message - {message['name']}"
+    try:
+        await email_gateway.send_email(
+            settings.resolved_demo_notify_email, subject, "\n".join(lines), reply_to=message["email"],
+        )
+        return "sent"
+    except email_gateway.EmailSendError:
+        logger.warning("contact message email failed for message_id=%s", message["id"], exc_info=True)
+        return "failed"
+
+
 async def notify_demo_request(request: dict) -> None:
     """To the platform team — see settings.resolved_demo_notify_email
     (defaults to settings.super_admin_email if unset). Also fully
@@ -150,6 +176,7 @@ async def notify_demo_request(request: dict) -> None:
     `request` (as "_meet_link"/"_event_link") so
     notify_demo_request_confirmation — called right after this by the
     caller — can reuse them without creating a second, duplicate event."""
+    await admin_alerts.demo_requested(request)
     preferred_label = _format_preferred_at(request)
     calendar_result = await google_calendar.create_demo_meeting(request)
     meet_link = calendar_result["meet_link"] if calendar_result else None
@@ -297,6 +324,29 @@ async def notify_proposal_sent(lead: dict, agency: dict, *, proposals: list[dict
         logger.warning("proposal sent email failed for lead_id=%s", lead.get("id"), exc_info=True)
 
 
+async def send_plan_email(*, to_email: str, name: str, agency: dict, pdf_bytes: bytes, filename: str, destination: str, dates: str,
+                          travellers: str, pdf_url: str | None) -> bool:
+    """To the TRAVELLER who pressed "Email plan": the itinerary PDF as an attachment (plus a link as a backup). Returns whether it was
+    sent, so the page can say so honestly. Branded as the agency (display name and reply-to), never from the agency's own address."""
+    if not settings.smtp_enabled or not to_email:
+        return False
+    text = (
+        f"Hi {name}, your itinerary from {agency['name']} is attached as a PDF."
+        + (f"\nTrip: {destination}" if destination else "") + (f"\nDates: {dates}" if dates else "")
+        + (f"\nOpen it online: {pdf_url}" if pdf_url else "")
+    )
+    try:
+        html = email_templates.plan_email_html(name, agency, destination=destination, dates=dates, travellers=travellers, pdf_url=pdf_url)
+        await email_gateway.send_email(
+            to_email, f"Your trip plan from {agency['name']}" + (f": {destination}" if destination else ""), text, html=html,
+            from_name=agency["name"], reply_to=agency.get("contact_email"), attachments=[(filename, pdf_bytes, "application/pdf")],
+        )
+        return True
+    except email_gateway.EmailSendError:
+        logger.warning("plan email failed", exc_info=True)
+        return False
+
+
 async def notify_itinerary_ready(lead: dict, agency: dict, *, pdf_url: str) -> None:
     """To the TRAVELER — emails a link to their downloaded itinerary as a
     durable backup, since the browser download itself can be lost (closed
@@ -438,6 +488,7 @@ async def notify_refund_requested(request: dict, agency: dict) -> None:
     decision. Reuses the same admin address as demo requests (see
     settings.resolved_demo_notify_email) rather than a separate setting —
     there's only one "someone on the team should look at this" inbox."""
+    await admin_alerts.plan_refund_requested(request, agency)
     if not settings.smtp_enabled:
         return
     large = request["net_refund_cents"] >= _LARGE_REFUND_THRESHOLD_CENTS
@@ -464,6 +515,7 @@ async def notify_whatsapp_setup_requested(request: dict) -> None:
     schema.sql's whatsapp_setup_requests comment). Without this, the only
     way to notice a new request was to manually open the admin dashboard's
     WhatsApp requests queue."""
+    await admin_alerts.whatsapp_setup_requested(request)
     if not settings.smtp_enabled:
         return
     lines = [f"{request['agency_name']} asked to have their WhatsApp number connected."]
@@ -484,6 +536,7 @@ async def notify_agency_signup(agency: dict) -> None:
     sitting in 'pending' status awaiting approval (see routers/auth.py's
     signup endpoint). Without this, a pending signup was only visible by
     manually browsing the agencies list and noticing one."""
+    await admin_alerts.agency_signed_up(agency)
     if not settings.smtp_enabled:
         return
     lines = [
@@ -505,6 +558,7 @@ async def notify_package_submitted(package: dict, agency: dict) -> None:
     reverts it to pending — see repo.update_agency_package). Without this,
     a submission was only visible by manually opening the admin packages
     list filtered to 'pending'."""
+    await admin_alerts.package_submitted(package, agency)
     if not settings.smtp_enabled:
         return
     lines = [
@@ -528,6 +582,7 @@ async def notify_booking_fulfillment_failed(order_request: dict, agency: dict | 
     human can resolve it (retry the booking manually, or refund). See
     stripe_webhook.py's _create_duffel_order_if_pending — previously this
     failure was logged only, with no alert at all."""
+    await admin_alerts.fulfillment_failed(order_request, agency, error)
     if not settings.smtp_enabled:
         return
     agency_name = agency["name"] if agency else f"agency #{order_request['agency_id']}"
@@ -646,6 +701,24 @@ async def notify_password_changed(email: str, name: str) -> None:
         logger.warning("password change notice failed", exc_info=True)
 
 
+async def send_password_reset(email: str, name: str, reset_url: str, minutes: int) -> bool:
+    """The reset link. Returns False when e-mail isn't configured or sending failed (the caller logs it; the
+    requester is never told, so the response can't reveal whether an account exists)."""
+    if not settings.smtp_enabled or not email:
+        return False
+    text = (
+        f"Hi {name}, use this link to choose a new Plan To Travel password (valid {minutes} minutes, one use): "
+        f"{reset_url}\nIf you didn't ask for this, ignore this email."
+    )
+    try:
+        html = email_templates.password_reset_html(name, reset_url=reset_url, minutes=minutes)
+        await email_gateway.send_email(email, "Reset your Plan To Travel password", text, html=html)
+        return True
+    except email_gateway.EmailSendError:
+        logger.warning("password reset email failed", exc_info=True)
+        return False
+
+
 async def notify_feedback_received(agency: dict, feedback: dict) -> None:
     """To the agency: a customer left end-of-chat feedback on WhatsApp. Sent whenever email is configured and the agency
     has a notification address; the dashboard shows it live and on the Feedback page regardless."""
@@ -734,12 +807,13 @@ async def notify_agency_refund_update(refund: dict, event: str, agency: dict) ->
 
 async def notify_admin_refund(refund: dict, event: str, *, note: str | None = None) -> None:
     """To the Super Admin team (SUPER_ADMIN_EMAIL): a new refund to review, an agency reply, or a failed refund."""
-    to_email = settings.super_admin_email
-    if not settings.smtp_enabled or not to_email:
-        return
     from app.platform import repo
 
     agency = await repo.get_agency(refund["agency_id"])
+    await admin_alerts.customer_refund(refund, event, agency)
+    to_email = settings.super_admin_email
+    if not settings.smtp_enabled or not to_email:
+        return
     url = f"{settings.frontend_base_url.rstrip('/')}/admin/operations"
     subjects = {"requested": "New refund request to review", "agency_responded": "The agency replied on a refund request", "failed": "A refund failed"}
     try:
@@ -751,6 +825,7 @@ async def notify_admin_refund(refund: dict, event: str, *, note: str | None = No
 
 async def notify_admin_booking(booking: dict, event: str) -> None:
     """To the Super Admin team: a booking reached a step worth knowing about (paid, airline/hotel confirmed, failed, needs a person)."""
+    await admin_alerts.booking_needs_attention(booking, event)
     to_email = settings.super_admin_email
     if not settings.smtp_enabled or not to_email:
         return
@@ -773,6 +848,7 @@ async def notify_admin_booking(booking: dict, event: str) -> None:
 
 async def notify_admin_dispute(context: dict, adjustment: dict) -> None:
     """To the Super Admin team: a cardholder opened a dispute (chargeback) on a booking payment. Needs a person, with the payment provider."""
+    await admin_alerts.payment_dispute(context, adjustment)
     to_email = settings.super_admin_email
     if not settings.smtp_enabled or not to_email:
         return

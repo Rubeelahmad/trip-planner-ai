@@ -342,7 +342,7 @@ async def download_whatsapp_media(*, media_id: str, access_token: str) -> tuple[
         return None
 
 
-async def transcribe_voice_note(*, audio_bytes: bytes, mime_type: str) -> str | None:
+async def transcribe_voice_note(*, audio_bytes: bytes, mime_type: str, language: str | None = None) -> str | None:
     """Transcribes a WhatsApp voice note via Groq's hosted Whisper endpoint
     — reuses GROQ_API_KEY (already required for the free LLM tier) rather
     than needing a separate transcription provider/key. Returns None (not
@@ -358,7 +358,7 @@ async def transcribe_voice_note(*, audio_bytes: bytes, mime_type: str) -> str | 
             resp = await client.post(
                 "https://api.groq.com/openai/v1/audio/transcriptions",
                 headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-                data={"model": "whisper-large-v3-turbo"},
+                data={"model": "whisper-large-v3-turbo", **({"language": language} if language else {})},
                 files={"file": (f"voice.{ext}", audio_bytes, mime_type)},
             )
         if resp.status_code >= 400:

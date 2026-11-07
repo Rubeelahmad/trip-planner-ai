@@ -55,7 +55,9 @@ export default function ContactSection() {
       <div className="mt-10 grid gap-4 lg:mt-14 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] lg:gap-6">
         <Reveal className="grid gap-3">
           <ContactCard icon={Mail} label={t("forAgencies.contact.email")} value={PLATFORM_EMAIL} href={`mailto:${PLATFORM_EMAIL}`} />
-          <ContactCard icon={Phone} label={t("forAgencies.contact.phone")} value={<span dir="ltr">{PLATFORM_PHONE}</span>} href={`tel:${PLATFORM_PHONE.replace(/\s/g, "")}`} />
+          {PLATFORM_PHONE && (
+            <ContactCard icon={Phone} label={t("forAgencies.contact.phone")} value={<span dir="ltr">{PLATFORM_PHONE}</span>} href={`tel:${PLATFORM_PHONE.replace(/\s/g, "")}`} />
+          )}
           <ContactCard icon={MapPin} label={t("forAgencies.contact.location")} value={t("portal.location")} />
         </Reveal>
 

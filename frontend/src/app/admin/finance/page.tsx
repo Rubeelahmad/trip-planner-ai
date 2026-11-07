@@ -97,7 +97,7 @@ function ReceiptForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
   }
 
   return (
-    <Modal open onClose={onClose} title="Record money received" description="The platform's commission is only reconciled once real money is recorded." footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={review}>Review</Button></>}>
+    <Modal open onClose={onClose} title="Record money received" description="Platform fees are only reconciled once real money is recorded." footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={review}>Review</Button></>}>
       <div className="space-y-3">
         {error && <ErrorNotice message={error} />}
         <div className="grid gap-3 sm:grid-cols-[7rem_1fr]">
@@ -388,8 +388,8 @@ function FinanceView() {
     <div className="space-y-4">
       <PageHeader
         title="Finance"
-        description="Commissions, earnings, settlements and reconciliation across every agency. Ledger figures are not bank balances."
-        actions={<Link href="/admin/commissions" className="text-sm font-semibold text-brand hover:underline">Commission policy</Link>}
+        description="Platform fees, legacy commission records, settlements and reconciliation across every agency. Ledger figures are not bank balances. Agencies no longer earn commissions: settlements here are history from the old model."
+        actions={<Link href="/admin/commissions" className="text-sm font-semibold text-brand hover:underline">Platform fees</Link>}
       />
       <Tabs<Tab> value={tab} onChange={(v) => router.replace(`${pathname}?tab=${v}`, { scroll: false })} options={TABS} />
       {tab === "overview" && <Overview />}
