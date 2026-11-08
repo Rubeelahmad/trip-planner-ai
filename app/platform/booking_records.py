@@ -110,8 +110,11 @@ async def _insert(*, agency_id, lead, order_id, channel, product, currency, pric
             )
             return
         except asyncpg.UniqueViolationError as e:
-            if "public_ref" not in str(e):
-                raise                           # a different unique key: a real problem, not a reference collision
+            if "public_ref" in str(e):
+                continue                        # a reference collision: draw another reference
+            if await get_pool().fetchval("SELECT 1 FROM bookings WHERE payment_reference = $1", transaction_id):
+                return                          # a concurrent sync of the same payment created the row first (it also owns the flight order): done
+            raise                               # a different unique key with no booking behind it: a real problem
     raise RuntimeError("could not allocate a unique booking reference")
 
 
