@@ -21,6 +21,16 @@ def _no_global_limiter(monkeypatch):
     monkeypatch.setattr(settings, "rate_limit_enabled", False)
 
 
+@pytest.fixture(autouse=True)
+def _encryption_key(monkeypatch):
+    """Two-step sign-in stores its secret encrypted, so it needs a key; CI has none configured (a developer's .env usually does)."""
+    from cryptography.fernet import Fernet
+
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "whatsapp_token_encryption_key", Fernet.generate_key().decode())
+
+
 def _client():
     from app.main import app
 

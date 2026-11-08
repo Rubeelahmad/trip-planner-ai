@@ -32,6 +32,15 @@ def _fresh_limits():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_global_limiter(monkeypatch):
+    """The per-IP route limiter (40 public writes a minute) trips when CI runs this module quickly from one address and answers 429 to the
+    one-time-code requests; the manage-booking limits under test (per visitor / e-mail / booking) stay on."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "rate_limit_enabled", False)
+
+
 @pytest.fixture
 async def super_admin(tenants):   # also initialises the database pool
     user = await borrow_super_admin(uuid.uuid4().hex[:8])
