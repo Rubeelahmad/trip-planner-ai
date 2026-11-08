@@ -152,6 +152,7 @@ async def notify_contact_message(message: dict) -> str:
         "",
         f"Email: {message['email']}",
     ]
+    admin_url = f"{settings.frontend_base_url.rstrip('/')}/admin/contact-messages"
     for label, key in (("Company", "company"), ("Phone", "phone"), ("Business type", "business_type"), ("Interest", "interest")):
         if message.get(key):
             lines.append(f"{label}: {message[key]}")
@@ -160,6 +161,7 @@ async def notify_contact_message(message: dict) -> str:
     try:
         await email_gateway.send_email(
             settings.resolved_demo_notify_email, subject, "\n".join(lines), reply_to=message["email"],
+            html=email_templates.contact_message_html(message, admin_url=admin_url),
         )
         return "sent"
     except email_gateway.EmailSendError:
@@ -274,7 +276,7 @@ async def notify_booking_payment_confirmation(lead: dict, agency: dict, *, booki
         lines.append(f"Amount: {amount}")
     if booking_reference:
         lines.append(f"Booking reference: {booking_reference}")
-    platform_ref = invoice_number = manage_url = None
+    platform_ref = invoice_number = manage_url = invoice_url = None
     try:
         # Our own order number and invoice number, and a link to the page where the customer (with their email) opens the
         # invoice PDF or asks for a refund. The PDF itself is only ever opened through a short-lived signed link from there.
@@ -285,12 +287,13 @@ async def notify_booking_payment_confirmation(lead: dict, agency: dict, *, booki
             "WHERE b.payment_reference = $1", lead.get("payment_reference"))
         if row:
             platform_ref, invoice_number = row["public_ref"], row["invoice_number"]
-            manage_url = f"{settings.frontend_base_url.rstrip('/')}/refund?txn={lead['payment_reference']}"
+            manage_url = f"{settings.frontend_base_url.rstrip('/')}/manage-booking"
+            invoice_url = f"{settings.frontend_base_url.rstrip('/')}/refund?txn={lead['payment_reference']}"
     except Exception:  # noqa: BLE001 — the receipt must still go out without these extras
         logger.exception("could not look up the order and invoice numbers for lead_id=%s", lead.get("id"))
     try:
         html = email_templates.booking_payment_confirmation_html(lead, agency, booking_reference=booking_reference, amount=amount, outcome=outcome,
-                                                                 platform_ref=platform_ref, invoice_number=invoice_number, manage_url=manage_url)
+                                                                 platform_ref=platform_ref, invoice_number=invoice_number, manage_url=manage_url, invoice_url=invoice_url)
         await email_gateway.send_email(
             lead["email"], f"Payment received — {agency['name']}", "\n".join(lines), html=html,
             from_name=agency["name"], reply_to=agency.get("contact_email"),
@@ -488,7 +491,7 @@ async def notify_price_alert_confirmation(alert: dict) -> None:
         "No action needed — just keep an eye on your inbox."
     )
     try:
-        await email_gateway.send_email(alert["email"], f"Price alert set for {what}", body)
+        await email_gateway.send_email(alert["email"], f"Price alert set for {what}", body, html=email_templates.price_alert_confirmation_html(alert, what=what))
     except email_gateway.EmailSendError:
         logger.warning("price alert confirmation email failed", exc_info=True)
 
@@ -854,7 +857,9 @@ async def notify_admin_booking(booking: dict, event: str) -> None:
         f"Payment reference: {booking.get('payment_reference') or '-'}", f"{settings.frontend_base_url.rstrip('/')}/admin/bookings",
     ])
     try:
-        await email_gateway.send_email(to_email, f"{subjects[event]} ({booking['public_ref']})", text)
+        await email_gateway.send_email(
+            to_email, f"{subjects[event]} ({booking['public_ref']})", text,
+            html=email_templates.admin_booking_html(booking, event, amount=amount, admin_url=f"{settings.frontend_base_url.rstrip('/')}/admin/bookings"))
     except email_gateway.EmailSendError:
         logger.warning("admin booking email failed for %s", booking.get("public_ref"), exc_info=True)
 
@@ -869,7 +874,7 @@ async def notify_admin_dispute(context: dict, adjustment: dict) -> None:
     text = (f"A payment dispute ({adjustment.get('action')}) was opened on transaction {context.get('payment_reference')} for "
             f"{context.get('agency_name')} ({context.get('name')}). Respond to it in the payment provider's dashboard and review the booking: {url}")
     try:
-        await email_gateway.send_email(to_email, "Payment dispute needs a response", text)
+        await email_gateway.send_email(to_email, "Payment dispute needs a response", text, html=email_templates.admin_dispute_html(context, adjustment, admin_url=url))
     except email_gateway.EmailSendError:
         logger.warning("dispute email failed for transaction %s", context.get("payment_reference"), exc_info=True)
 

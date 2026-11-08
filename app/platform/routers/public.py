@@ -1735,6 +1735,12 @@ async def email_plan(
     address = email.strip().lower()
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address) or len(address) > 254:
         raise HTTPException(status_code=422, detail="Enter a valid email address.")
+    # The visitor id is chosen by the browser, so the per-visitor limit above cannot stop someone using this to mail strangers. These
+    # three do not depend on it: per recipient (nobody gets more than 3 a day from us), per IP, and one daily ceiling for the whole site.
+    from app.platform import ratelimit
+    for name_, ident, limit, window in (("plan_mail_to", address, 3, 86400), ("plan_mail_ip", client_ip(request), 10, 3600), ("plan_mail_all", "site", 500, 86400)):
+        if not (await ratelimit.allow(name_, ident, limit, window))[0]:
+            raise HTTPException(status_code=429, detail="Too many plans have been emailed to that address or from this connection. Please try again later.")
     if not settings.smtp_enabled:
         raise HTTPException(status_code=503, detail="Emailing is not available right now. Please download the PDF instead.")
     data = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)

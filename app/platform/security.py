@@ -126,8 +126,12 @@ def create_access_token(user_id: int, role: str, agency_id: int | None, *, actin
 
 
 def decode_access_token(token: str) -> dict:
-    """Raises jwt.PyJWTError on anything invalid/expired."""
-    return jwt.decode(token, resolve_jwt_secret(), algorithms=[_JWT_ALGORITHM])
+    """Raises jwt.PyJWTError on anything invalid/expired. A token that carries a `typ` (a customer pass, a two-factor challenge) is never a
+    dashboard session, whatever else it contains."""
+    claims = jwt.decode(token, resolve_jwt_secret(), algorithms=[_JWT_ALGORITHM])
+    if "typ" in claims:
+        raise jwt.InvalidTokenError("not a session token")
+    return claims
 
 
 def visitor_ref(agency_id: int | None, visitor_id: str) -> str:
@@ -180,3 +184,25 @@ def decode_customer_token(token: str) -> str | None:
     if claims.get("typ") != _CUSTOMER_TOKEN_TYPE or not isinstance(claims.get("sub"), str):
         return None
     return claims["sub"]
+
+_MFA_CHALLENGE_TYPE = "mfa_challenge"
+
+
+def create_mfa_challenge_token(user_id: int, *, minutes: int = 5) -> str:
+    """Issued after the password was right for an account that has two-factor on. It proves only "the password step passed"; it opens
+    nothing except the code check, and expires in minutes."""
+    now = datetime.now(timezone.utc)
+    return jwt.encode({"typ": _MFA_CHALLENGE_TYPE, "sub": f"mfa:{user_id}", "iat": now, "exp": now + timedelta(minutes=minutes)},
+                      resolve_jwt_secret(), algorithm=_JWT_ALGORITHM)
+
+
+def decode_mfa_challenge_token(token: str) -> int | None:
+    try:
+        claims = jwt.decode(token, resolve_jwt_secret(), algorithms=[_JWT_ALGORITHM])
+    except jwt.PyJWTError:
+        return None
+    sub = claims.get("sub")
+    if claims.get("typ") != _MFA_CHALLENGE_TYPE or not isinstance(sub, str) or not sub.startswith("mfa:") or not sub[4:].isdigit():
+        return None
+    return int(sub[4:])
+

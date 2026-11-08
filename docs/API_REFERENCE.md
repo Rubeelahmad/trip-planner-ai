@@ -121,6 +121,13 @@ Source: `app/platform/routers/public.py`. Prefix `/api/public`. Serves both the 
 | POST | `/api/public/manage/bookings/{reference}/cancel/quote` | Customer pass | Reads the Duffel order, asks the airline for its cancellation quote and returns the exact breakdown and a quote token (10 minutes). Nothing is cancelled. | path |
 | POST | `/api/public/manage/bookings/{reference}/cancel/confirm` | Customer pass | Cancels with the airline once and refunds the original payment for the quoted amount; idempotent per quote. | `quote_token` |
 | POST | `/api/public/manage/bookings/{reference}/cancel/request` | Customer pass | A cancellation request a person handles (hotels, tickets the airline will not cancel online). | `reason?` |
+| POST | `/api/auth/mfa/verify-login` | Challenge token from `/login` | Second sign-in step for an account with two-step sign-in: authenticator or recovery code; 5 wrong codes lock the check 10 minutes. | `mfa_token`, `code` |
+| GET | `/api/auth/mfa` | Dashboard token | Whether two-step sign-in is on and recovery codes left. | none |
+| POST | `/api/auth/mfa/setup` | Dashboard token | Starts set-up (needs the password); returns the key and `otpauth` URI. | `password` |
+| POST | `/api/auth/mfa/enable` | Dashboard token | Confirms a code, turns it on, returns 8 recovery codes once. | `code` |
+| POST | `/api/auth/mfa/disable` | Dashboard token | Turns it off (password + code). | `password`, `code` |
+| POST | `/api/auth/mfa/recovery-codes` | Dashboard token | Replaces the recovery codes (password + code). | `password`, `code` |
+| POST | `/api/auth/sessions/revoke-all` | Dashboard token | Signs the user out on every device. | none |
 | POST | `/api/public/contact` | None; 5/h/IP; hidden `website` honeypot | Saves a Contact Us message (201), then e-mails the team; a mail failure never fails the call. | `ContactMessageCreate`: `name`, `email`, `message` (10-3000), optional `company`, `phone`, `business_type`, `interest` |
 | POST | `/api/public/demo-request` | None; 5/h/IP | "Request a demo" from the landing page (201). Sends notifications and optional Google Meet link. | Body `DemoRequestCreate`: `name`, `email`, `phone`, `agency_name?`, `preferred_slots[]` (max 10), `preferred_at?`, `timezone?`, `notes?` (max 1000) |
 | GET | `/api/public/popular-searches` | Widget; feature `popular_searches` | Top routes, hotel cities and trips (last 30 days) with live prices attached. Sets `Cache-Control` and `Vary: X-Agency-Key`. | none |

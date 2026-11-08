@@ -6,6 +6,26 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-11-08 — Security hardening pass: patched dependencies, two-step sign-in, tighter e-mail abuse limits, professional e-mails
+
+**Dependencies.** `npm audit` found 2 critical and 2 high issues in what ships: Next.js 16.3.6 (unauthenticated RCE and SSRF through image optimisation, cache poisoning, a Server Actions DoS), DOMPurify (DOM XSS), sharp and source-map-js. Next.js is now pinned at 16.4.5 (and `eslint-config-next` with it) and the rest patched: `npm audit --omit=dev` reports 0. What remains is one moderate dev-only ESLint-tooling advisory (minimatch), never shipped; its automatic fix is a downgrade, so it was left. `pip-audit -r requirements.txt` found no known vulnerabilities.
+
+**Two-step sign-in (TOTP).** Optional for every dashboard user, offered in Settings (authenticator-app key, 8 single-use recovery codes). With it on, the password alone returns a 5-minute challenge token that opens nothing but the code check (`/api/auth/mfa/verify-login`). The secret is Fernet-encrypted; each code works once (the last accepted 30-second step is stored, compare-and-swap); recovery codes are stored only as HMACs; five wrong codes lock the check for ten minutes, counted in the database (so it holds across instances) and only for failures, so normal use is never locked. Turning it on needs the password; turning it off or making new codes needs the password and a current code, so a stolen session cannot weaken it. No new dependency (RFC 6238 on `hmac`), checked against the RFC's test vectors. It is not forced on anyone, so nobody is locked out; to recover a Super Admin who lost both phone and codes, delete their row in `user_mfa`.
+
+**Sessions.** A token that carries a `typ` (customer pass, two-factor challenge) is refused by the dashboard token decoder whatever it contains. New "Sign out on all devices" (`/api/auth/sessions/revoke-all`) ends every earlier token of the user, using the same `iat` check a password change uses.
+
+**"Email plan" abuse.** The hourly limit was keyed on a client-chosen visitor id, so anyone could rotate it and use the button to mail strangers with their own PDF from our domain. Added limits that do not depend on it: 3 per recipient per day, 10 per IP per hour, 500 a day for the whole site (shared through Redis when configured).
+
+**Encryption key rotation.** `WHATSAPP_TOKEN_ENCRYPTION_KEY` may list several comma-separated keys (newest first): the first encrypts, all decrypt. There is no bulk re-encrypt tool yet, so keep the old key listed until stored values were rewritten.
+
+**`/.well-known/security.txt`** with the reporting address (admin@plantotravel.co).
+
+**E-mails.** The four e-mails that still went out as bare text (admin "Booking paid" and the other booking events, payment dispute, Contact Us, price-alert confirmation) now use the same branded layout, with an exact reason line, a primary button and escaped input. The traveller's payment receipt now leads with "Manage my booking" (the one-time-code portal) and keeps the invoice link as a second button.
+
+Not done, and why: moving the dashboard token from `localStorage` to an `HttpOnly` cookie and a strict script CSP are both larger changes with breakage risk (CSRF handling, Next.js nonces) and remain open; the WebSocket still carries its token in the query string (a one-time ticket is the fix); the rate limiters are per process unless `REDIS_URL` is set; MFA is not enforced for the Super Admin (it is strongly recommended in Settings).
+
+---
+
 ## 2026-11-08 — Manage my booking (phase 1): pricing v5, one-time-code access, customer flight cancellation
 
 **Pricing model v5 (replaces last week's "the agency owes the fee").** The traveller pays supplier price + the agency's markup + Plan To Travel's platform fee. The markup is set per agency and product by the Super Admin (policy model `agency_markup`, default 0 %) and is the agency's earning, paid out through the existing settlements; the platform fee (model `platform_fee`, default 3 %) is Plan To Travel's revenue; a direct main-site booking carries the platform fee and no agency (`direct_markup` rate). Bookings snapshot both (`agency_commission_*`, `platform_commission_*`, `calc_version = 5`); ledger kinds are `agency_markup` (beneficiary agency) and `traveller_platform_fee` (platform). Earlier bookings and kinds (legacy, v4 "fee owed") are kept and still readable.

@@ -1156,3 +1156,20 @@ class RefundPolicyUpdate(BaseModel):
     fee_bps: int = Field(ge=0, le=10_000)
     platform_fee_bps: int = Field(ge=0, le=10_000)
     window_days: int = Field(ge=1, le=365)
+
+class MfaCodeRequest(BaseModel):
+    code: str = Field(min_length=4, max_length=32)
+
+
+class MfaPasswordRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+
+
+class MfaDisableRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+    code: str = Field(min_length=4, max_length=32)
+
+
+class MfaLoginRequest(BaseModel):
+    mfa_token: str = Field(min_length=10, max_length=2000)
+    code: str = Field(min_length=4, max_length=32)

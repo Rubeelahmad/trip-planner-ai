@@ -245,3 +245,14 @@ FastAPI's interactive docs (`/docs`, `/redoc`) and `/openapi.json` list every en
 - **Customer access:** reference + e-mail + a 6-digit one-time code (HMAC-hashed with the server key, 10 minutes, 5 tries, newest only, one per minute per booking, rate-limited per IP and e-mail, identical answers whether or not the booking exists). The result is a 60-minute pass whose token type no dashboard route accepts, and every action re-checks that the booking's e-mail is the verified one; a booking id from the browser is never trusted.
 - **Cancellation:** the airline quote is read live, the customer confirms that exact quote once, the airline is cancelled once and the original payment refunded through the existing guarded refund pipeline; an uncertain airline answer is never retried blindly (the order is re-read, then a person decides).
 - **Agency staff recognition:** the discount (no agency markup) is decided on the server from the dashboard token of an active agency admin or agent of the agency whose site is used; no other token, header or request field can claim it.
+
+
+## Two-step sign-in, sessions and the 2026-11-08 hardening pass
+
+- **Two-step sign-in (TOTP, optional).** `app/platform/mfa.py`, routes under `/api/auth/mfa/*`. With it on, a correct password returns only a 5-minute `mfa_challenge` token (`typ` claim; dashboard routes refuse any token that has a `typ`). The code step accepts an authenticator code (±1 step of clock drift, each 30-second step usable once) or a single-use recovery code. The secret is Fernet-encrypted in `user_mfa`; recovery codes are stored as HMACs. Five wrong codes lock the check for ten minutes (`failed_attempts` / `locked_until`, in Postgres, failures only), plus a per-IP cap. Setup needs the password; disabling or regenerating needs password + code. Not available if `WHATSAPP_TOKEN_ENCRYPTION_KEY` is unset (503). Not enforced for any role. Recovery of a locked-out owner is a deliberate database action (delete the `user_mfa` row).
+- **Sign out everywhere:** `POST /api/auth/sessions/revoke-all` stamps `password_changed_at`, so every earlier token is refused.
+- **Email plan:** limited per recipient (3/day), per IP (10/hour) and site-wide (500/day) independent of the browser-chosen visitor id; a visitor-id limit alone was bypassable.
+- **Key rotation:** `WHATSAPP_TOKEN_ENCRYPTION_KEY` accepts several comma-separated keys (`MultiFernet`): first encrypts, all decrypt. No bulk re-encrypt tool yet.
+- **Dependencies:** audited with `npm audit` and `pip-audit`; Next.js 16.4.5. Re-run both before every release (`npm audit --omit=dev`, `pip-audit -r requirements.txt`).
+- **Reporting:** `/.well-known/security.txt`.
+- **Still open:** `HttpOnly` cookie sessions and a strict script CSP; WebSocket ticket instead of a query-string token; Redis for shared limiter state; mandatory two-step for the Super Admin; a bulk re-encrypt tool; automated dependency audit in CI.

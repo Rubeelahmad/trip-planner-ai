@@ -56,6 +56,12 @@ def test_untrusted_input_is_escaped():
         t.proposal_sent_html(lead, agency, proposals=[
             {"label": evil, "title": evil, "currency": "USD", "total_price": 1.0, "pdf_url": 'https://x.test/"onmouseover="x'}]),
         t.custom_proposal_shared_html({"title": evil, "destination": evil, "price": 1, "currency": "USD"}, agency, share_url="https://x.test"),
+        t.contact_message_html({"id": 1, "name": evil, "email": "a@b.test", "company": evil, "phone": evil, "business_type": evil, "interest": evil, "message": evil},
+                               admin_url="https://x.test/admin"),
+        t.price_alert_confirmation_html({"email": evil}, what=evil),
+        t.admin_booking_html({"public_ref": evil, "customer": {"name": evil, "email": "a@b.test"}, "product": evil, "payment_status": evil,
+                              "supplier_status": evil, "refund_status": evil, "payment_reference": evil}, "paid", amount=evil, admin_url="https://x.test"),
+        t.admin_dispute_html({"payment_reference": evil, "agency_name": evil, "name": evil}, {"action": evil}, admin_url="https://x.test"),
     ]
     for html in docs:
         assert "<script>" not in html and "<img src=x" not in html

@@ -611,7 +611,8 @@ def enquiry_confirmation_html(lead: dict, agency: dict, *, package_title: str) -
 
 
 def booking_payment_confirmation_html(lead: dict, agency: dict, *, booking_reference: str | None, amount: str | None, outcome: str = "booked",
-                                      platform_ref: str | None = None, invoice_number: str | None = None, manage_url: str | None = None) -> str:
+                                      platform_ref: str | None = None, invoice_number: str | None = None, manage_url: str | None = None,
+                                      invoice_url: str | None = None) -> str:
     """To the traveler — a payment receipt for a flight/hotel booking (see
     notifications.notify_booking_payment_confirmation). The wording follows what really happened: this email used to say
     "your booking is confirmed" the moment the payment cleared, even when the airline ticket could not be issued."""
@@ -638,7 +639,9 @@ def booking_payment_confirmation_html(lead: dict, agency: dict, *, booking_refer
         + (_kpi("Amount paid", _esc(amount)) if amount else "")
         + _card(rows)
         + _callout(callout, kind)
-        + (_buttons(_button("View booking and invoice", manage_url)) if manage_url else "")
+        + (_buttons(_button("Manage my booking", manage_url), *([_button("Invoice and refunds", invoice_url, variant="secondary")] if invoice_url else [])) if manage_url else "")
+        + (_p("To view, change or cancel your booking, open <strong>Manage my booking</strong> and enter your booking reference and this email address. "
+              "We will send you a one-time code &mdash; no account or password needed.", muted=True, small=True) if manage_url else "")
         + _reply_note(agency)
     )
     return _wrap(
@@ -1307,3 +1310,91 @@ def renewal_due_html(agency: dict, invoice: dict, ends_at) -> str:
         + _p("Paying extends your plan and adds the plan's credits straight away.", muted=True, small=True)
     )
     return _wrap("Your plan renewal is ready", body, tag="Billing", preheader="Pay to renew and add credits.", reason=_AGENCY_REASON)
+
+# --- internal and traveller notices that used to go out as plain text -------------------------------------------------
+
+def _nl2br(value: object) -> str:
+    return _esc(value).replace("\n", "<br>")
+
+
+def contact_message_html(message: dict, *, admin_url: str) -> str:
+    """To the team: a Contact Us form was submitted (see notifications.notify_contact_message). Replies go to the visitor."""
+    rows = [_detail_row("Name", _esc(message["name"])), _detail_row("Email", _mailto(message["email"]))]
+    for label, key in (("Company", "company"), ("Phone", "phone"), ("Business type", "business_type"), ("Interest", "interest")):
+        if message.get(key):
+            rows.append(_detail_row(label, _esc(message[key])))
+    quote = (
+        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:6px 0 16px 0;background:{_TINT};border-radius:12px;">'
+        f'<tr><td style="padding:18px 20px;font:400 15px/1.65 {_SANS};color:{_INK};">{_nl2br(message["message"])}</td></tr></table>'
+    )
+    body = (
+        _hero("Contact Us", "New message from the website", f"{_esc(message['name'])} wrote to us through the Contact Us page.")
+        + _card(rows)
+        + f'<div style="font:700 11px {_SANS};letter-spacing:1.4px;text-transform:uppercase;color:{_SOFT};">Message</div>'
+        + quote
+        + _buttons(_button("Reply by email", f"mailto:{message['email']}"), _button("Open in dashboard", admin_url, variant="secondary"))
+        + _p(f"Saved as contact message #{_esc(message['id'])}. Simply replying to this email also reaches the sender.", muted=True, small=True)
+    )
+    return _wrap("New Contact Us message", body, tag="Internal", preheader=f"{message['name']}: {str(message['message'])[:90]}", reason=_TEAM_REASON)
+
+
+def price_alert_confirmation_html(alert: dict, *, what: str) -> str:
+    """To the traveller: the receipt for "tell me if this gets cheaper" (see notifications.notify_price_alert_confirmation)."""
+    rows = [_detail_row("Watching", _esc(what)), _detail_row("We will email", _esc(alert["email"]))]
+    body = (
+        _hero("Price alert", "You're on the list", f"We'll email you if the price for <strong>{_esc(what)}</strong> drops.")
+        + _card(rows)
+        + _callout("Nothing more to do &mdash; keep an eye on your inbox. Prices can also go up, so book when you are ready.", "info")
+        + _buttons(_button("Back to Plan To Travel", _base_url()))
+    )
+    return _wrap("Price alert set", body, tag="Price alert", preheader=f"We'll email you if {what} gets cheaper.",
+                 reason="You're receiving this email because you asked to be notified about a price on Plan To Travel.")
+
+
+_ADMIN_BOOKING_EVENTS = {
+    "paid": ("Booking paid", "A traveller's payment was received.", "info"),
+    "supplier_confirmed": ("Booking confirmed with the supplier", "The airline or hotel confirmed this booking. Nothing to do.", "success"),
+    "supplier_failed": ("Booking paid, supplier step failed", "The traveller has paid, but the airline or hotel did not confirm. The customer has been told; a person must rebook or refund.", "danger"),
+    "supplier_manual_review": ("Paid booking needs a person", "The payment cleared but the booking could not be confirmed automatically. Check it and confirm with the supplier.", "warn"),
+}
+
+
+def admin_booking_html(booking: dict, event: str, *, amount: str, admin_url: str) -> str:
+    """To the Super Admin team: a booking reached a step worth knowing about (see notifications.notify_admin_booking)."""
+    headline, lead_text, tone = _ADMIN_BOOKING_EVENTS[event]
+    customer = booking.get("customer") or {}
+    rows = [
+        _detail_row("Reference", f'<strong style="letter-spacing:1px;">{_esc(booking["public_ref"])}</strong>'),
+        _detail_row("Customer", f"{_esc(customer.get('name') or '-')}<br>{_mailto(customer['email']) if customer.get('email') else '-'}"),
+        _detail_row("Product", _esc(str(booking["product"]).title())),
+        _detail_row("Payment", _esc(booking["payment_status"])),
+        _detail_row("Supplier", _esc(booking["supplier_status"])),
+        _detail_row("Refund", _esc(booking["refund_status"])),
+    ]
+    if booking.get("payment_reference"):
+        rows.append(_detail_row("Payment ref", f'<span style="font-family:monospace;font-size:12px;">{_esc(booking["payment_reference"])}</span>'))
+    body = (
+        _hero("Booking", _esc(headline), _esc(lead_text))
+        + _kpi("Amount", _esc(amount))
+        + _card(rows)
+        + (_callout("This booking needs a person. Open it in the dashboard to act.", tone) if tone in ("danger", "warn") else "")
+        + _buttons(_button("Open bookings", admin_url))
+    )
+    return _wrap(f"{headline} ({booking['public_ref']})", body, tag="Internal", preheader=f"{headline} - {booking['public_ref']} - {amount}", reason=_TEAM_REASON)
+
+
+def admin_dispute_html(context: dict, adjustment: dict, *, admin_url: str) -> str:
+    """To the Super Admin team: a cardholder opened a dispute (chargeback) on a booking payment (see notifications.notify_admin_dispute)."""
+    rows = [
+        _detail_row("Transaction", f'<span style="font-family:monospace;font-size:12px;">{_esc(context.get("payment_reference"))}</span>'),
+        _detail_row("Dispute event", _esc(adjustment.get("action"))),
+        _detail_row("Agency", _esc(context.get("agency_name"))),
+        _detail_row("Customer", _esc(context.get("name"))),
+    ]
+    body = (
+        _hero("Payment dispute", "A payment was disputed", "A cardholder questioned this payment with their bank. There is a deadline to respond.")
+        + _card(rows)
+        + _callout("Respond in the payment provider's dashboard with the booking, invoice and e-ticket as evidence, then review the booking here.", "danger")
+        + _buttons(_button("Open operations", admin_url))
+    )
+    return _wrap("Payment dispute needs a response", body, tag="Internal", preheader="A cardholder disputed a booking payment.", reason=_TEAM_REASON)

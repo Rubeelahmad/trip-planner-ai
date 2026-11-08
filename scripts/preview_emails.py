@@ -65,6 +65,18 @@ def render_all() -> dict[str, str]:
         "refund_rejected": t.refund_status_html({**REFUND, "review_note": "Outside the 7-day window."}, AGENCY, status="rejected"),
         "refund_failed": t.refund_status_html(REFUND, AGENCY, status="failed"),
         "refund_cancelled": t.refund_status_html(REFUND, AGENCY, status="cancelled"),
+        "contact_message": t.contact_message_html(
+            {"id": 12, "name": "Layla Haddad", "email": "layla@example.com", "company": "Haddad Travel", "phone": "+971501234567",
+             "business_type": "Travel agency", "interest": "White-label planner", "message": "Hi,\nWe would like a demo.\nThanks"},
+            admin_url="https://example.com/admin/contact-messages"),
+        "price_alert_confirmation": t.price_alert_confirmation_html({"email": "ann@example.com"}, what="DXB to LHR"),
+        "admin_booking_paid": t.admin_booking_html(
+            {"public_ref": "PTT-CD5GSJ8X", "customer": {"name": "Pay Test", "email": "pay@example.com"}, "product": "flight", "payment_status": "succeeded",
+             "supplier_status": "manual_review", "refund_status": "none", "payment_reference": "txn_123"},
+            "supplier_manual_review", amount="USD 1,000.00", admin_url="https://example.com/admin/bookings"),
+        "admin_dispute": t.admin_dispute_html(
+            {"payment_reference": "txn_123", "agency_name": "Blue Sky Travel", "name": "Pay Test"}, {"action": "dispute.created"},
+            admin_url="https://example.com/admin/operations"),
     }
 
 

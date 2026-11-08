@@ -9,7 +9,7 @@ Fernet (AES-128-CBC + HMAC-SHA256, from the `cryptography` package) rather
 than something hand-rolled: authenticated encryption, so a tampered
 ciphertext raises instead of silently decrypting to garbage.
 """
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from app.config import settings
 
@@ -21,12 +21,16 @@ class EncryptionNotConfigured(Exception):
     not a user-facing one."""
 
 
-def _fernet() -> Fernet:
-    if not settings.whatsapp_token_encryption_key:
+def _fernet() -> MultiFernet:
+    """The key setting may list several keys separated by commas, newest first: the first one encrypts, every one can decrypt. To rotate,
+    put the new key in front of the old one and restart: new writes use the new key and everything already stored still opens. Keep the old key
+    listed until stored values have been rewritten (there is no bulk re-encrypt tool yet), because removing it makes values written with it unreadable."""
+    keys = [k.strip() for k in settings.whatsapp_token_encryption_key.split(",") if k.strip()]
+    if not keys:
         raise EncryptionNotConfigured(
             "WHATSAPP_TOKEN_ENCRYPTION_KEY is not set — cannot encrypt or decrypt a stored secret."
         )
-    return Fernet(settings.whatsapp_token_encryption_key.encode())
+    return MultiFernet([Fernet(k.encode()) for k in keys])
 
 
 def encrypt_secret(plain: str) -> str:

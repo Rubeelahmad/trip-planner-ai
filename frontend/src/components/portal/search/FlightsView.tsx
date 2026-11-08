@@ -66,6 +66,9 @@ type SortKey = "cheapest" | "priciest" | "shortest" | "longest";
 type StopsMax = "any" | "0" | "1" | "2";
 const DAY_MINUTES: [number, number] = [0, 23 * 60 + 59];
 const PAGE_SIZE = 10;
+// The "Bundle this flight with a hotel" card is hidden for now, not removed: flip this to true to bring it back. While it is false the card is not
+// rendered at all, so its nearby-hotel lookup does not run either.
+const SHOW_TRIP_COMBO = false;
 
 const STORAGE_PREFIX = "ptt_flight_search";
 
@@ -717,11 +720,11 @@ function FlightResults({
     ? `${tripDate(params.departure_date)} – ${tripDate(params.return_date)}`
     : `${tripDate(params.departure_date)} · one way`;
   const title = (
-    <span className="inline-flex max-w-full items-center gap-2">
-      <span className="truncate">{params.origin}</span>
+    <span className="flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 sm:flex-nowrap">
+      <span className="sm:truncate">{params.origin}</span>
       <ArrowRight className="h-4 w-4 shrink-0 text-brand" aria-hidden />
       <span className="sr-only">to</span>
-      <span className="truncate">{params.destination}</span>
+      <span className="sm:truncate">{params.destination}</span>
     </span>
   );
 
@@ -765,7 +768,8 @@ function FlightResults({
               {nonstopFound > 0 && params.max_stops !== 0 && ` · ${nonstopFound} nonstop`}
               {stopsLabel && ` · ${stopsLabel}`}
               {options.length !== found && ` · showing ${options.length}`}
-              {` · ${dates} · ${travelersPhrase(params.adults, params.children, params.infants)}`}
+              <span className="hidden sm:inline"> · </span>
+              <span className="block sm:inline">{`${dates} · ${travelersPhrase(params.adults, params.children, params.infants)}`}</span>
             </span>
           }
         />
@@ -787,19 +791,21 @@ function FlightResults({
           </Card>
         ) : (
           <>
-            <TripComboCard
-              key={`${params.destination}:${params.departure_date}:${params.return_date ?? ""}:${params.adults}:${params.children}:${params.infants}`}
-              // data.options arrives price-sorted from the API regardless
-              // of the page's current sort — this is deliberately always
-              // the true cheapest fare.
-              cheapestFlight={data.options[0]}
-              origin={params.origin}
-              destination={params.destination}
-              checkIn={params.departure_date}
-              checkOut={params.return_date ?? addDaysYmd(params.departure_date, 3)}
-              adults={params.adults}
-              planHref={planHref}
-            />
+            {SHOW_TRIP_COMBO && (
+              <TripComboCard
+                key={`${params.destination}:${params.departure_date}:${params.return_date ?? ""}:${params.adults}:${params.children}:${params.infants}`}
+                // data.options arrives price-sorted from the API regardless
+                // of the page's current sort — this is deliberately always
+                // the true cheapest fare.
+                cheapestFlight={data.options[0]}
+                origin={params.origin}
+                destination={params.destination}
+                checkIn={params.departure_date}
+                checkOut={params.return_date ?? addDaysYmd(params.departure_date, 3)}
+                adults={params.adults}
+                planHref={planHref}
+              />
+            )}
             <ul ref={listTopRef} className="scroll-mt-28 space-y-3" aria-label="Flight options">
               {pageOptions.map((offer) => (
                 <li key={offer.option_id}>

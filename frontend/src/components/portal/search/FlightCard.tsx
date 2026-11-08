@@ -28,22 +28,23 @@ export function offerMinutes(offer: FlightOfferOption): number {
  * carrier_logo_url) when one's available, falling back to the original
  * text-code badge — for a carrier Duffel has no logo art for, or if the
  * image fails to load (a broken/blocked URL shouldn't leave a blank gap). */
-export function CarrierMark({ code, logoUrl, name }: { code: string; logoUrl?: string | null; name?: string }) {
+export function CarrierMark({ code, logoUrl, name, small = false }: { code: string; logoUrl?: string | null; name?: string; small?: boolean }) {
   const [failed, setFailed] = useState(false);
+  const box = small ? "h-8 w-8 rounded-lg" : "h-10 w-10 rounded-xl";
   if (logoUrl && !failed) {
     return (
       <span
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-background ring-1 ring-border"
+        className={clsx("flex shrink-0 items-center justify-center bg-background ring-1 ring-border", box)}
         title={name || `Airline ${code}`}
       >
         {/* eslint-disable-next-line @next/next/no-img-element -- external, unpredictable CDN domain; next/image would need every airline's host allow-listed */}
-        <img src={logoUrl} alt={name || code} className="h-7 w-7 object-contain" onError={() => setFailed(true)} />
+        <img src={logoUrl} alt={name || code} className={small ? "h-5 w-5 object-contain" : "h-7 w-7 object-contain"} onError={() => setFailed(true)} />
       </span>
     );
   }
   return (
     <span
-      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand/10 font-mono text-xs font-bold tracking-wide text-brand ring-1 ring-brand/15"
+      className={clsx("flex shrink-0 items-center justify-center bg-brand/10 font-mono text-xs font-bold tracking-wide text-brand ring-1 ring-brand/15", box)}
       title={name || `Airline ${code}`}
       aria-hidden
     >
@@ -72,10 +73,22 @@ function ItineraryRow({ itin, label, badges }: { itin: FlightItinerary; label: s
 
   return (
     <div className="flex gap-3 sm:gap-4">
-      <CarrierMark code={first.carrier} logoUrl={first.carrier_logo_url} name={first.carrier_name} />
+      <span className="hidden sm:block">
+        <CarrierMark code={first.carrier} logoUrl={first.carrier_logo_url} name={first.carrier_name} />
+      </span>
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">{label}</p>
+        {/* Phones: airline, direction and flight number on one header line, so the times below use the card's full width. */}
+        <div className="flex items-center gap-2 sm:hidden">
+          <CarrierMark small code={first.carrier} logoUrl={first.carrier_logo_url} name={first.carrier_name} />
+          <div className="min-w-0 flex-1 leading-tight">
+            <p className="truncate text-xs font-semibold">{first.carrier_name || first.carrier}</p>
+            <p className="truncate text-[11px] text-muted">
+              <span className="font-semibold uppercase tracking-wide">{label}</span> · {flightNumbers}
+            </p>
+          </div>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 sm:mt-0">
+          <p className="hidden text-[11px] font-semibold uppercase tracking-wide text-muted sm:block">{label}</p>
           {badges && badges.length > 0 && (
             <span className="flex flex-wrap items-center gap-1.5">
               {badges.map((b) => (
@@ -87,7 +100,7 @@ function ItineraryRow({ itin, label, badges }: { itin: FlightItinerary; label: s
           )}
         </div>
 
-        <div className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 sm:gap-4">
+        <div className="mt-2 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 sm:mt-1.5 sm:gap-4">
           <div>
             <p className="text-lg font-bold leading-tight tabular-nums sm:text-xl">{clockTime(first.departure)}</p>
             <p className="text-xs font-semibold text-foreground/80">
@@ -136,7 +149,7 @@ function ItineraryRow({ itin, label, badges }: { itin: FlightItinerary; label: s
           </div>
         </div>
 
-        <p className="mt-2 truncate text-[11px] text-muted">
+        <p className="mt-2 hidden truncate text-[11px] text-muted sm:block">
           <span className="sr-only">Flight numbers: </span>
           {flightNumbers}
         </p>
@@ -185,22 +198,25 @@ export default function FlightCard({
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 md:w-56 md:flex-col md:flex-nowrap md:items-end md:justify-center md:border-l md:border-t-0 md:pl-5 md:pt-0">
-          <div className="md:text-right">
+        <div className="flex flex-col gap-2.5 border-t border-border pt-3 md:w-56 md:justify-center md:border-l md:border-t-0 md:pl-5 md:pt-0">
+          <div className="flex items-baseline justify-between gap-3 md:block md:text-right">
             <p className="text-2xl font-bold tracking-tight tabular-nums">
               {amount === null ? "Price on request" : fmtPrice(amount, priceCurrency)}
             </p>
-            <p className="text-xs text-muted">
+            <p className="text-right text-xs text-muted md:text-right">
               total · {travelersPhrase(adults, childCount, infantCount)}
               {roundTrip ? " · round trip" : ""}
             </p>
           </div>
-          <Button onClick={onViewDetails} className="md:w-full">
-            View details &amp; book
-          </Button>
-          <CtaLink href={planHref} variant="soft" className="md:w-full">
-            Plan this trip with AI
-          </CtaLink>
+          {/* Two equal-width buttons: side by side from tablet-portrait up to the card's right column, stacked on phones and in the column. */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-1">
+            <Button onClick={onViewDetails} className="w-full">
+              View details &amp; book
+            </Button>
+            <CtaLink href={planHref} variant="soft" className="w-full">
+              Plan this trip with AI
+            </CtaLink>
+          </div>
         </div>
       </div>
     </article>

@@ -3,14 +3,14 @@
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, ChartLine, FileDown, LogIn, LogOut, Mail, Package, Users } from "lucide-react";
+import { ArrowRight, ChartLine, FileDown, LogIn, LogOut, Mail, Package, ShieldCheck, Users } from "lucide-react";
 import { Avatar, Button, ErrorNotice, Field, Input } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import AuthLayout, { PanelPoint } from "@/components/portal/marketing/AuthLayout";
 import { PasswordInput } from "@/components/portal/marketing/PasswordInput";
 import { ROLE_LABELS, postLoginPath, useDocumentTitle, useStoredSession } from "@/components/portal/marketing/hooks";
 import { emailError, normalizeEmail } from "@/components/portal/marketing/validation";
-import { clearSession, login, type SessionUser } from "@/lib/b2bApi";
+import { clearSession, login, verifyLoginCode, type SessionUser } from "@/lib/b2bApi";
 import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 export default function LoginPage() {
@@ -140,6 +140,7 @@ function LoginForm() {
   const [errors, setErrors] = useState<{ email?: string | null; password?: string | null }>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -157,9 +158,15 @@ function LoginForm() {
 
     setBusy(true);
     try {
-      const session = await login(normalizeEmail(email), password);
+      const result = await login(normalizeEmail(email), password);
+      if ("mfaToken" in result) {
+        setPassword("");
+        setMfaToken(result.mfaToken);
+        setBusy(false);
+        return;
+      }
       // Stay "busy" through the navigation so the form can't be resubmitted.
-      router.replace(postLoginPath(session.user.role));
+      router.replace(postLoginPath(result.session.user.role));
     } catch (err) {
       setBusy(false);
       setFormError(err instanceof Error ? err.message : t("authPages.login.genericError"));
@@ -168,6 +175,8 @@ function LoginForm() {
       setTimeout(() => document.getElementById("login-password")?.focus(), 0);
     }
   }
+
+  if (mfaToken) return <MfaStep token={mfaToken} onBack={() => setMfaToken(null)} />;
 
   return (
     <div className="rounded-2xl border border-border bg-surface p-6 shadow-sm sm:p-8">
@@ -241,6 +250,73 @@ function LoginForm() {
           {t("authPages.login.createAccount")}
         </Link>
       </div>
+    </div>
+  );
+}
+
+/** Second step for an account with two-factor sign-in: the 6-digit code from the authenticator app, or one of the saved recovery codes. */
+function MfaStep({ token, onBack }: { token: string; onBack: () => void }) {
+  const { t } = useLanguage();
+  const router = useRouter();
+  const [code, setCode] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function onSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy || !code.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const session = await verifyLoginCode(token, code.trim());
+      if (session.recovery_codes_left !== undefined) toast.info(t("authPages.login.mfaRecoveryLeft").replace("{n}", String(session.recovery_codes_left)));
+      router.replace(postLoginPath(session.user.role));
+    } catch (err) {
+      setBusy(false);
+      setCode("");
+      setError(err instanceof Error ? err.message : t("authPages.login.genericError"));
+      setTimeout(() => document.getElementById("login-mfa-code")?.focus(), 0);
+    }
+  }
+
+  return (
+    <div className="rounded-2xl border border-border bg-surface p-6 shadow-sm sm:p-8">
+      <span className="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl bg-brand/10 text-brand">
+        <ShieldCheck className="h-5 w-5" aria-hidden />
+      </span>
+      <h1 className="text-2xl font-bold tracking-tight">{t("authPages.login.mfaTitle")}</h1>
+      <p className="mt-1.5 text-sm text-muted">{t("authPages.login.mfaBody")}</p>
+      <form onSubmit={onSubmit} noValidate className="mt-7 space-y-4">
+        {error && (
+          <div role="alert">
+            <ErrorNotice message={error} />
+          </div>
+        )}
+        <Field label={t("authPages.login.mfaCodeLabel")} htmlFor="login-mfa-code">
+          <Input
+            id="login-mfa-code"
+            name="code"
+            inputMode="text"
+            autoComplete="one-time-code"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="123456"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            disabled={busy}
+            autoFocus
+          />
+        </Field>
+        <p className="text-xs text-muted">{t("authPages.login.mfaRecoveryHint")}</p>
+        <Button type="submit" size="lg" loading={busy} className="w-full" disabled={!code.trim()}>
+          {t("authPages.login.mfaVerify")}
+        </Button>
+        <p className="text-center text-sm">
+          <button type="button" onClick={onBack} className="font-semibold text-brand hover:underline hover:underline-offset-4">
+            {t("authPages.login.mfaBack")}
+          </button>
+        </p>
+      </form>
     </div>
   );
 }

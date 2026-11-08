@@ -1432,10 +1432,22 @@ export const json = (body: unknown) => JSON.stringify(body);
 
 // --- auth -----------------------------------------------------------------------
 
-export async function login(email: string, password: string): Promise<Session> {
+/** Sign-in is two steps for an account with two-factor on: the password gives a short-lived challenge, a code completes it. */
+export type LoginResult = { session: Session } | { mfaToken: string };
+
+export async function login(email: string, password: string): Promise<LoginResult> {
   const res = await request("/api/auth/login", { method: "POST", body: json({ email, password }) });
   if (!res.ok) throw await errorFrom(res);
-  const session = (await res.json()) as Session;
+  const body = (await res.json()) as Session | { mfa_required: true; mfa_token: string };
+  if ("mfa_required" in body) return { mfaToken: body.mfa_token };
+  saveSession(body);
+  return { session: body };
+}
+
+export async function verifyLoginCode(mfaToken: string, code: string): Promise<Session & { recovery_codes_left?: number }> {
+  const res = await request("/api/auth/mfa/verify-login", { method: "POST", body: json({ mfa_token: mfaToken, code }) });
+  if (!res.ok) throw await errorFrom(res);
+  const session = (await res.json()) as Session & { recovery_codes_left?: number };
   saveSession(session);
   return session;
 }
@@ -1485,6 +1497,17 @@ export const accountApi = {
       method: "POST",
       body: json({ current_password: currentPassword, new_password: newPassword }),
     }),
+  mfaStatus: () => authJson<{ enabled: boolean; recovery_codes_left: number }>("/api/auth/mfa"),
+  mfaSetup: (password: string) =>
+    authJson<{ secret: string; otpauth_uri: string }>("/api/auth/mfa/setup", { method: "POST", body: json({ password }) }),
+  mfaEnable: (code: string) =>
+    authJson<{ enabled: true; recovery_codes: string[] }>("/api/auth/mfa/enable", { method: "POST", body: json({ code }) }),
+  mfaDisable: (password: string, code: string) =>
+    authJson<{ enabled: false }>("/api/auth/mfa/disable", { method: "POST", body: json({ password, code }) }),
+  mfaNewRecoveryCodes: (password: string, code: string) =>
+    authJson<{ recovery_codes: string[] }>("/api/auth/mfa/recovery-codes", { method: "POST", body: json({ password, code }) }),
+  /** Every session of this user, on every device, stops working; the caller signs in again. */
+  signOutEverywhere: () => authJson<{ ok: true }>("/api/auth/sessions/revoke-all", { method: "POST" }),
 };
 
 // --- agency dashboard -----------------------------------------------------------------

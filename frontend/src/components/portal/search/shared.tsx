@@ -341,7 +341,7 @@ export function ResultsHeader({
   return (
     <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div className="min-w-0">
-        <h2 className="truncate text-xl font-bold tracking-tight">{title}</h2>
+        <h2 className="text-xl font-bold leading-snug tracking-tight sm:truncate">{title}</h2>
         {summary && <p className="mt-1 text-sm text-muted">{summary}</p>}
       </div>
       {controls && <div className="shrink-0">{controls}</div>}

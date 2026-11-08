@@ -10,7 +10,7 @@ import asyncpg
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 
 from app.config import settings
-from app.platform import notifications, repo, storage
+from app.platform import mfa, notifications, ratelimit, repo, storage
 from app.platform.deps import (
     CurrentUser,
     client_ip,
@@ -23,11 +23,17 @@ from app.platform.schemas import (
     ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
+    MfaCodeRequest,
+    MfaDisableRequest,
+    MfaLoginRequest,
+    MfaPasswordRequest,
     ProfileUpdate,
     ResetPasswordRequest,
     SignupRequest,
 )
-from app.platform.security import burn_verify_time, create_access_token, hash_password, verify_password
+from app.platform.security import (
+    burn_verify_time, create_access_token, create_mfa_challenge_token, decode_mfa_challenge_token, hash_password, verify_password,
+)
 
 logger = logging.getLogger("trip_planner.platform.auth")
 
@@ -78,8 +84,115 @@ async def login(req: LoginRequest, request: Request):
         raise HTTPException(status_code=403, detail="This account has been deactivated. Contact your administrator.")
 
     login_limiter.reset(limiter_key)
+    if await mfa.is_enabled(user["id"]):
+        # Right password, but this account needs its second step: hand back a short-lived challenge that opens nothing except the code check.
+        return {"mfa_required": True, "mfa_token": create_mfa_challenge_token(user["id"])}
     await repo.touch_login(user["id"])
     return await _session_payload(user)
+
+
+_BAD_CODE = "That code is not right or has already been used."
+
+
+@router.post("/mfa/verify-login")
+async def mfa_verify_login(req: MfaLoginRequest, request: Request):
+    """Second step of sign-in. Five wrong tries per account in ten minutes (counted before the check, shared across instances with Redis),
+    one use per authenticator code, one use per recovery code."""
+    user_id = decode_mfa_challenge_token(req.mfa_token)
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="That sign-in step has expired. Please sign in again.")
+    ok_ip, _ = await ratelimit.allow("mfa_try_ip", client_ip(request), 30, 600)
+    if not ok_ip:
+        raise HTTPException(status_code=429, detail="Too many attempts. Please wait a few minutes and sign in again.")
+    user = await repo.get_user_auth_state(user_id)
+    if user is None or not user["is_active"]:
+        raise HTTPException(status_code=401, detail="This account is no longer active.")
+    used = await _checked(user_id, req.code)
+    if used is None:
+        raise HTTPException(status_code=401, detail=_BAD_CODE)
+    await repo.touch_login(user_id)
+    session = await _session_payload(await repo.get_user(user_id))
+    if used == "recovery":
+        session["recovery_codes_left"] = (await mfa.status(user_id))["recovery_codes_left"]
+    return session
+
+
+async def _checked(user_id: int, code: str) -> str | None:
+    """mfa.check, with a locked account answered as 429."""
+    try:
+        return await mfa.check(user_id, code)
+    except mfa.Locked as e:
+        raise HTTPException(status_code=429, detail="Too many wrong codes. Please wait a few minutes.", headers={"Retry-After": str(e.seconds)})
+
+
+def _not_acting(current: CurrentUser) -> None:
+    if current.acting_super_admin:
+        raise HTTPException(status_code=403, detail="Switch back to your own account to change sign-in security.")
+
+
+async def _own_password_ok(current: CurrentUser, password: str) -> bool:
+    user = await repo.get_user_by_email(current.email)
+    return user is not None and await verify_password(password, user["password_hash"])
+
+
+@router.get("/mfa")
+async def mfa_status(current: CurrentUser = Depends(get_current_user)):
+    return await mfa.status(current.id)
+
+
+@router.post("/mfa/setup")
+async def mfa_setup(req: MfaPasswordRequest, current: CurrentUser = Depends(get_current_user)):
+    """Starts set-up: needs the current password (a stolen session alone cannot enrol an attacker's phone). Does nothing until a code is confirmed."""
+    _not_acting(current)
+    if not settings.whatsapp_encryption_configured:
+        raise HTTPException(status_code=503, detail="Two-factor sign-in is not available on this server yet (no encryption key is configured).")
+    ok, _ = await ratelimit.allow("mfa_setup", str(current.id), 5, 600)
+    if not ok or not await _own_password_ok(current, req.password):
+        raise HTTPException(status_code=403 if ok else 429, detail="Incorrect password." if ok else "Too many attempts. Please wait a few minutes.")
+    try:
+        secret = await mfa.begin_setup(current.id)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"secret": secret, "otpauth_uri": mfa.otpauth_uri(secret, current.email)}
+
+
+@router.post("/mfa/enable")
+async def mfa_enable(req: MfaCodeRequest, current: CurrentUser = Depends(get_current_user)):
+    _not_acting(current)
+    try:
+        codes = await mfa.finish_setup(current.id, req.code)
+    except mfa.Locked as e:
+        raise HTTPException(status_code=429, detail="Too many wrong codes. Please wait a few minutes.", headers={"Retry-After": str(e.seconds)})
+    if codes is None:
+        raise HTTPException(status_code=400, detail=_BAD_CODE)
+    return {"enabled": True, "recovery_codes": codes}
+
+
+@router.post("/mfa/recovery-codes")
+async def mfa_new_recovery_codes(req: MfaDisableRequest, current: CurrentUser = Depends(get_current_user)):
+    """Replaces all recovery codes with a fresh set. Needs the password and a current code."""
+    _not_acting(current)
+    if not await _own_password_ok(current, req.password) or await _checked(current.id, req.code) is None:
+        raise HTTPException(status_code=403, detail="Incorrect password or code.")
+    return {"recovery_codes": await mfa.regenerate_recovery_codes(current.id)}
+
+
+@router.post("/mfa/disable")
+async def mfa_disable(req: MfaDisableRequest, current: CurrentUser = Depends(get_current_user)):
+    """Turns two-factor off. Needs the password AND a current code (or recovery code), so a stolen session cannot remove it."""
+    _not_acting(current)
+    if not await _own_password_ok(current, req.password) or await _checked(current.id, req.code) is None:
+        raise HTTPException(status_code=403, detail="Incorrect password or code.")
+    await mfa.disable(current.id)
+    return {"enabled": False}
+
+
+@router.post("/sessions/revoke-all")
+async def revoke_all_sessions(current: CurrentUser = Depends(get_current_user)):
+    """Sign out everywhere: every token issued before now stops working (the same check a password change uses). The caller signs in again."""
+    _not_acting(current)
+    await repo.revoke_user_sessions(current.id)
+    return {"ok": True}
 
 
 @router.post("/signup", status_code=201)
@@ -126,7 +239,7 @@ async def me(current: CurrentUser = Depends(get_current_user)):
     if current.acting_super_admin:
         # What the dashboard must see in an acting session: an agency admin of the main agency.
         public = {**public, "role": current.role, "agency_id": current.agency_id, "acting_super_admin": True}
-    return {"user": public, "agency": agency}
+    return {"user": public, "agency": agency, "mfa_enabled": (await mfa.status(current.id))["enabled"]}
 
 
 @router.patch("/me")

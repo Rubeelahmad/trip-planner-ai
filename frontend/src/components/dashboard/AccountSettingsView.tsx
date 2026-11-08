@@ -6,12 +6,13 @@
  * lib/b2bApi.ts's `accountApi`, which hits `/api/auth/me*` — any
  * authenticated user regardless of role), so one component serves both
  * dashboards rather than maintaining two near-identical copies. */
-import { useRef, useState } from "react";
-import { Camera, KeyRound, Languages, Lock, Mail, Moon, ShieldCheck, User as UserIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Camera, KeyRound, Languages, Lock, LogOut, Mail, Moon, ShieldCheck, Smartphone, User as UserIcon } from "lucide-react";
 import { Avatar, Button, Card, CardHeader, ErrorNotice, Field, Input } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { useDashboard } from "@/components/dashboard/DashboardShell";
-import { accountApi } from "@/lib/b2bApi";
+import { accountApi, clearSession } from "@/lib/b2bApi";
 import { formatDateTime } from "@/lib/format";
 import LanguageToggle from "@/components/LanguageToggle";
 import ThemeToggle from "@/components/ThemeToggle";
@@ -194,6 +195,205 @@ function SecuritySection() {
   );
 }
 
+/** Two-step sign-in with an authenticator app. Turning it on or off, or making new recovery codes, needs the password (and a code) again, so a stolen
+ * session cannot change it. The server enforces all of that; this is only the screen. */
+function TwoFactorSection() {
+  const [status, setStatus] = useState<{ enabled: boolean; recovery_codes_left: number } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [step, setStep] = useState<"idle" | "password" | "scan" | "disable" | "codes">("idle");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [setup, setSetup] = useState<{ secret: string; otpauth_uri: string } | null>(null);
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function load() {
+    try {
+      setStatus(await accountApi.mfaStatus());
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Could not load this.");
+    }
+  }
+  useEffect(() => {
+    queueMicrotask(() => void load());
+  }, []);
+
+  function reset(next: typeof step = "idle") {
+    setStep(next);
+    setPassword("");
+    setCode("");
+    setError(null);
+  }
+
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That did not work — please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const startSetup = () => run(async () => {
+    setSetup(await accountApi.mfaSetup(password));
+    setPassword("");
+    setStep("scan");
+  });
+  const confirmSetup = () => run(async () => {
+    const r = await accountApi.mfaEnable(code.trim());
+    setCodes(r.recovery_codes);
+    reset("codes");
+    await load();
+    toast.success("Two-step sign-in is on.");
+  });
+  const turnOff = () => run(async () => {
+    await accountApi.mfaDisable(password, code.trim());
+    reset();
+    await load();
+    toast.success("Two-step sign-in is off.");
+  });
+  const newCodes = () => run(async () => {
+    const r = await accountApi.mfaNewRecoveryCodes(password, code.trim());
+    setCodes(r.recovery_codes);
+    reset("codes");
+    await load();
+  });
+
+  const [mode, setMode] = useState<"disable" | "codes">("disable");
+
+  return (
+    <Card>
+      <CardHeader
+        icon={Smartphone}
+        title="Two-step sign-in"
+        description="Ask for a code from an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy) as well as your password."
+      />
+      {loadError && <ErrorNotice message={loadError} />}
+      {!status && !loadError && <p className="text-sm text-muted">Loading…</p>}
+      {status && step === "idle" && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm">
+            {status.enabled ? (
+              <>
+                <span className="font-semibold text-success">On.</span> {status.recovery_codes_left} recovery code{status.recovery_codes_left === 1 ? "" : "s"} left.
+              </>
+            ) : (
+              <>
+                <span className="font-semibold">Off.</span> Strongly recommended for anyone who can see bookings, customers or money.
+              </>
+            )}
+          </p>
+          {status.enabled ? (
+            <div className="flex gap-2">
+              <Button variant="secondary" onClick={() => { setMode("codes"); reset("disable"); }}>New recovery codes</Button>
+              <Button variant="secondary" onClick={() => { setMode("disable"); reset("disable"); }}>Turn off</Button>
+            </div>
+          ) : (
+            <Button onClick={() => reset("password")}>Turn on</Button>
+          )}
+        </div>
+      )}
+
+      {step === "password" && (
+        <form onSubmit={(e) => { e.preventDefault(); void startSetup(); }} className="space-y-4">
+          <Field label="Confirm your password to begin" htmlFor="mfa-password">
+            <Input id="mfa-password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
+          </Field>
+          {error && <ErrorNotice message={error} />}
+          <div className="flex justify-end gap-2 border-t border-border pt-4">
+            <Button type="button" variant="secondary" onClick={() => reset()}>Cancel</Button>
+            <Button type="submit" loading={busy} disabled={!password}>Continue</Button>
+          </div>
+        </form>
+      )}
+
+      {step === "scan" && setup && (
+        <form onSubmit={(e) => { e.preventDefault(); void confirmSetup(); }} className="space-y-4">
+          <ol className="list-decimal space-y-2 ps-5 text-sm">
+            <li>In your authenticator app choose <strong>Add account</strong> and <strong>Enter a setup key</strong>.</li>
+            <li>
+              Enter this key (account: your e-mail, type: time-based):
+              <p className="mt-1 select-all break-all rounded-lg bg-foreground/5 p-3 font-mono text-sm tracking-wider">{setup.secret}</p>
+            </li>
+            <li>Type the 6-digit code the app shows.</li>
+          </ol>
+          <Field label="6-digit code" htmlFor="mfa-code">
+            <Input id="mfa-code" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
+          </Field>
+          {error && <ErrorNotice message={error} />}
+          <div className="flex justify-end gap-2 border-t border-border pt-4">
+            <Button type="button" variant="secondary" onClick={() => reset()}>Cancel</Button>
+            <Button type="submit" loading={busy} disabled={code.trim().length < 6}>Turn on</Button>
+          </div>
+        </form>
+      )}
+
+      {step === "disable" && (
+        <form onSubmit={(e) => { e.preventDefault(); void (mode === "disable" ? turnOff() : newCodes()); }} className="space-y-4">
+          <p className="text-sm text-muted">{mode === "disable" ? "To turn it off," : "To make new recovery codes (the old ones stop working),"} enter your password and a current code.</p>
+          <Field label="Password" htmlFor="mfa-off-password">
+            <Input id="mfa-off-password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
+          </Field>
+          <Field label="Code (or a recovery code)" htmlFor="mfa-off-code">
+            <Input id="mfa-off-code" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
+          </Field>
+          {error && <ErrorNotice message={error} />}
+          <div className="flex justify-end gap-2 border-t border-border pt-4">
+            <Button type="button" variant="secondary" onClick={() => reset()}>Cancel</Button>
+            <Button type="submit" loading={busy} disabled={!password || code.trim().length < 4}>{mode === "disable" ? "Turn off" : "Make new codes"}</Button>
+          </div>
+        </form>
+      )}
+
+      {step === "codes" && codes && (
+        <div className="space-y-4">
+          <p className="text-sm">
+            <strong>Save these recovery codes now.</strong> They are shown only once. Each works one time if you lose your phone. Keep them somewhere safe, not in this browser.
+          </p>
+          <ul className="grid grid-cols-2 gap-2 rounded-lg bg-foreground/5 p-4 font-mono text-sm">
+            {codes.map((c) => <li key={c} className="select-all">{c}</li>)}
+          </ul>
+          <div className="flex justify-end gap-2 border-t border-border pt-4">
+            <Button variant="secondary" onClick={() => void navigator.clipboard?.writeText(codes.join("\n")).then(() => toast.success("Copied."))}>Copy</Button>
+            <Button onClick={() => { setCodes(null); reset(); }}>I have saved them</Button>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/** Ends every session of this user on every device (a lost laptop, a shared computer). */
+function SignOutEverywhereSection() {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  async function go() {
+    if (!window.confirm("Sign out on every device, including this one?")) return;
+    setBusy(true);
+    try {
+      await accountApi.signOutEverywhere();
+      clearSession();
+      router.replace("/login");
+    } catch (err) {
+      setBusy(false);
+      toast.error(err instanceof Error ? err.message : "Could not sign you out everywhere.");
+    }
+  }
+  return (
+    <Card>
+      <CardHeader icon={LogOut} title="Sign out everywhere" description="Lost a device or used a shared computer? End every signed-in session, then sign in again here." />
+      <div className="flex justify-end">
+        <Button variant="secondary" loading={busy} onClick={() => void go()}>Sign out on all devices</Button>
+      </div>
+    </Card>
+  );
+}
+
 function PreferencesSection() {
   return (
     <Card>
@@ -260,6 +460,8 @@ export default function AccountSettingsView() {
       <div className="space-y-6">
         <ProfileSection />
         <SecuritySection />
+        <TwoFactorSection />
+        <SignOutEverywhereSection />
         <PreferencesSection />
         <AccountInfoSection />
       </div>

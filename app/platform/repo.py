@@ -456,6 +456,11 @@ async def create_user(*, email: str, password_hash: str, full_name: str, role: s
     ))
 
 
+async def revoke_user_sessions(user_id: int) -> None:
+    """Every token issued before this moment stops working (get_current_user compares `iat` with this stamp, taken from the app clock)."""
+    await get_pool().execute("UPDATE users SET password_changed_at = $2 WHERE id = $1", user_id, utcnow())
+
+
 async def touch_login(user_id: int) -> None:
     await get_pool().execute("UPDATE users SET last_login_at = now() WHERE id = $1", user_id)
 

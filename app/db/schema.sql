@@ -1951,3 +1951,18 @@ CREATE INDEX IF NOT EXISTS idx_customer_cancellation_quotes_booking ON customer_
 -- already charged ('agency_staff'). A staff booking carries no agency markup (the agency set its own price), only the platform fee.
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS booked_by TEXT NOT NULL DEFAULT 'customer';
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS booked_by_user_id BIGINT;
+
+-- Two-factor sign-in (TOTP). The secret is encrypted; `last_counter` is the last accepted 30-second step (a code cannot be replayed);
+-- recovery codes are stored only as HMACs and removed when used. A row without `enabled_at` is an unfinished set-up and has no effect.
+CREATE TABLE IF NOT EXISTS user_mfa (
+    user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    secret_encrypted TEXT NOT NULL,
+    enabled_at TIMESTAMPTZ,
+    last_counter BIGINT NOT NULL DEFAULT 0,
+    recovery_hashes TEXT[] NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Wrong-code lockout for two-factor: five wrong codes lock the account's code check for ten minutes (counted in the database, so it holds across instances).
+ALTER TABLE user_mfa ADD COLUMN IF NOT EXISTS failed_attempts INT NOT NULL DEFAULT 0;
+ALTER TABLE user_mfa ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
