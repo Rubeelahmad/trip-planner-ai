@@ -10,7 +10,9 @@ export ENV_FILE="${ENV_DIR:-/srv/plantotravel/env}/${NAME}.env"
 [ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE"; exit 1; }
 cd "$ROOT"
 
-PREVIOUS="$(git rev-parse HEAD)"
+# Staging and production share this checkout, so HEAD may be the OTHER environment's commit. Roll back to this environment's own last
+# healthy deploy (recorded in .deployed_<name>); fall back to HEAD only on a first deploy.
+if [ -s "$ROOT/.deployed_$NAME" ]; then PREVIOUS="$(cat "$ROOT/.deployed_$NAME")"; else PREVIOUS="$(git rev-parse HEAD)"; fi
 if [ -n "$REF" ]; then git fetch --quiet origin && git checkout --quiet "$REF"; fi
 CURRENT="$(git rev-parse HEAD)"
 

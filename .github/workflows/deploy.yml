@@ -1,23 +1,31 @@
-# Staging deploys itself after CI passes on master. Production is a deliberate act: push a version tag (v1.0.0) or run it by
-# hand, then approve it (set "Required reviewers" on the "production" environment in GitHub: Settings, Environments).
+# Branches and environments:
+#   dev-rubeel  your development branch: pushes run CI only, nothing is deployed
+#   staging     push -> CI -> staging deploys (merge dev-rubeel into staging, then test on staging)
+#   production  push -> CI -> production deploys, after you approve it (set "Required reviewers" on the "production" environment in
+#               GitHub: Settings, Environments, so nothing reaches customers without a click)
+#   master      always the production codebase: after a production release, fast-forward master to production. Nothing deploys from it.
+# CI is called from here (not a separate "after CI" trigger) because GitHub reads an "after CI" trigger only from the default branch,
+# which would make a change to this file take effect on staging only after the next release. A manual run (Actions, Deploy, Run
+# workflow) redeploys either environment without CI, for example to roll production back to an older commit.
 name: Deploy
 on:
-  workflow_run:
-    workflows: [CI]
-    branches: [master]
-    types: [completed]
   push:
-    tags: ["v*"]
+    branches: [staging, production]
   workflow_dispatch:
     inputs:
       target: { description: "staging or production", required: true, default: staging }
-      ref: { description: "git ref (default master)", required: false }
+      ref: { description: "git ref (default: the branch's latest commit)", required: false }
 
 jobs:
+  ci:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
   staging:
+    needs: ci
     if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
-      (github.event_name == 'workflow_dispatch' && inputs.target == 'staging')
+      ${{ !cancelled() && (needs.ci.result == 'success' || needs.ci.result == 'skipped') &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/staging') || (github.event_name == 'workflow_dispatch' && inputs.target == 'staging')) }}
     runs-on: ubuntu-latest
     environment: staging
     concurrency: deploy-staging
@@ -27,12 +35,13 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          script: cd /srv/plantotravel/app && git fetch --quiet origin && ./deploy/deploy.sh staging ${{ inputs.ref || github.event.workflow_run.head_sha || 'origin/master' }}
+          script: cd /srv/plantotravel/app && git fetch --quiet origin && ./deploy/deploy.sh staging ${{ inputs.ref || (github.event_name == 'push' && github.sha) || 'origin/staging' }}
 
   production:
+    needs: ci
     if: >-
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
-      (github.event_name == 'workflow_dispatch' && inputs.target == 'production')
+      ${{ !cancelled() && (needs.ci.result == 'success' || needs.ci.result == 'skipped') &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/production') || (github.event_name == 'workflow_dispatch' && inputs.target == 'production')) }}
     runs-on: ubuntu-latest
     environment: production
     concurrency: deploy-production
@@ -42,4 +51,4 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          script: cd /srv/plantotravel/app && git fetch --quiet origin --tags && ./deploy/deploy.sh production ${{ inputs.ref || github.ref_name }}
+          script: cd /srv/plantotravel/app && git fetch --quiet origin && ./deploy/deploy.sh production ${{ inputs.ref || (github.event_name == 'push' && github.sha) || 'origin/production' }}

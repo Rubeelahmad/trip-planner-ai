@@ -1,8 +1,11 @@
 name: CI
+# Runs on pull requests, on pushes to master and dev-* branches, and (as a reusable workflow) at the start of every staging and production
+# deploy, so nothing is deployed unless the same checks pass on exactly the commit being deployed.
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [master, "dev-*"]
+  workflow_call:
 
 jobs:
   backend:

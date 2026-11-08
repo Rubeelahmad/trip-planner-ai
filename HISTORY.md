@@ -6,6 +6,18 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-11-08 — Branches: dev-rubeel, staging, production; master mirrors production
+
+New model: work on **`dev-rubeel`** (CI only), merge it into **`staging`** to deploy staging, merge staging into **`production`** to deploy production (behind the "Required reviewers" approval on the GitHub `production` environment), then fast-forward **`master`** to production so master is always the production codebase. Nothing deploys from `master` or `dev-rubeel`. Production used to deploy from a `v*` tag and staging from `master`; both triggers are gone.
+
+`deploy.yml` now starts on a push to `staging` or `production` and calls `ci.yml` (made reusable with `workflow_call`) before deploying, so the checks run on exactly the commit being deployed. It no longer uses an "after CI" trigger because GitHub reads that only from the default branch, which would have meant a change to the deploy file reached staging only after the next release to `master`. A manual Deploy run still redeploys either environment without CI, for rollbacks. `ci.yml` also runs on pushes to `master` and `dev-*` and on pull requests.
+
+`deploy/deploy.sh` rolled back to the shared server checkout's HEAD, which can be the OTHER environment's commit (staging and production share one checkout), so a failed production deploy could have rolled production back to staging's commit. It now rolls back to the environment's own last healthy commit (`.deployed_<name>`), falling back to HEAD only on a first deploy.
+
+Not done on purpose: the `production` branch is not created yet. Create it only once `production.env` exists on the server.
+
+---
+
 ## 2026-11-08 — Main website shows only its own fee; "Super Admin dashboard" button in the main agency's header
 
 **Main website rates.** The main agency's dashboard ("Earnings & fees" / "Your rates") showed the global agency markup (1 %) as "your markup", and showed the agency platform-fee rate instead of the rate the main website really charges (the separate `direct_markup` rule; both happen to be 3 % today). Pricing itself was already right (checked: the quote, every way the agency can be loaded, and the stored main-site booking: markup 0, 3 % fee only), so this was a display fault. `commission_policy.agency_view` and `agency_fee_config` now report 0 % markup and the direct rate for the platform-owned agency (`is_main_site: true`), and the rates card and the notice on that page say so and hide the markup row. A markup set for "every agency" still applies to every independent agency and never to the main website.

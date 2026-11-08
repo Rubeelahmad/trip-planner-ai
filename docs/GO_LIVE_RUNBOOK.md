@@ -8,7 +8,7 @@ Step by step, from buying the domain to a repeatable release. It uses the files 
 |---|---|---|
 | Site | `staging.plantotravel.co` (password protected, `noindex`) | `plantotravel.co` (+ `www` redirects to it) |
 | API | `api.staging.plantotravel.co` | `api.plantotravel.co` |
-| Deploys | automatically after CI passes on `master` | when you push a tag like `v1.0.0`, then approve |
+| Deploys | automatically when you push the `staging` branch and CI passes | when you push the `production` branch and CI passes, then you approve it |
 | Payments / keys | Paddle **sandbox**, Duffel **test** key, test WhatsApp number | Paddle **live**, Duffel **live**, real WhatsApp |
 | Data | its own database, Redis and uploads (throwaway) | its own database, Redis and uploads (backed up daily) |
 
@@ -128,19 +128,33 @@ When staging is right, deploy production the same way (`./deploy/deploy.sh produ
 **CI** ([ci.yml](../.github/workflows/ci.yml)) runs on every pull request and every push to `master`: backend tests (against a real Postgres and Redis), the docs check, then `tsc`, `eslint` and a production build of the frontend. A red CI means do not merge.
 
 **CD** ([deploy.yml](../.github/workflows/deploy.yml)):
-- **Staging:** deploys by itself when CI passes on `master`.
-- **Production:** deploys only when you push a version tag, after you approve it.
+- **Staging:** deploys by itself when you push the `staging` branch and CI passes (CI runs at the start of the deploy, on exactly that commit).
+- **Production:** deploys when you push the `production` branch and CI passes, after you approve it.
+
+The branches: `dev-rubeel` (your development branch; pushes run CI only), `staging`, `production`, and `master`, which always holds the production codebase.
 
 One-time setup in GitHub (Settings):
 1. **Secrets and variables, Actions:** `VPS_HOST` (server IP), `VPS_USER` (`deploy`), `VPS_SSH_KEY` (a private key whose public half is in `/home/deploy/.ssh/authorized_keys`; make a new key for this, not your own).
 2. **Environments:** create `staging` and `production`. On `production` add **Required reviewers** (yourself), so nothing reaches customers without a click.
 3. **Branches, branch protection for `master`:** require the CI checks to pass and a pull request before merging.
 
-The daily flow: work on a branch, open a pull request, CI passes, merge, staging updates itself, you test it, then release:
+The daily flow:
 
 ```bash
-git tag v1.0.1 && git push origin v1.0.1      # then approve the production run in GitHub, Actions
+# 1. work and commit on dev-rubeel, push it (CI runs, nothing is deployed)
+git push origin dev-rubeel
+
+# 2. to test on staging: merge dev-rubeel into staging and push, staging updates itself
+git checkout staging && git merge --ff-only dev-rubeel && git push origin staging && git checkout dev-rubeel
+
+# 3. once it is verified on staging: release it, then approve the production run in GitHub, Actions
+git checkout production && git merge --ff-only staging && git push origin production
+
+# 4. after production is live: master becomes the production codebase
+git checkout master && git merge --ff-only production && git push origin master && git checkout dev-rubeel
 ```
+
+Fast-forward merges (`--ff-only`) mean each environment runs exactly the commits that were tested before it. If a merge refuses, someone committed on that branch directly: fix that first instead of forcing it. Create `staging` once from `dev-rubeel`, and create `production` only from the commit you verified on staging and only after `production.env` exists on the server (`git branch production staging && git push origin production`). Protect `staging`, `production` and `master` in GitHub (Settings, Branches): no direct pushes except by this flow, CI checks must pass.
 
 **Rolling back:** the deploy script rolls back by itself if the new version is unhealthy. To go back later, run the Deploy workflow by hand (Actions, Deploy, Run workflow) with target `production` and ref set to the old tag, for example `v1.0.0`. Database changes are additive (`IF NOT EXISTS`), so older code keeps working with the newer schema.
 
