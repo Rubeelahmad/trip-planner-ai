@@ -4,6 +4,7 @@
  * (flights / hotels / packages). Mirrors app/platform/routers/*.py.
  */
 import { API_BASE_URL, ApiError, type BaggageService, type FlightOfferOption, type HotelOfferOption } from "@/lib/api";
+import { clearStaffCustomer } from "@/lib/staffBooking";
 import type { ChatMessage, ThreadSummary, TripRequestData, TurnResult } from "@/lib/chatApi";
 import { tenantHeaders } from "@/lib/tenant";
 
@@ -1301,6 +1302,7 @@ export function saveSession(session: Session) {
 }
 
 export function clearSession() {
+  clearStaffCustomer();
   if (isActingSession()) {
     endActingSession(); // an expired acting session ends only itself; the admin's own session stays
     return;

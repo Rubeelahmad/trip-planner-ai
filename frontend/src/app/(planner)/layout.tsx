@@ -1,6 +1,7 @@
 "use client";
 
 import PaymentResultHost from "@/components/payment/PaymentResultHost";
+import StaffBookingBar from "@/components/portal/StaffBookingBar";
 import { SiteProvider } from "@/components/portal/SiteProvider";
 import PreviewBanner from "@/components/portal/site/PreviewBanner";
 import { TenantProvider } from "@/components/portal/TenantProvider";
@@ -29,6 +30,7 @@ export default function PlannerLayout({ children }: { children: React.ReactNode 
   return (
     <TenantProvider>
       <SiteProvider>
+        <StaffBookingBar />
         {children}
         <WhatsAppFloatingButton />
         <PreviewBanner />

@@ -153,31 +153,45 @@ async def list_policies(*, agency_id: int | None = None, include_global: bool = 
     return out
 
 
+async def _is_main_site(agency_id: int) -> bool:
+    """True for the platform's own agency, whose bookings are the main website's: they pay the main-website rate and have no agency markup."""
+    return bool(await repo.get_pool().fetchval("SELECT is_platform_owned FROM agencies WHERE id = $1", agency_id))
+
+
 async def agency_fee_config(agency_id: int) -> dict:
     """For one agency (Super Admin's agency page): the fee that applies now per product, whether it is the default or a custom rate,
     when it took effect and who set it, plus this agency's fee history."""
     now = datetime.now(timezone.utc)
     current = {}
+    main = await _is_main_site(agency_id)
     for product in ("flight", "hotel"):
-        p = await resolve(agency_id, product, now)
+        p = await resolve_direct(product, now) if main else await resolve(agency_id, product, now)
         current[product] = {
             "rate_bps": p["platform_bps"], "policy_id": p["id"], "uses_default": p["agency_id"] is None, "fee_base": p["commission_base"],
             "effective_from": p.get("effective_from"), "set_by": p.get("created_by_email"), "reason": p.get("reason"),
             "updated_at": p.get("created_at"),
         }
-    return {"agency_id": agency_id, "current": current, "history": await list_policies(agency_id=agency_id, include_global=False, model="platform_fee")}
+    return {"agency_id": agency_id, "is_main_site": main, "current": current,
+            "history": await list_policies(agency_id=agency_id, include_global=False, model="platform_fee")}
 
 
 async def agency_view(agency_id: int) -> dict:
     """What an agency may see (read-only): the rates that apply to it now, per product, and the history of policies for it."""
     now = datetime.now(timezone.utc)
     current = {}
+    main = await _is_main_site(agency_id)
     for product in ("flight", "hotel"):
-        p = await resolve(agency_id, product, now)
-        markup = await resolve(agency_id, product, now, model="agency_markup")
-        current[product] = {"platform_fee_bps": p["platform_bps"], "agency_markup_bps": markup["platform_bps"], "fee_base": p["commission_base"], "policy_id": p["id"],
+        if main:
+            # The main website: the traveller pays the main-website rate and nothing else, so there is no agency markup to show, and the
+            # fee shown is the rate bookings are really charged (the direct rate, a separate rule from the agency platform fee).
+            p = await resolve_direct(product, now)
+            markup_bps = 0
+        else:
+            p = await resolve(agency_id, product, now)
+            markup_bps = (await resolve(agency_id, product, now, model="agency_markup"))["platform_bps"]
+        current[product] = {"platform_fee_bps": p["platform_bps"], "agency_markup_bps": markup_bps, "fee_base": p["commission_base"], "policy_id": p["id"],
                             "effective_from": p.get("effective_from")}
     history = [{"id": p["id"], "product": p["product"], "platform_fee_bps": p["platform_bps"], "fee_base": p["commission_base"],
                 "effective_from": p["effective_from"], "effective_to": p["effective_to"], "state": p["state"], "is_exemption": p["is_exemption"]}
                for p in await list_policies(agency_id=agency_id, model="platform_fee")]
-    return {"current": current, "history": history, "editable": False}
+    return {"current": current, "history": history, "editable": False, "is_main_site": main}

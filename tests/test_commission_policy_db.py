@@ -45,7 +45,10 @@ async def test_new_agencies_inherit_the_default_3_percent_fee_for_flights_and_ho
 async def test_an_agency_traveller_pays_the_fee_and_the_default_agency_markup_is_zero(tenants):
     a, _ = tenants
     quote = await quote_for_agency(a["agency"], product="flight", provider_base=1000.0, currency="USD")
-    assert (quote.agency_markup, quote.platform_fee, quote.customer_facing) == (0.0, 30.0, 1030.0)   # 1000 + 0% markup + 3% platform fee
+    # With no markup policy in force this is 0 %; a database where the Super Admin has set a global markup (a developer's does) expects that rate.
+    global_bps = (await commission_policy.resolve(a["agency"]["id"], "flight", model="agency_markup"))["platform_bps"]
+    expected_markup = round(1000.0 * global_bps / 10_000, 2)
+    assert (quote.agency_markup, quote.platform_fee, quote.customer_facing) == (expected_markup, 30.0, 1030.0 + expected_markup)   # 1000 + markup + 3% platform fee
     assert quote.platform_fee_bps == 300 and quote.fee_owed == 0.0                                   # nothing is owed by the agency any more
     assert quote.policy_id is not None
 

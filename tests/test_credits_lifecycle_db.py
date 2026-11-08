@@ -147,7 +147,7 @@ async def test_an_email_that_fails_to_send_is_retried_by_the_next_sweep(tenants,
 
     async def flaky(agency, subject, text, html):
         attempts.append(agency["id"])
-        return len(attempts) > 1                                                              # the first attempt fails
+        return attempts.count(agency["id"]) > 1            # each agency's FIRST attempt fails (the sweep covers every agency in the database, in any order)
 
     monkeypatch.setattr(notifications, "_send_agency_email", flaky)
     monkeypatch.setattr(type(settings), "smtp_enabled", property(lambda self: True))

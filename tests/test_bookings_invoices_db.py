@@ -245,6 +245,7 @@ async def test_the_hotel_price_comes_from_the_server_not_the_browser(tenants, mo
         return {"mock": {"hotels": [{"name": "Central Hotel Paris", "hotel_id": "MOCK2", "price": "120.00", "currency": "USD"}]}}
 
     monkeypatch.setattr(public, "search_hotels", fake_search)
+    AGENCY = tenants[0]["agency"]                                                              # a real test agency (its markup is pinned to 0 %), not a global-markup-dependent stand-in
     assert await public._revalidate_hotel_offer(_hotel_request(), AGENCY) == (120.0, "USD")
     with pytest.raises(HTTPException) as moved:                                              # the page showed a cheaper price than the supplier's
         await public._revalidate_hotel_offer(_hotel_request(total_amount="20.00"), AGENCY)

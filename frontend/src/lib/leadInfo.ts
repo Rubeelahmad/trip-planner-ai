@@ -1,4 +1,5 @@
 import { isValidPhoneNumber } from "react-phone-number-input";
+import { getStaffCustomer } from "@/lib/staffBooking";
 
 /** Contact details captured once (name/email/phone, all required) before
  * the first PDF download, so there's a lead to follow up with — stored
@@ -15,6 +16,9 @@ const STORAGE_KEY = "planToTravelLeadInfo";
 
 export function getStoredLeadInfo(): LeadInfo {
   if (typeof window === "undefined") return EMPTY;
+  // Agency staff booking for a customer ("Book for a customer"): the forms start with that customer's details.
+  const staffCustomer = getStaffCustomer();
+  if (staffCustomer) return { name: staffCustomer.name, email: staffCustomer.email, phone: staffCustomer.phone };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return EMPTY;
@@ -31,6 +35,7 @@ export function getStoredLeadInfo(): LeadInfo {
 
 export function setStoredLeadInfo(info: LeadInfo): void {
   if (typeof window === "undefined") return;
+  if (getStaffCustomer()) return; // a customer's details must not be remembered in this browser for the next person
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(info));
   } catch {

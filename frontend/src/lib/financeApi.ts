@@ -45,6 +45,8 @@ export interface PolicyDraft {
 
 /** What an agency sees: its rates, read-only. `editable` is always false. */
 export interface AgencyCommissionView {
+  /** True for the main Plan To Travel agency: bookings there pay the main-website rate only, with no agency markup. */
+  is_main_site?: boolean;
   current: Record<"flight" | "hotel", { platform_fee_bps: number; agency_markup_bps: number; fee_base: CommissionBase; policy_id: number | null; effective_from: string | null }>;
   history: { id: number; product: PolicyProduct; platform_fee_bps: number; fee_base: CommissionBase;
              effective_from: string; effective_to: string | null; state: PolicyState; is_exemption: boolean }[];

@@ -10,6 +10,7 @@ import { authRequest } from "@/lib/b2bApi";
 import { financeApi, formatBps, type FeePeriod, type FeePosition } from "@/lib/financeApi";
 import { formatDate, formatMoney } from "@/lib/format";
 import { useApi } from "@/lib/useApi";
+import { useDashboard } from "@/components/dashboard/DashboardShell";
 
 const PAGE = 15;
 
@@ -105,6 +106,7 @@ function MarkupEarnings() {
 }
 
 export default function AgencyPlatformFeesPage() {
+  const { agency } = useDashboard();
   const overview = useApi(() => financeApi.agencyPlatformFees(), []);
   const [offset, setOffset] = useState(0);
   const entries = useApi(() => financeApi.agencyFeeEntries({ limit: PAGE, offset }), [offset]);
@@ -137,10 +139,17 @@ export default function AgencyPlatformFeesPage() {
         description="Your rates, your markup earnings and payouts, and the platform fee on each booking. Everything here is read-only."
         actions={<Button variant="secondary" icon={Download} loading={downloading} onClick={() => void download()}>Statement (CSV)</Button>}
       />
+      {agency?.is_platform_owned ? (
+        <Notice tone="info" icon={Wallet} title="The main website: platform fee only">
+          Travellers on the main website pay the airline or hotel price plus the main-website fee, and nothing else. There is no agency markup here, so there are no markup earnings or payouts.
+          If a booking is cancelled, the fee is not refunded.
+        </Notice>
+      ) : (
       <Notice tone="info" icon={Wallet} title="What you earn, and what Plan To Travel charges">
         Travellers pay the airline or hotel price, plus your markup (your earning), plus Plan To Travel&apos;s platform fee. If a booking is cancelled, your markup is refunded in proportion to the
         supplier refund and the platform fee is not refunded. Your earnings are paid out by Plan To Travel; each payout is listed below with its payment reference.
       </Notice>
+      )}
 
       <AgencyCommissionCard />
       <MarkupEarnings />

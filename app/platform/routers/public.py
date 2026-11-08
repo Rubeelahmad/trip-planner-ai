@@ -29,6 +29,7 @@ from app.platform.deps import (
     WidgetContext,
     client_ip,
     get_widget_context,
+    STAFF_BOOKING_KEY,
     require_service,
     service_paused,
     service_paused_detail,
@@ -537,6 +538,8 @@ async def flight_search(
         raise HTTPException(status_code=502, detail="Flight search is temporarily unavailable. Please try again.")
 
     options = sorted(label_all_flight_options(flight_offers_from_result(result)), key=_price_key)
+    if "mock" not in result:
+        await _attach_flight_customer_prices(options, ctx)
     sample = "mock" in result
     response = {
         "options": options,
@@ -678,7 +681,7 @@ async def _revalidate_flight_offer(req: FlightBookingRequest, ctx: WidgetContext
     actual = _amount_float(offer["price"])
     price_moved = quoted > 0 and abs(actual - quoted) / quoted * 10_000 > settings.booking_price_tolerance_bps
     if offer["currency"] != req.currency.upper() or price_moved:
-        agency = await repo.get_agency(ctx.agency_id) if ctx.agency_id is not None else None
+        agency = await _priced_agency(ctx)
         new_quote = await quote_for_agency(agency, product="flight", provider_base=actual, currency=offer["currency"], supplier_tax=_opt_float(offer.get("tax_price")))
         raise HTTPException(status_code=409, detail={
             "message": "This flight's price has changed — please confirm the new price to continue.",
@@ -735,7 +738,7 @@ async def _hold_flight_offer(req: FlightBookingRequest, offer: dict, ctx: Widget
         raise HTTPException(status_code=422, detail="Holding isn't available for this fare — please pay now instead.")
     if ctx.agency_id is None:
         raise HTTPException(status_code=400, detail="Booking isn't available outside an agency's planner.")
-    agency = await repo.get_agency(ctx.agency_id)
+    agency = await _priced_agency(ctx)
     if agency is None:
         raise HTTPException(status_code=404, detail="Agency not found.")
 
@@ -823,7 +826,7 @@ async def _start_offer_checkout(
     if travel_payments.provider_name() is None:
         raise HTTPException(status_code=409, detail="Online booking isn't set up for this agency yet.")
 
-    agency = await repo.get_agency(ctx.agency_id)
+    agency = await _priced_agency(ctx)
     if agency is None:
         raise HTTPException(status_code=404, detail="Agency not found.")
 
@@ -917,7 +920,7 @@ async def flight_fare_options(
     # surfaced separately so the UI never shows one number here and
     # charges a different one at checkout.
     if ctx.agency_id is not None:
-        agency = await repo.get_agency(ctx.agency_id)
+        agency = await _priced_agency(ctx)
         for fare in fares:
             try:
                 quote = await quote_for_agency(agency, product="flight", provider_base=float(fare["price"]), currency=fare["currency"], supplier_tax=_opt_float(fare.get("tax_price")))
@@ -957,7 +960,7 @@ async def book_flight(req: FlightBookingRequest, request: Request, ctx: WidgetCo
 
     if ctx.agency_id is None:
         raise HTTPException(status_code=400, detail="Booking isn't available outside an agency's planner.")
-    agency = await repo.get_agency(ctx.agency_id)
+    agency = await _priced_agency(ctx)
     if agency is None:
         raise HTTPException(status_code=404, detail="Agency not found.")
 
@@ -1056,10 +1059,36 @@ async def pay_flight_hold(order_request_id: int, request: Request, ctx: WidgetCo
     )
 
 
+async def _priced_agency(ctx: WidgetContext) -> dict | None:
+    """The agency record to price and record a booking with: a fresh row, plus the request's staff marker when the server recognised the
+    caller as this agency's own signed-in staff (see deps.get_widget_context). Re-reading the agency without the marker would quietly charge
+    staff the agency markup and never record the booking as made by staff, so every step of the flow goes through here."""
+    agency = await repo.get_agency(ctx.agency_id) if ctx.agency_id is not None else None
+    staff = (ctx.agency or {}).get(STAFF_BOOKING_KEY)
+    if agency is not None and staff:
+        agency = {**agency, STAFF_BOOKING_KEY: staff}
+    return agency
+
+
+async def _attach_flight_customer_prices(options: list[dict], ctx: WidgetContext) -> None:
+    """Adds `customer_price`/`customer_currency` to each flight in the results list, priced the same way as the fare options and checkout
+    steps that follow (markup for a traveller on an agency site, none for that agency's own staff, platform fee always). Without this the list
+    showed the airline's raw price and the next step a higher one."""
+    agency = await _priced_agency(ctx)
+    if agency is None:
+        return
+    for option in options:
+        try:
+            q = await quote_for_agency(agency, product="flight", provider_base=float(option["price"]), currency=option["currency"], supplier_tax=_opt_float(option.get("tax_price")))
+        except (TypeError, ValueError, KeyError):
+            continue
+        option["customer_price"], option["customer_currency"] = f"{q.customer_facing:.2f}", q.currency
+
+
 async def _attach_customer_prices(options: list[dict], ctx: WidgetContext) -> None:
     """Adds `customer_price`/`customer_currency` (supplier price + this agency's commissions, tax and fee) to each option; the
     raw `price` stays the supplier figure the booking endpoint re-checks. Mirrors the flight fare options."""
-    agency = await repo.get_agency(ctx.agency_id)
+    agency = await _priced_agency(ctx)
     if agency is None:
         return
     for option in options:
@@ -1112,7 +1141,7 @@ async def _revalidate_hotel_offer(req: HotelBookingRequest, agency: dict) -> tup
 async def book_hotel(req: HotelBookingRequest, request: Request, ctx: WidgetContext = Depends(get_widget_context)):
     if ctx.agency_id is None:
         raise HTTPException(status_code=400, detail="Booking isn't available outside an agency's planner.")
-    agency = await repo.get_agency(ctx.agency_id)
+    agency = await _priced_agency(ctx)
     if agency is None:
         raise HTTPException(status_code=404, detail="Agency not found.")
     supplier_price, currency = await _revalidate_hotel_offer(req, agency)

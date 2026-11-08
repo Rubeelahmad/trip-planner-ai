@@ -32,6 +32,7 @@ import {
   Star,
   Tags,
   Ticket,
+  TicketPlus,
   UserRoundCheck,
   Users,
   UsersRound,
@@ -105,6 +106,7 @@ const NAV: Record<Area, NavItem[]> = {
     { href: "/agency/leads", label: "Leads", labelKey: "dashboard.nav.leads", icon: UserRoundCheck, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/whatsapp", label: "WhatsApp leads", labelKey: "dashboard.nav.whatsapp", icon: MessageCircle, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/bookings", label: "Bookings", labelKey: "dashboard.nav.bookings", icon: Ticket, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
+    { href: "/agency/book-for-customer", label: "Book for a customer", labelKey: "dashboard.nav.bookForCustomer", icon: TicketPlus, hideForPlatformAgency: true, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/refunds", label: "Refunds & payments", labelKey: "dashboard.nav.refunds", icon: RotateCcw, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/platform-fees", label: "Earnings & fees", labelKey: "dashboard.nav.platformFees", icon: Wallet, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
     { href: "/agency/feedback", label: "Feedback", labelKey: "dashboard.nav.feedback", icon: Star, section: "Customers", sectionKey: "dashboard.nav.sectionCustomers" },
@@ -390,6 +392,20 @@ function OpenMainDashboardButton({ compact = false }: { compact?: boolean }) {
   );
 }
 
+/** Inside the main agency's dashboard as Super Admin: one click back to the Super Admin console (ends the acting session, then the console opens). */
+function BackToSuperAdminButton({ onClick, compact = false }: { onClick: () => void; compact?: boolean }) {
+  return (
+    <button
+      onClick={onClick}
+      className="flex items-center gap-1.5 rounded-xl border border-brand/40 bg-brand/10 px-3 py-1.5 text-xs font-semibold text-brand transition hover:bg-brand/15"
+      title="Back to the Super Admin dashboard"
+    >
+      <ShieldCheck className="h-3.5 w-3.5" />
+      {!compact && <span>Super Admin dashboard</span>}
+    </button>
+  );
+}
+
 export default function DashboardShell({ area, children }: { area: Area; children: ReactNode }) {
   const router = useRouter();
   const [user, setUser] = useState<SessionUser | null>(null);
@@ -563,6 +579,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
             <div className="flex items-center gap-2">
               {area === "admin" && <AdminNotificationBell />}
               {area === "admin" && <OpenMainDashboardButton compact />}
+              {area === "agency" && (user.acting_super_admin || isActingSession()) && <BackToSuperAdminButton compact onClick={signOut} />}
               <LanguageToggle />
               <ThemeToggle />
             </div>
@@ -622,6 +639,7 @@ export default function DashboardShell({ area, children }: { area: Area; childre
                   <span className="truncate">{agency?.name ?? "Agency Dashboard"}</span>
                 </p>
                 <div className="flex shrink-0 items-center gap-3">
+                  {(user.acting_super_admin || isActingSession()) && <BackToSuperAdminButton onClick={signOut} />}
                   {agency && (
                     <>
                       {!agency.is_platform_owned && (

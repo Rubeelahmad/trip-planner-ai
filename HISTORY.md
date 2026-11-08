@@ -6,6 +6,36 @@ history. Newest entries at the top.
 
 ---
 
+## 2026-11-08 — Main website shows only its own fee; "Super Admin dashboard" button in the main agency's header
+
+**Main website rates.** The main agency's dashboard ("Earnings & fees" / "Your rates") showed the global agency markup (1 %) as "your markup", and showed the agency platform-fee rate instead of the rate the main website really charges (the separate `direct_markup` rule; both happen to be 3 % today). Pricing itself was already right (checked: the quote, every way the agency can be loaded, and the stored main-site booking: markup 0, 3 % fee only), so this was a display fault. `commission_policy.agency_view` and `agency_fee_config` now report 0 % markup and the direct rate for the platform-owned agency (`is_main_site: true`), and the rates card and the notice on that page say so and hide the markup row. A markup set for "every agency" still applies to every independent agency and never to the main website.
+
+**Super Admin dashboard button.** Inside the main agency's dashboard (the acting session) the header now has a **Super Admin dashboard** button (an icon-only version in the phone top bar) that ends the acting session and opens the admin console. The thin "Back to Super Admin" banner stays.
+
+Tests: `test_the_main_agencys_own_rates_never_show_an_agency_markup`; `test_an_agency_traveller_pays_the_fee_and_the_default_agency_markup_is_zero` now reads the global markup in force instead of assuming 0 % (it failed on a database where a global markup had been set).
+
+---
+
+## 2026-11-08 — Pricing fix: staff pricing now holds on every route, and the flight list shows the customer price
+
+Found while testing "Book for a customer": the flight search list showed the airline's raw price while fare options and checkout showed the customer price (supplier + markup + platform fee). Flight search results now carry `customer_price` like fare options and hotels do.
+
+The bigger problem: seven steps in `routers/public.py` (price-change check, hold, checkout recording, fare options, flight booking, hotel list, hotel booking) rebuilt the agency from the database with `repo.get_agency(ctx.agency_id)`, which discarded the staff marker the request carries. With an agency markup above 0 %, that agency's own signed-in staff were charged the markup anyway and their bookings were never recorded as staff bookings. It stayed hidden because the test agency's markup was 0 %, and because the earlier tests called the quote function directly instead of the routes. All of them now go through `_priced_agency(ctx)`. The marker is still only ever set by `deps.get_widget_context` from a verified sign-in.
+
+`tests/test_pricing_end_to_end_db.py` now checks the real HTTP routes with Duffel faked: a 5 % markup and the 3 % fee on 1,000.00 give 1,080.00 for a traveller on the agency site, 1,030.00 for that agency's staff, the main site's own fee-only price for the main site, and no discount for another agency's staff or a staff login on the main site, with the same total at the search list, fare options and hotel list. A guard test fails if a pricing step goes back to a bare agency lookup. Also fixed an order-dependent test (`test_an_email_that_fails_to_send_is_retried_by_the_next_sweep` failed "the first attempt overall" instead of each agency's first).
+
+Duffel's test mode returns a different price on each fresh request for the same flight (measured 169.61, 174.98, 164.99), so in test mode the list and the next step can still differ slightly; live fares do not behave like that, and a price that moves before booking already returns the "price changed, confirm the new price" step.
+
+---
+
+## 2026-11-08 — "Book for a customer" for agency staff
+
+Agency admins and agents now have **Book for a customer** in the dashboard (Customers section; hidden for the main Plan To Travel agency, which has no markup to waive). They enter the customer's name, e-mail and optional phone once and open flight or hotel search on their agency's own planner. The booking forms start with that customer's details so the booking, receipt and one-time-code e-mails go to the customer, and a bar across the top of every planner page says whose booking it is ("airline/hotel price + platform fee, no agency markup") with Change customer and Done. The bookings list marks these with a **Staff** badge (the detail drawer already said who booked).
+
+Nothing about the price moved to the browser: the discount is still decided by the server from the staff sign-in (an active admin or agent of the agency whose site it is; see `deps._agency_staff_member` and `booking_pricing.quote_for_agency`). The customer's details live in `sessionStorage` (`lib/staffBooking.ts`), separate from the long-lived `leadInfo`, so they end with the tab or on sign-out and are never saved for the next person; while it is active `setStoredLeadInfo` does nothing. Limits: it works on the platform-hosted planner (`?agy=slug`) only, not on an agency's own site with the embedded widget (the dashboard sign-in lives on our domain), and only while the staff member is signed in in that tab. English and Arabic strings added.
+
+---
+
 ## 2026-11-08 — Security hardening pass: patched dependencies, two-step sign-in, tighter e-mail abuse limits, professional e-mails
 
 **Dependencies.** `npm audit` found 2 critical and 2 high issues in what ships: Next.js 16.3.6 (unauthenticated RCE and SSRF through image optimisation, cache poisoning, a Server Actions DoS), DOMPurify (DOM XSS), sharp and source-map-js. Next.js is now pinned at 16.4.5 (and `eslint-config-next` with it) and the rest patched: `npm audit --omit=dev` reports 0. What remains is one moderate dev-only ESLint-tooling advisory (minimatch), never shipped; its automatic fix is a downgrade, so it was left. `pip-audit -r requirements.txt` found no known vulnerabilities.

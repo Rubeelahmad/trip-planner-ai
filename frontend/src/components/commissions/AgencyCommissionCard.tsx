@@ -49,19 +49,28 @@ export default function AgencyCommissionCard() {
             <div key={product} className="rounded-2xl border border-border bg-surface p-4">
               <p className="text-xs font-semibold uppercase tracking-wide text-muted">{PRODUCT_LABEL[product]}</p>
               <dl className="mt-2 space-y-1 text-sm">
-                <div className="flex justify-between"><dt className="text-muted">Your markup (your earning)</dt><dd className="font-semibold tabular-nums">{formatBps(r.agency_markup_bps)}</dd></div>
-                <div className="flex justify-between"><dt className="text-muted">Platform fee (Plan To Travel)</dt><dd className="font-semibold tabular-nums">{formatBps(r.platform_fee_bps)}</dd></div>
+                {!data.is_main_site && (
+                  <div className="flex justify-between"><dt className="text-muted">Your markup (your earning)</dt><dd className="font-semibold tabular-nums">{formatBps(r.agency_markup_bps)}</dd></div>
+                )}
+                <div className="flex justify-between"><dt className="text-muted">{data.is_main_site ? "Main-website fee (Plan To Travel)" : "Platform fee (Plan To Travel)"}</dt><dd className="font-semibold tabular-nums">{formatBps(r.platform_fee_bps)}</dd></div>
               </dl>
               <p className="mt-2 text-[11px] text-muted">Calculated on {BASE_LABEL[r.fee_base] ?? r.fee_base}.</p>
             </div>
           );
         })}
       </div>
+      {data.is_main_site ? (
+        <p className="mt-4 rounded-xl bg-foreground/4 p-3 text-xs leading-relaxed text-muted">
+          Example: on a {money(EXAMPLE_SUPPLIER_MINOR)} flight booked on the main website, the traveller pays the airline price plus the main-website fee ({money(flightFee)}).
+          There is no agency markup on the main website. The fee is not refunded if the booking is cancelled.
+        </p>
+      ) : (
       <p className="mt-4 rounded-xl bg-foreground/4 p-3 text-xs leading-relaxed text-muted">
         Example: on a {money(EXAMPLE_SUPPLIER_MINOR)} flight booking, your traveller pays the airline price plus your markup ({money(flightMarkup)}) plus Plan To Travel&apos;s platform fee
         ({money(flightFee)}). Your markup is your earning and is refunded in proportion if the airline refunds; the platform fee is never refunded. Bookings already made keep the
         rates they were quoted at. To discuss your rates, contact Plan To Travel.
       </p>
+      )}
       <button
         type="button"
         onClick={() => setHistoryOpen((o) => !o)}

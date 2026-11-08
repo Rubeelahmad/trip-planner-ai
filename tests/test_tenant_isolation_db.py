@@ -46,6 +46,13 @@ async def tenants():
             status="active",
         )
         made["agencies"].append(agency["id"])
+        # Many tests assume the default agency markup of 0 %. A developer's database may have a global markup set by the Super Admin; pin an
+        # explicit 0 % for this test agency so those tests do not depend on it (a fresh database has none, so nothing is added there).
+        if await pool.fetchval("SELECT 1 FROM commission_policies WHERE agency_id IS NULL AND model = 'agency_markup' AND status = 'active' "
+                               "AND effective_to IS NULL AND platform_bps > 0 LIMIT 1"):
+            await pool.execute(
+                "INSERT INTO commission_policies (agency_id, product, agency_bps, platform_bps, commission_base, reason, created_by_email, model) "
+                "VALUES ($1, 'all', 0, 0, 'supplier_total', 'test isolation from a global markup', 'tests', 'agency_markup')", agency["id"])
         thread = await repository.create_thread(f"WhatsApp — {label}", agency_id=agency["id"], visitor_id=f"wa-{label}{tag}")
         made["threads"].append(thread["id"])
         lead = await repository.upsert_lead(f"Customer {label}", f"cust-{label}-{tag}@isolation.test", f"+9715000{tag[:5]}{label}",

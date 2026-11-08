@@ -60,7 +60,12 @@ const commission = (bps: number, minor: number, currency: string) => (
 );
 
 const COLUMNS: Column[] = [
-  { key: "ref", label: "Booking ref", sort: "ref", render: (b) => <span className="font-mono text-xs font-semibold">{b.public_ref}</span> },
+  { key: "ref", label: "Booking ref", sort: "ref", render: (b) => (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="font-mono text-xs font-semibold">{b.public_ref}</span>
+      {b.booked_by === "agency_staff" && <Badge tone="info">Staff</Badge>}
+    </span>
+  ) },
   {
     key: "customer", label: "Customer", sort: "customer",
     render: (b) => (
@@ -279,7 +284,10 @@ export function BookingsTable({ mode }: { mode: BookingsMode }) {
                   <li key={b.id}>
                     <button type="button" onClick={() => setOpenId(b.id)} className="block w-full space-y-2 px-4 py-3 text-start transition hover:bg-brand/3.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs font-semibold">{b.public_ref}</span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="font-mono text-xs font-semibold">{b.public_ref}</span>
+                          {b.booked_by === "agency_staff" && <Badge tone="info">Staff</Badge>}
+                        </span>
                         <span className="text-xs text-muted">{formatDate(b.created_at)}</span>
                       </div>
                       <p className="truncate text-sm font-medium">{b.customer.name || b.customer.email || "—"}{admin && <span className="font-normal text-muted"> · {b.agency_name}</span>}</p>
